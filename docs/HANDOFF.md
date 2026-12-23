@@ -1,0 +1,105 @@
+# Handoff
+
+State as of 22 December 2026, moved from a Claude chat to Claude Code. The README
+says what the design is; this file has what it doesn't: setup, where things
+stand, lessons, and what comes next.
+
+## Setup
+
+Needs Linux, macOS or WSL2 on Windows. Versions this was last tested with:
+
+| Tool | Version | Note |
+|---|---|---|
+| Verilator | 5.040 | **5.036 or newer.** Distribution packages are often older; then build it from source |
+| Python | 3.13 | `pip install -r requirements.txt` in a virtual environment |
+| cocotb / pytest / pytest-xdist | 2.1.0 / 9.1.1 / 3.9.0 | |
+| `riscv64-unknown-elf-gcc` | 13.2 | Ubuntu: `gcc-riscv64-unknown-elf`. Other name: set `RISCV_PREFIX` |
+| Icarus Verilog | 12 | optional second simulator |
+| Yosys / nextpnr-ecp5 | 0.72 / 0.11 | optional. Native builds are faster than the `yowasp-` packages, which are limited to 4 GB |
+
+```
+git init && git add -A && git commit -m "Import: in-order and out-of-order RV64 cores"
+make lint
+CORE=ooo scripts/t.sh "directed"      # first sign of life
+make && CORE=ooo make                 # the baseline
+```
+
+`make` clones riscv-tests and riscv-arch-test into `third_party/` (needs network).
+
+**Expected baseline**, before changing anything:
+
+| | Passed | Skipped |
+|---|---:|---:|
+| In-order | 634 | 35 (31 OOO-only, 4 known) |
+| Out-of-order | 642 | 27 (23 in-order-only, 4 known) |
+
+Both are from full runs of exactly this RTL.
+
+If the build fails with `clearEvalNeeded is not a member of VerilatedVpi`, an old
+Verilator comes first on `PATH`.
+
+## Where things stand
+
+- Both cores pass everything. 295 injected bugs, 295 caught. The 196 outside the
+  OOO files were last run before speculative loads, which didn't touch those files.
+- Last feature finished: speculative loads in the OOO core.
+- Speed (cycles) and test tables: README. Where the OOO core loses time:
+  `docs/ooo.md`, "Where the cycles go".
+- **Weak spot: FPGA.** Nothing has been tuned for one since v4. In-order SoC 43,070
+  Xilinx LUTs and about 10 MHz on ECP5 (estimate before routing); OOO about 112,000
+  LUTs, clock never measured. Neither has run on a board. Details: `fpga/README.md`.
+- Icarus has only run a subset of v7. `MUL_LATENCY=1` was last checked in v6.
+
+## Next steps, in the order I'd take them
+
+1. **`rv64_fetch`** (16,600 LUTs, used by both cores). Likely cause: every 2-byte
+   slot of the parcel buffer holds its own 63-bit PC and 64-bit target. Keep one of
+   each per fetch group instead.
+2. **`rv64_ooo_prf`** (33,900). LUT-RAM banks, one per write port, with a live-value
+   table, as `rv64_regfile` does. Banks can't be reset: use `initial` for simulation.
+3. **Payload arrays in `rv64_ooo_core`** (part of its 22,000). They have two write
+   ports; split them into odd and even ROB entries so each bank has one.
+4. **Clock speed.** Route the in-order core, read the critical path, cut it, repeat.
+   In the OOO core expect select + register read, and decode + rename, to need
+   separate stages. A pipeline stage costs IPC: benchmark each one.
+5. Several write-backs in flight, then early refills for waiting stores. Tried
+   alone, early refills gained 1-3% and were dropped; `scatter` needs both.
+6. Better branch prediction (qsort), jumps redirected at decode.
+7. Bigger: F/D extensions, and Linux (OpenSBI, UART, device tree, more RAM).
+
+Steps 1-3 shouldn't change behaviour. Benchmarks must stay **cycle-identical**,
+which makes them quick to check. Baseline for the OOO core: matmul 17371,
+qsort 48932, crc32 90141, sieve 38764.
+
+## Decisions to keep, unless there's a reason
+
+- The in-order core stays in the project and stays the default.
+- `FENCE` is a no-op: one hart, no other bus master. DMA would change that.
+- Misaligned accesses trap; A/D bits are set by software; no PMP entries.
+- OOO: CSR and system instructions run alone. A load that read too early is fetched
+  again once it is the oldest instruction, not repaired in place.
+- One parameter, `ROB`, also sets the number of physical registers (32 + ROB).
+
+## Lessons
+
+- **Trust a measurement only once something moves.** A size sweep once gave the
+  same cycles everywhere; the parameters were fine, another limit hid them all.
+  Trace a steady-state stretch before explaining a number.
+- **Two limits can hide each other.** Removing either alone does nothing.
+- **Random tests miss one-cycle windows.** Sweep the event over every cycle
+  (`test_false_jump_and_interrupt`, `test_squashed_walk`).
+- **A directed test may miss its target.** Count the event it is for. Usual causes:
+  cache lines in the same set, dirty victims, cold I$, a divide that ends early.
+- **Look for speculative side effects by reading.** The worst bug, a wrong-path
+  store reaching the TLB through a page walk, was found that way, not by a test.
+- A mutant that nothing can catch may point at redundant logic: delete the logic.
+
+## Debugging
+
+- Test output: `build/core/<test>/` (assembly, ELF, `result.json` with commits,
+  traps and counters). `scripts/t.sh` leaves the whole log in `build/last.log`.
+- A test that commits nothing for 20000 cycles stops as a hang and prints the OOO
+  core's state (`tests/common/ooo_debug.py`).
+- `WAVES=1` writes waveforms. For OOO questions a few lines in a cocotb monitor that
+  print events per cycle were usually quicker than waves.
+- One mutant by hand: `python3 scripts/mutation_check.py -k NAME`.

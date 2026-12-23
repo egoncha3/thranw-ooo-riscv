@@ -1,0 +1,1308 @@
+// rv64_core.sv - dual-issue in-order RV64IMAC_Zba_Zbb_Zbs_Zicsr_Zifencei core
+//                 with M/S/U modes, Sv39 virtual memory, I/D caches and a
+//                 64-bit AXI4 master port. Physical addresses are 32 bits
+//                 (PA_W): an untranslated access or fetch with any higher
+//                 address bit set is an access fault.
+//
+//   IF (I$ + predictor) -> fetch queue / ID (issue) -> EX -> M1 -> M2 -> WB
+//
+//   M1 : D$ lookup (tag compare, data word read), store-hit write;
+//        multiplier when MUL_LATENCY = 2 (operands registered after EX)
+//   M2 : D$ miss / uncached / flush handling, load alignment
+// Loads (and multiplies with MUL_LATENCY = 2) are "late": their result
+// exists from M2 on, so a consumer that is next in line waits one cycle in
+// ID (1 bubble). MUL_LATENCY = 1 puts the multiplier in EX instead: no
+// bubble, but a 64x64 multiply on the EX path.
+//
+// Dual issue (asymmetric):
+//   lane 0 : every instruction
+//   lane 1 : ALU only (OP, OP-IMM, OP-32, OP-IMM-32, LUI, AUIPC), always the
+//            younger of a pair
+// ID issues the two oldest queued instructions together when the second is
+// lane-1 capable, does not read the first's result, and neither needs a
+// load-use stall; otherwise it issues one.
+//
+// * Forwarding from both lanes of M1, M2 and WB into all four EX operands;
+//   write-through register file (4 read / 2 write ports, LVT organised).
+// * Branch prediction in IF; every prediction is checked in EX and a wrong
+//   one costs 2 bubbles. Traps, MRET and FENCE.I also redirect from EX.
+// * C extension: IF aligns 16/32-bit instructions and expands 16-bit ones,
+//   so ID/EX see 32-bit encodings plus a "compressed" bit (pc + 2 links,
+//   fall-through and FENCE.I restart). With C, jump targets only need to be
+//   2-byte aligned, so there are no instruction-misaligned exceptions.
+// * EX is the commit point. Lane 0 detects all exceptions and takes
+//   interrupts; a lane-0 redirect (trap, interrupt, MRET, FENCE.I,
+//   mispredict) squashes lane 1, which is younger, so traps stay precise.
+// * D$ (write-back) on lane 0. A miss stalls M2, M1, EX and ID; older
+//   instructions in WB still complete. Uncached accesses (CLINT, MMIO) go
+//   straight to the bus.
+// * FENCE.I: redirects to pc+4 from EX, blocks fetch, cleans the D$ in M2,
+//   then invalidates the I$.
+// * Sv39: an 8-entry I-TLB in IF and an 8-entry D-TLB in EX (on the address
+//   from the ALU), so the caches only see physical addresses and page
+//   faults are taken at the commit point like any other exception. A D-TLB
+//   miss holds the instruction in EX while the page-table walker reads
+//   PTEs through the D$ (each read is injected into M1 behind any older
+//   stores). An I-TLB miss reaches EX as a marker instruction: the walker
+//   runs for its address, then EX refetches it or raises the fault.
+//   SFENCE.VMA and satp writes flush both TLBs and refetch.
+
+module rv64_core
+  import rv64_pkg::*;
+#(
+  parameter logic [63:0] RESET_PC    = 64'h8000_0000,
+  parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
+  parameter int          MUL_LATENCY = 2,         // 1: multiply in EX, 2: in M1
+  parameter int          BP_CKPTS    = 16         // branch predictor checkpoints (2^n, >= 4)
+)(
+  input  logic        clk,
+  input  logic        rst_n,
+
+  // AXI4 master
+  output logic [3:0]  m_axi_awid,
+  output logic [31:0] m_axi_awaddr,
+  output logic [7:0]  m_axi_awlen,
+  output logic [2:0]  m_axi_awsize,
+  output logic [1:0]  m_axi_awburst,
+  output logic [3:0]  m_axi_awcache,
+  output logic [2:0]  m_axi_awprot,
+  output logic        m_axi_awvalid,
+  input  logic        m_axi_awready,
+  output logic [63:0] m_axi_wdata,
+  output logic [7:0]  m_axi_wstrb,
+  output logic        m_axi_wlast,
+  output logic        m_axi_wvalid,
+  input  logic        m_axi_wready,
+  input  logic [3:0]  m_axi_bid,
+  input  logic [1:0]  m_axi_bresp,
+  input  logic        m_axi_bvalid,
+  output logic        m_axi_bready,
+  output logic [3:0]  m_axi_arid,
+  output logic [31:0] m_axi_araddr,
+  output logic [7:0]  m_axi_arlen,
+  output logic [2:0]  m_axi_arsize,
+  output logic [1:0]  m_axi_arburst,
+  output logic [3:0]  m_axi_arcache,
+  output logic [2:0]  m_axi_arprot,
+  output logic        m_axi_arvalid,
+  input  logic        m_axi_arready,
+  input  logic [3:0]  m_axi_rid,
+  input  logic [63:0] m_axi_rdata,
+  input  logic [1:0]  m_axi_rresp,
+  input  logic        m_axi_rlast,
+  input  logic        m_axi_rvalid,
+  output logic        m_axi_rready,
+
+  // Status / debug
+  output logic        retire_valid,  // lane 0 retired an instruction
+  output logic        retire_valid1, // lane 1 retired an instruction
+  output logic [63:0] retire_pc,     // lane 0
+  output logic [31:0] retire_inst,   // lane 0
+  // Commit trace (verification; unused outputs are optimised away)
+  output logic        retire_we,     // lane 0 writes retire_rd (rd != x0)
+  output logic [4:0]  retire_rd,
+  output logic [63:0] retire_wdata,
+  output logic        retire_late,   // lane 0 is a load whose data comes later ...
+  output logic [1:0]  retire_lid,    // ... with this number, on the late port
+  output logic        late_wb_valid, // late load data (after its retire_late)
+  output logic [1:0]  late_wb_lid,
+  output logic [63:0] late_wb_data,
+  output logic        retire_st,     // lane 0 wrote memory (stores, AMO, SC)
+  output logic [31:0] retire_st_addr,// its physical address
+  output logic [7:0]  retire_st_be,  // byte lanes of the doubleword
+  output logic [63:0] retire_st_data,// data in those lanes
+  output logic [63:0] retire_pc1,    // lane 1
+  output logic        retire_we1,
+  output logic [4:0]  retire_rd1,
+  output logic [63:0] retire_wdata1,
+  output logic        trap_valid,    // a trap (exception or interrupt) was taken
+  output logic [63:0] trap_cause,
+  output logic [63:0] trap_pc,       // mepc written by that trap
+  output logic [31:0] trap_instret,  // minstret[31:0] when it was taken
+  output logic        bp_mispredict, // EX redirected because of a misprediction
+
+  // Interrupt sources (level-sensitive, synchronous) and the CLINT's mtime
+  input  logic        irq_software,
+  input  logic        irq_timer,
+  input  logic        irq_external,
+  input  logic [63:0] mtime
+);
+
+  localparam int CK_IW = $clog2(BP_CKPTS);         // predictor checkpoint index
+
+  // ===========================================================================
+  // Cross-stage control
+  // ===========================================================================
+  logic        ex_redirect;
+  logic [63:0] ex_target;
+  logic        mem_stall;              // D$ busy: M2, M1, EX, ID hold
+  logic        fence_busy;             // FENCE.I between EX commit and done
+  logic        icache_inv, icache_inv_busy;
+
+  // Privilege / translation state (from the CSR file)
+  logic [1:0]  priv, mpp, d_priv;
+  logic        mprv, sum, mxr, tvm, tw, tsr, sv39, itrans, dtrans;
+  logic [43:0] satp_ppn;
+  assign d_priv = mprv ? mpp : priv;              // data accesses honour MPRV
+  assign itrans = sv39 && priv != PRV_M;
+  assign dtrans = sv39 && d_priv != PRV_M;
+
+  // TLB maintenance and walker results
+  logic        tlb_flush, itlb_fill, dtlb_fill;
+  logic [26:0] ptw_fill_vpn;
+  logic [1:0]  ptw_fill_level;
+  logic [19:0] ptw_fill_ppn;
+  logic [4:0]  ptw_fill_perm;                     // {d, u, x, w, r}
+
+  logic [63:0] bus_rdata;                        // read data from the BIU
+
+  // ===========================================================================
+  // IF + fetch queue
+  // ===========================================================================
+  logic              q_valid0, q_valid1, q_pt0, q_pt1, q_c0, q_c1, q_pthi0, q_pthi1;
+  logic              q_refetch0;
+  logic [1:0]        q_fault0;
+  logic [63:0]       q_pc0, q_pc1, q_ptgt0, q_ftval0;
+  logic [31:0]       q_inst0, q_inst1;
+  logic [15:0]       q_raw0;
+  logic [CK_IW-1:0]  q_ck0, q_ck1;
+  logic              q_after0, q_after1;
+  logic [1:0]        pop;
+
+  logic              bp_upd_valid, bp_kill_valid;
+  logic [63:0]       bp_kill_pc;
+  logic              icache_miss, dcache_miss;
+
+  logic         ic_bus_req, ic_bus_ack, ic_bus_rvalid;
+  logic [31:0]  ic_bus_addr;
+  logic [1:0]   ic_bus_rbeat;
+
+  // EX lane-0 fields used for training (declared with ID/EX below)
+  logic              ex0_branch, ex0_jal, ex0_jalr, ex0_c;
+  logic [63:0]       ex0_pc;
+  logic [4:0]        ex0_rd, ex0_rs1;
+  logic [CK_IW-1:0]  ex0_ck, ex1_ck, bp_rec_ck;
+  logic              ex0_after, ex1_after, bp_rec_after, bp_rec_apply, bp_rel_valid;
+  logic              jump_taken;
+  logic [63:0]       jump_target;
+
+  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS)) u_fetch (
+    .clk               (clk),
+    .rst_n             (rst_n),
+    .redirect          (ex_redirect),
+    .redirect_pc       (ex_target),
+    .block             (fence_busy || icache_inv_busy),
+    .pop               (pop),
+    .itrans            (itrans),
+    .priv              (priv),
+    .itlb_flush        (tlb_flush),
+    .itlb_fill         (itlb_fill),
+    .itlb_fill_vpn     (ptw_fill_vpn),
+    .itlb_fill_level   (ptw_fill_level),
+    .itlb_fill_ppn     (ptw_fill_ppn),
+    .itlb_fill_perm    (ptw_fill_perm),
+    .q_valid0          (q_valid0),
+    .q_pc0             (q_pc0),
+    .q_inst0           (q_inst0),
+    .q_c0              (q_c0),
+    .q_raw0            (q_raw0),
+    .q_pt0             (q_pt0),
+    .q_pthi0           (q_pthi0),
+    .q_ptgt0           (q_ptgt0),
+    .q_ck0             (q_ck0),
+    .q_after0          (q_after0),
+    .q_ck1             (q_ck1),
+    .q_after1          (q_after1),
+    .rec_ck            (bp_rec_ck),
+    .rec_after         (bp_rec_after),
+    .rec_apply         (bp_rec_apply),
+    .rel_valid         (bp_rel_valid),
+    .rel_ck            (bp_rec_ck),
+    .q_refetch0        (q_refetch0),
+    .q_fault0          (q_fault0),
+    .q_ftval0          (q_ftval0),
+    .q_valid1          (q_valid1),
+    .q_pc1             (q_pc1),
+    .q_inst1           (q_inst1),
+    .q_c1              (q_c1),
+    /* verilator lint_off PINCONNECTEMPTY */       // lane 1 never jumps or traps
+    .q_raw1            (),
+    .q_ptgt1           (),
+    /* verilator lint_on PINCONNECTEMPTY */
+    .q_pt1             (q_pt1),
+    .q_pthi1           (q_pthi1),
+    .upd_valid         (bp_upd_valid),
+    .upd_pc            (ex0_pc),
+    .upd_c             (ex0_c),
+    .upd_branch        (ex0_branch),
+    .upd_jal           (ex0_jal),
+    .upd_jalr          (ex0_jalr),
+    .upd_taken         (jump_taken),
+    .upd_target        (jump_target),
+    .upd_rd            (ex0_rd),
+    .upd_rs1           (ex0_rs1),
+    .upd_ck            (ex0_ck),
+    .kill_valid        (bp_kill_valid),
+    .kill_pc           (bp_kill_pc),
+    .icache_invalidate (icache_inv),
+    .icache_inv_busy   (icache_inv_busy),
+    .icache_miss       (icache_miss),
+    .bus_req           (ic_bus_req),
+    .bus_addr          (ic_bus_addr),
+    .bus_rvalid        (ic_bus_rvalid),
+    .bus_rbeat         (ic_bus_rbeat),
+    .bus_rdata         (bus_rdata),
+    .bus_ack           (ic_bus_ack)
+  );
+
+  // ===========================================================================
+  // ID: decode the two oldest queued instructions, decide what issues
+  // ===========================================================================
+  // ---- slot A (older) -------------------------------------------------------
+  logic [7:0]  a_alu_op;  logic [1:0] a_src_a;  logic a_src_b;  logic [2:0] a_imm_fmt;
+  logic        a_reg_we, a_mem_re, a_mem_we, a_branch, a_jal, a_jalr, a_muldiv, a_csr;
+  logic        a_ecall, a_ebreak, a_mret, a_fencei, a_amo, a_uses_rs1, a_uses_rs2, a_illegal;
+  logic        a_word, a_sret, a_wfi, a_sfence, a_illegal_dec;
+  logic        a_wfi_nop;                        // WFI executes as a NOP (where legal)
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic        a_pipe1;                          // slot A always goes to lane 0
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [1:0]  a_wb_sel;
+  logic [63:0] a_imm;
+
+  rv64_decoder u_dec_a (
+    .inst (q_inst0), .alu_op (a_alu_op), .src_a (a_src_a), .src_b (a_src_b),
+    .imm_fmt (a_imm_fmt), .reg_we (a_reg_we), .wb_sel (a_wb_sel), .mem_re (a_mem_re),
+    .mem_we (a_mem_we), .branch (a_branch), .jal (a_jal), .jalr (a_jalr),
+    .muldiv (a_muldiv), .word (a_word), .csr (a_csr), .ecall (a_ecall), .ebreak (a_ebreak),
+    .mret (a_mret), .sret (a_sret), .wfi (a_wfi), .sfence (a_sfence),
+    .fencei (a_fencei), .amo (a_amo), .uses_rs1 (a_uses_rs1),
+    .uses_rs2 (a_uses_rs2), .pipe1_ok (a_pipe1), .illegal (a_illegal_dec)
+  );
+  // SRET, SFENCE.VMA, WFI and MRET are checked against the privilege in EX
+  assign a_illegal = a_illegal_dec;
+  assign a_wfi_nop = a_wfi;
+  rv64_imm_gen u_imm_a (.inst (q_inst0), .fmt (a_imm_fmt), .imm (a_imm));
+
+  // ---- slot B (younger) -----------------------------------------------------
+  logic [7:0]  b_alu_op;  logic [1:0] b_src_a;  logic b_src_b;  logic [2:0] b_imm_fmt;
+  logic        b_reg_we, b_uses_rs1, b_uses_rs2, b_pipe1;
+  logic [63:0] b_imm;
+  /* verilator lint_off UNUSEDSIGNAL */          // lane 1 only needs ALU controls
+  logic        b_mem_re, b_mem_we, b_branch, b_jal, b_jalr, b_muldiv, b_csr;
+  logic        b_ecall, b_ebreak, b_mret, b_fencei, b_amo, b_illegal;
+  logic        b_word, b_sret, b_wfi, b_sfence;
+  logic [1:0]  b_wb_sel;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  rv64_decoder u_dec_b (
+    .inst (q_inst1), .alu_op (b_alu_op), .src_a (b_src_a), .src_b (b_src_b),
+    .imm_fmt (b_imm_fmt), .reg_we (b_reg_we), .wb_sel (b_wb_sel), .mem_re (b_mem_re),
+    .mem_we (b_mem_we), .branch (b_branch), .jal (b_jal), .jalr (b_jalr),
+    .muldiv (b_muldiv), .word (b_word), .csr (b_csr), .ecall (b_ecall), .ebreak (b_ebreak),
+    .mret (b_mret), .sret (b_sret), .wfi (b_wfi), .sfence (b_sfence),
+    .fencei (b_fencei), .amo (b_amo), .uses_rs1 (b_uses_rs1),
+    .uses_rs2 (b_uses_rs2), .pipe1_ok (b_pipe1), .illegal (b_illegal)
+  );
+  rv64_imm_gen u_imm_b (.inst (q_inst1), .fmt (b_imm_fmt), .imm (b_imm));
+
+  logic [4:0] a_rs1, a_rs2, a_rd, b_rs1, b_rs2, b_rd;
+  assign a_rs1 = q_inst0[19:15];
+  assign a_rs2 = q_inst0[24:20];
+  assign a_rd  = q_inst0[11:7];
+  assign b_rs1 = q_inst1[19:15];
+  assign b_rs2 = q_inst1[24:20];
+  assign b_rd  = q_inst1[11:7];
+
+  // ---- register file --------------------------------------------------------
+  logic [63:0] a_rs1_data, a_rs2_data, b_rs1_data, b_rs2_data;
+  logic        wb0_we, wb1_we;
+  logic [4:0]  wb0_rd, wb1_rd;
+  logic [63:0] wb0_data, wb1_data;
+
+  rv64_regfile u_regfile (
+    .clk (clk),
+    .ra0 (a_rs1), .ra1 (a_rs2), .ra2 (b_rs1), .ra3 (b_rs2),
+    .rd0 (a_rs1_data), .rd1 (a_rs2_data), .rd2 (b_rs1_data), .rd3 (b_rs2_data),
+    .we0 (wb0_we), .wa0 (wb0_rd), .wd0 (wb0_data),
+    .we1 (wb1_we), .wa1 (wb1_rd), .wd1 (wb1_data)
+  );
+
+  // ---- issue rules ----------------------------------------------------------
+  logic        ex0_valid, ex0_mem_re, ex0_muldiv;
+  logic [2:0]  ex0_funct3;
+  logic        ex_hold;                  // EX can't accept: see below
+  logic        ex_opwait;                // EX waits for the data of a missed load
+  logic        ex_busy;
+
+  // Late producer in EX: a load or a multiply (result first available in M2)
+  logic ex0_mul, ex0_late;
+  assign ex0_mul  = ex0_muldiv && !ex0_funct3[2];
+  assign ex0_late = ex0_valid && (ex0_mem_re || (ex0_mul && MUL_LATENCY == 2)) &&
+                    (ex0_rd != 5'd0);
+
+  logic a_load_use, b_load_use, b_raw_on_a, a_serial, issue_a, issue_b;
+
+  assign a_load_use = ex0_late &&
+                      ((a_uses_rs1 && a_rs1 == ex0_rd) || (a_uses_rs2 && a_rs2 == ex0_rd));
+  assign b_load_use = ex0_late &&
+                      ((b_uses_rs1 && b_rs1 == ex0_rd) || (b_uses_rs2 && b_rs2 == ex0_rd));
+  assign b_raw_on_a = a_reg_we && (a_rd != 5'd0) &&
+                      ((b_uses_rs1 && b_rs1 == a_rd) || (b_uses_rs2 && b_rs2 == a_rd));
+  // Instructions that always redirect: no point pairing anything behind them
+  assign a_serial   = a_ecall || a_ebreak || a_mret || a_sret || a_sfence || a_fencei ||
+                      a_illegal || q_refetch0 || (q_fault0 != 2'd0);
+
+  assign ex_hold = mem_stall || ex_opwait || ex_busy;
+  assign issue_a = q_valid0 && !a_load_use && !ex_hold && !ex_redirect;
+  assign issue_b = issue_a && q_valid1 && b_pipe1 && !b_raw_on_a && !b_load_use && !a_serial;
+  assign pop     = {1'b0, issue_a} + {1'b0, issue_b};
+
+  // ===========================================================================
+  // ID/EX
+  // ===========================================================================
+  /* verilator lint_off UNUSEDSIGNAL */            // only CSR / AMO fields are read
+  logic [31:0] ex0_inst;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [63:0] ex0_rs1_data, ex0_rs2_data, ex0_imm, ex0_ptgt, ex0_ftval;
+  logic [1:0]  ex0_fault;
+  logic        ex0_word;
+  logic [4:0]  ex0_rs2;
+  logic [7:0]  ex0_alu_op;
+  logic [1:0]  ex0_src_a, ex0_wb_sel;
+  logic        ex0_src_b, ex0_reg_we, ex0_mem_we, ex0_csr;
+  logic        ex0_ecall, ex0_ebreak, ex0_mret, ex0_fencei, ex0_illegal, ex0_pt, ex0_amo;
+  logic        ex0_pthi, ex0_refetch, ex0_sret, ex0_sfence, ex0_wfi;
+  logic [31:0] ex0_raw;                            // original bits (16-bit: zero-extended)
+
+  logic        ex1_valid, ex1_reg_we, ex1_src_b, ex1_pt, ex1_pthi, ex1_c;
+  logic [63:0] ex1_pc, ex1_rs1_data, ex1_rs2_data, ex1_imm;
+  logic [4:0]  ex1_rd, ex1_rs1, ex1_rs2;
+  logic [7:0]  ex1_alu_op;
+  logic [1:0]  ex1_src_a;
+
+  // Forwarded operand values (computed in EX, also captured while holding)
+  logic [63:0] ex0_rs1_val, ex0_rs2_val, ex1_rs1_val, ex1_rs2_val;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ex0_valid <= 1'b0;  ex0_reg_we <= 1'b0;  ex0_mem_re <= 1'b0;  ex0_mem_we <= 1'b0;
+      ex0_branch <= 1'b0; ex0_jal <= 1'b0;     ex0_jalr <= 1'b0;    ex0_muldiv <= 1'b0;
+      ex0_csr <= 1'b0;    ex0_ecall <= 1'b0;   ex0_ebreak <= 1'b0;  ex0_mret <= 1'b0;
+      ex0_fencei <= 1'b0; ex0_illegal <= 1'b0; ex0_pt <= 1'b0; ex0_amo <= 1'b0;
+      ex0_pthi <= 1'b0;   ex0_c <= 1'b0;       ex0_raw <= NOP;  ex0_refetch <= 1'b0;
+      ex1_pthi <= 1'b0;   ex1_c <= 1'b0;       ex0_word <= 1'b0;
+      ex0_sret <= 1'b0;   ex0_sfence <= 1'b0;  ex0_wfi <= 1'b0;
+      ex0_fault <= 2'd0;  ex0_ftval <= 64'b0;
+      ex0_pc <= 64'b0;    ex0_inst <= NOP;     ex0_rd <= 5'd0;      ex0_rs1 <= 5'd0;
+      ex0_rs2 <= 5'd0;    ex0_rs1_data <= 64'b0; ex0_rs2_data <= 64'b0; ex0_imm <= 64'b0;
+      ex0_funct3 <= 3'b0; ex0_alu_op <= {2'b00, ALU_ADD}; ex0_src_a <= SRC_A_RS1; ex0_src_b <= SRC_B_IMM;
+      ex0_wb_sel <= WB_ALU; ex0_ptgt <= 64'b0;
+      ex0_ck <= '0;       ex0_after <= 1'b0;   ex1_ck <= '0;        ex1_after <= 1'b0;
+      ex1_valid <= 1'b0;  ex1_reg_we <= 1'b0;  ex1_pt <= 1'b0;      ex1_pc <= 64'b0;
+      ex1_rd <= 5'd0;      ex1_rs1 <= 5'd0;     ex1_rs2 <= 5'd0;
+      ex1_rs1_data <= 64'b0; ex1_rs2_data <= 64'b0; ex1_imm <= 64'b0;
+      ex1_alu_op <= {2'b00, ALU_ADD}; ex1_src_a <= SRC_A_RS1; ex1_src_b <= SRC_B_IMM;
+    end else if (ex_hold) begin
+      // Keep the instructions, but capture forwarded operands: their
+      // producers may leave the pipeline while we wait.
+      ex0_rs1_data <= ex0_rs1_val;
+      ex0_rs2_data <= ex0_rs2_val;
+      ex1_rs1_data <= ex1_rs1_val;
+      ex1_rs2_data <= ex1_rs2_val;
+    end else begin
+      // ---- lane 0 ----
+      ex0_valid    <= issue_a;
+      ex0_reg_we   <= issue_a && a_reg_we;
+      ex0_mem_re   <= issue_a && a_mem_re;
+      ex0_mem_we   <= issue_a && a_mem_we;
+      ex0_branch   <= issue_a && a_branch;
+      ex0_jal      <= issue_a && a_jal;
+      ex0_jalr     <= issue_a && a_jalr;
+      ex0_muldiv   <= issue_a && a_muldiv;
+      ex0_csr      <= issue_a && a_csr;
+      ex0_ecall    <= issue_a && a_ecall;
+      ex0_ebreak   <= issue_a && a_ebreak;
+      ex0_mret     <= issue_a && a_mret;
+      ex0_sret     <= issue_a && a_sret;
+      ex0_sfence   <= issue_a && a_sfence;
+      ex0_wfi      <= issue_a && a_wfi_nop;
+      ex0_fencei   <= issue_a && a_fencei;
+      ex0_amo      <= issue_a && a_amo;
+      ex0_illegal  <= issue_a && a_illegal;
+      ex0_pt       <= issue_a && q_pt0;
+      ex0_pthi     <= q_pthi0;
+      ex0_refetch  <= issue_a && q_refetch0;
+      ex0_fault    <= issue_a ? q_fault0 : 2'd0;
+      ex0_ftval    <= q_ftval0;
+      ex0_word     <= a_word;
+      ex0_c        <= q_c0;
+      ex0_raw      <= q_c0 ? {16'b0, q_raw0} : q_inst0;
+      ex0_pc       <= q_pc0;
+      ex0_inst     <= q_inst0;
+      ex0_rd       <= a_rd;
+      ex0_rs1      <= a_uses_rs1 ? a_rs1 : 5'd0;
+      ex0_rs2      <= a_uses_rs2 ? a_rs2 : 5'd0;
+      ex0_rs1_data <= a_rs1_data;
+      ex0_rs2_data <= a_rs2_data;
+      ex0_imm      <= a_imm;
+      ex0_funct3   <= q_inst0[14:12];
+      ex0_alu_op   <= a_alu_op;
+      ex0_src_a    <= a_src_a;
+      ex0_src_b    <= a_src_b;
+      ex0_wb_sel   <= a_wb_sel;
+      ex0_ptgt     <= q_ptgt0;
+      ex0_ck       <= q_ck0;
+      ex0_after    <= q_after0;
+      // ---- lane 1 ----
+      ex1_valid    <= issue_b;
+      ex1_reg_we   <= issue_b && b_reg_we;
+      ex1_pt       <= issue_b && q_pt1;
+      ex1_pthi     <= q_pthi1;
+      ex1_ck       <= q_ck1;
+      ex1_after    <= q_after1;
+      ex1_c        <= q_c1;
+      ex1_pc       <= q_pc1;
+      ex1_rd       <= b_rd;
+      ex1_rs1      <= b_uses_rs1 ? b_rs1 : 5'd0;
+      ex1_rs2      <= b_uses_rs2 ? b_rs2 : 5'd0;
+      ex1_rs1_data <= b_rs1_data;
+      ex1_rs2_data <= b_rs2_data;
+      ex1_imm      <= b_imm;
+      ex1_alu_op   <= b_alu_op;
+      ex1_src_a    <= b_src_a;
+      ex1_src_b    <= b_src_b;
+    end
+  end
+
+  // ===========================================================================
+  // EX
+  // ===========================================================================
+  // Pipeline registers further down (declared here for forwarding)
+  // EX/M1
+  logic        m1a_valid, m1a_reg_we, m1a_mem_re, m1a_mem_we, m1a_fencei, m1a_mul, m1a_amo;
+  logic        m1a_word, m1a_ptw, m2a_ptw;     // PTE read of the walker
+  logic [63:0] m1a_pc, m1a_result, m1a_store_data;
+  logic [31:0] m1a_raw;
+  logic [4:0]  m1a_amo_op;
+  logic [4:0]  m1a_rd;
+  logic [2:0]  m1a_funct3;
+  logic        m1b_valid, m1b_reg_we;
+  logic [63:0] m1b_result, m1b_pc;
+  logic [4:0]  m1b_rd;
+  // M1/M2
+  logic        m2a_valid, m2a_reg_we, m2a_mem_re, m2a_fencei;
+  logic [63:0] m2a_pc, m2a_result, m2a_data;
+  logic [31:0] m2a_inst;
+  logic [4:0]  m2a_rd;
+  logic [2:0]  m2a_funct3;
+  logic [2:0]  m2a_addr_lo;
+  logic        m2b_valid, m2b_reg_we;
+  logic [63:0] m2b_result, m2b_pc;
+  logic        m2a_st;                           // commit trace: store details
+  logic [31:0] m2a_st_addr;
+  logic [7:0]  m2a_st_be;
+  logic [63:0] m2a_st_data;
+  logic [4:0]  m2b_rd;
+  // M2/WB
+  logic        mw0_valid, mw0_reg_we, mw1_valid, mw1_reg_we;
+  // (mw*_reg_we: a register write, by the instruction or by a late load)
+  logic        m2_late;                          // the load in M2 missed
+  logic        ptw_late;                         // PTE read data arriving late
+  logic [63:0] late_dword;
+  logic        ex_adv;
+  logic [63:0] mw0_pc, mw0_data, mw1_data, mw1_pc;
+  logic        mw0_st;
+  logic        mw0_own, mw1_own;                 // commit trace: its own register write
+  logic        mw0_late;                         // ... which will come late
+  logic [1:0]  mw0_lid;
+  logic [4:0]  mw0_lrd;
+  logic [31:0] mw0_st_addr;
+  logic [7:0]  mw0_st_be;
+  logic [63:0] mw0_st_data;
+  logic [31:0] mw0_inst;
+  logic [4:0]  mw0_rd, mw1_rd;
+
+  // ---- forwarding (4 operands x 6 sources) ---------------------------------
+  logic m1b_fwd, m1a_fwd, m2b_fwd, m2a_fwd, mw1_fwd, mw0_fwd;
+  assign m1b_fwd = m1b_valid && m1b_reg_we;
+  assign m1a_fwd = m1a_valid && m1a_reg_we && !m1a_mem_re && !m1a_mul;   // late: not yet
+  assign m2b_fwd = m2b_valid && m2b_reg_we;
+  assign m2a_fwd = m2a_valid && m2a_reg_we && !m2_late;                  // a miss: no data
+  assign mw1_fwd = mw1_reg_we;
+  assign mw0_fwd = mw0_reg_we;
+
+`define RV_FWD_SOURCES \
+    .m1b_we (m1b_fwd), .m1b_rd (m1b_rd), .m1b_val (m1b_result), \
+    .m1a_we (m1a_fwd), .m1a_rd (m1a_rd), .m1a_val (m1a_result), \
+    .m2b_we (m2b_fwd), .m2b_rd (m2b_rd), .m2b_val (m2b_result), \
+    .m2a_we (m2a_fwd), .m2a_rd (m2a_rd), .m2a_val (m2a_data),   \
+    .wbb_we (mw1_fwd), .wbb_rd (mw1_rd), .wbb_val (mw1_data),   \
+    .wba_we (mw0_fwd), .wba_rd (mw0_rd), .wba_val (mw0_data)
+
+  rv64_forward_unit u_fwd_0a (.rs (ex0_rs1), .reg_val (ex0_rs1_data), `RV_FWD_SOURCES, .val (ex0_rs1_val));
+  rv64_forward_unit u_fwd_0b (.rs (ex0_rs2), .reg_val (ex0_rs2_data), `RV_FWD_SOURCES, .val (ex0_rs2_val));
+  rv64_forward_unit u_fwd_1a (.rs (ex1_rs1), .reg_val (ex1_rs1_data), `RV_FWD_SOURCES, .val (ex1_rs1_val));
+  rv64_forward_unit u_fwd_1b (.rs (ex1_rs2), .reg_val (ex1_rs2_data), `RV_FWD_SOURCES, .val (ex1_rs2_val));
+
+`undef RV_FWD_SOURCES
+
+  // ---- loads that missed ---------------------------------------------------
+  // A missed load leaves the pipe without its data. `pend` marks its rd until
+  // the data is written; an instruction that reads or writes a pending
+  // register waits in EX (nothing else does). The value then reaches it by
+  // forwarding from WB.
+  logic [31:0] pend;
+  assign ex_opwait = (ex0_valid && (pend[ex0_rs1] || pend[ex0_rs2] || (ex0_reg_we && pend[ex0_rd]))) ||
+                     (ex1_valid && (pend[ex1_rs1] || pend[ex1_rs2] || (ex1_reg_we && pend[ex1_rd])));
+  assign ex_adv    = !mem_stall && !ex_opwait;
+
+  // ---- lane 0 ALU / branch -------------------------------------------------
+  logic [63:0] alu0_a, alu0_b, alu0_y;
+
+  always_comb begin
+    case (ex0_src_a)
+      SRC_A_PC:   alu0_a = ex0_pc;
+      SRC_A_ZERO: alu0_a = 64'b0;
+      default:    alu0_a = ex0_rs1_val;
+    endcase
+    alu0_b = (ex0_src_b == SRC_B_IMM) ? ex0_imm : ex0_rs2_val;
+  end
+
+  rv64_alu u_alu0 (.op (ex0_alu_op), .a (alu0_a), .b (alu0_b), .y (alu0_y));
+
+  logic br_taken;
+  rv64_branch_unit u_branch (.funct3 (ex0_funct3), .a (ex0_rs1_val), .b (ex0_rs2_val),
+                              .taken (br_taken));
+
+  assign jump_taken  = ex0_jal || ex0_jalr || (ex0_branch && br_taken);
+  assign jump_target = ex0_jalr ? ((ex0_rs1_val + ex0_imm) & ~64'd1) : (ex0_pc + ex0_imm);
+
+  // ---- lane 1 ALU ----------------------------------------------------------
+  logic [63:0] alu1_a, alu1_b, alu1_y;
+
+  always_comb begin
+    case (ex1_src_a)
+      SRC_A_PC:   alu1_a = ex1_pc;
+      SRC_A_ZERO: alu1_a = 64'b0;
+      default:    alu1_a = ex1_rs1_val;
+    endcase
+    alu1_b = (ex1_src_b == SRC_B_IMM) ? ex1_imm : ex1_rs2_val;
+  end
+
+  rv64_alu u_alu1 (.op (ex1_alu_op), .a (alu1_a), .b (alu1_b), .y (alu1_y));
+
+  // ---- divider (lane 0, EX); multiplies run in M1 --------------------------
+  logic        div_ready, div_active;
+  logic [63:0] div_result;
+  logic        irq_take, commit0;
+  logic        ex0_div;
+
+  assign ex0_div = ex0_muldiv && ex0_funct3[2];
+
+  rv64_div u_div (
+    .clk     (clk),
+    .rst_n   (rst_n),
+    .valid   (ex0_valid && ex0_div && !irq_take && ex_adv),       // operands final
+    .advance (commit0),
+    .op      (ex0_funct3[1:0]),
+    .word    (ex0_word),
+    .a_in    (ex0_rs1_val),
+    .b_in    (ex0_rs2_val),
+    .ready   (div_ready),
+    .active  (div_active),
+    .result  (div_result)
+  );
+
+  // ex_busy (divide in progress or address translation pending) is
+  // completed below, with the MMU
+
+  // ---- CSR access (lane 0) -------------------------------------------------
+  logic [11:0] csr_addr;
+  logic [63:0] csr_rdata, csr_src, csr_wdata;
+  logic        csr_access_ok, csr_write_req, csr_illegal;
+  logic [63:0] trap_vec, mepc, sepc;
+
+  assign csr_addr      = ex0_inst[31:20];
+  assign csr_src       = ex0_funct3[2] ? {59'b0, ex0_inst[19:15]} : ex0_rs1_val;
+  assign csr_write_req = (ex0_funct3[1:0] == 2'b01) || (ex0_inst[19:15] != 5'd0);
+
+  always_comb begin
+    case (ex0_funct3[1:0])
+      2'b01:   csr_wdata = csr_src;
+      2'b10:   csr_wdata = csr_rdata | csr_src;
+      default: csr_wdata = csr_rdata & ~csr_src;
+    endcase
+  end
+
+  assign csr_illegal = ex0_csr && !csr_access_ok;
+
+  // Privileged instructions below their level (or trapped by TW/TVM/TSR)
+  logic priv_illegal;
+  assign priv_illegal = (ex0_mret   && priv != PRV_M) ||
+                        (ex0_sret   && (priv == PRV_U || (priv == PRV_S && tsr))) ||
+                        (ex0_wfi    && (priv == PRV_U || (priv == PRV_S && tw))) ||
+                        (ex0_sfence && (priv == PRV_U || (priv == PRV_S && tvm)));
+
+  // ---- MMU: D-TLB lookup on the EX address, page-table walker --------------
+  logic        ex0_mem, ex0_itlb;
+  logic [1:0]  d_acc;
+  assign ex0_mem  = ex0_mem_re || ex0_mem_we;       // loads, stores, atomics
+  assign ex0_itlb = (ex0_fault == 2'd3);            // I-TLB miss marker
+  assign d_acc    = ex0_mem_we ? ACC_W : ACC_R;     // LR translates as a load
+
+  logic        dtlb_hit, dt_r, dt_w, dt_x, dt_u, dt_d, d_canon, d_perm_ok;
+  logic [19:0] dtlb_ppn;
+  logic [31:0] paddr;
+
+  rv64_tlb #(.ENTRIES(8)) u_dtlb (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .flush      (tlb_flush),
+    .vpn        (alu0_y[38:12]),
+    .hit        (dtlb_hit),
+    .ppn        (dtlb_ppn),
+    .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .d (dt_d),
+    .fill       (dtlb_fill),
+    .fill_vpn   (ptw_fill_vpn),
+    .fill_level (ptw_fill_level),
+    .fill_ppn   (ptw_fill_ppn),
+    .fill_r (ptw_fill_perm[0]), .fill_w (ptw_fill_perm[1]), .fill_x (ptw_fill_perm[2]),
+    .fill_u (ptw_fill_perm[3]), .fill_d (ptw_fill_perm[4])
+  );
+
+  assign d_canon   = (alu0_y[63:38] == {26{alu0_y[38]}});
+  rv64_pte_perm u_dperm (.acc (d_acc), .priv (d_priv), .sum (sum), .mxr (mxr),
+                         .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .a (1'b1), .d (dt_d),
+                         .ok (d_perm_ok));
+  assign paddr     = dtrans ? {dtlb_ppn, alu0_y[11:0]} : alu0_y[31:0];
+
+  // Walk result for the instruction in EX (kept until it leaves EX)
+  logic        ptw_start, ptw_busy, ptw_done, ptw_for_fetch;
+  logic [1:0]  ptw_fault;
+  logic        ptw_mem_req, ptw_mem_ack, ptw_rvalid;
+  logic [31:0] ptw_mem_addr;
+  logic        res_q_valid, res_v;
+  logic [1:0]  res_q_fault, res_f;
+  assign res_v = res_q_valid || ptw_done;
+  assign res_f = ptw_done ? ptw_fault : res_q_fault;
+
+  // A data access that needs a walk (none for a misaligned one: that
+  // exception comes first)
+  logic mem_misaligned, d_miss, walk_wait;
+  assign d_miss    = dtrans && ex0_mem && d_canon && !dtlb_hit && !mem_misaligned;
+  // Held in EX: walk pending / running, or done but the TLB fill is only
+  // visible next cycle. A walk that faulted lets the exception through.
+  assign walk_wait = ex0_valid && ((d_miss && !(res_v && res_f != 2'd0)) || (ex0_itlb && !res_v));
+
+  // ---- exceptions (lane 0) -------------------------------------------------
+  logic        ld_misaligned, st_misaligned, mem_beyond_pa;
+  logic        amo_misaligned, amo_uncached, amo_is_lr;
+  logic        exc;
+  logic [4:0]  exc_code;
+  logic [63:0] exc_cause, exc_tval;
+
+  function automatic logic misaligned(input logic [1:0] size, input logic [2:0] lo);
+    case (size)
+      2'b00:   misaligned = 1'b0;
+      2'b01:   misaligned = lo[0];
+      2'b10:   misaligned = (lo[1:0] != 2'b00);
+      default: misaligned = (lo != 3'b000);
+    endcase
+  endfunction
+
+  assign ld_misaligned  = ex0_mem_re && !ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);
+  assign st_misaligned  = ex0_mem_we && !ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);
+  // Untranslated loads / stores above the 32-bit physical address space
+  assign mem_beyond_pa  = !dtrans && ex0_mem && (alu0_y[63:PA_W] != '0);
+  // Atomics: naturally aligned, in cacheable RAM only (physical address)
+  assign amo_is_lr      = (ex0_inst[31:27] == 5'b00010);
+  assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);
+  assign amo_uncached   = ex0_amo && (!paddr[31] || paddr[31:28] == 4'hF);
+  assign mem_misaligned = amo_misaligned || ld_misaligned || st_misaligned;
+
+  // Priority: fetch faults, illegal, ECALL / EBREAK, misaligned, then
+  // translation (page fault, walk access fault), then physical-address
+  // checks. Stores, SC and AMOs report store causes, loads and LR load ones.
+  always_comb begin
+    exc      = 1'b1;
+    exc_code = 5'd0;
+    exc_tval = 64'b0;
+    if (ex0_fault == 2'd1 || ex0_fault == 2'd2 || (ex0_itlb && res_v && res_f != 2'd0)) begin
+      exc_code = (ex0_fault == 2'd2 || (ex0_itlb && res_f == 2'd2)) ? CAUSE_FETCH_PAGE
+                                                                     : CAUSE_FETCH_ACCESS;
+      exc_tval = ex0_ftval;
+    end else if (ex0_itlb) begin
+      exc = 1'b0;                                  // walking, or about to refetch
+    end else if (ex0_illegal || csr_illegal || priv_illegal) begin
+      exc_code = CAUSE_ILLEGAL_INST;
+      exc_tval = {32'b0, ex0_raw};
+    end else if (ex0_ecall) begin
+      exc_code = CAUSE_ECALL_U + {3'b0, priv};     // 8 / 9 / 11
+    end else if (ex0_ebreak) begin
+      exc_code = CAUSE_BREAKPOINT;
+      exc_tval = ex0_pc;
+    end else if (amo_misaligned || ld_misaligned) begin
+      exc_code = (amo_misaligned && !amo_is_lr) ? CAUSE_MISALIGNED_STORE : CAUSE_MISALIGNED_LOAD;
+      exc_tval = alu0_y;
+    end else if (st_misaligned) begin
+      exc_code = CAUSE_MISALIGNED_STORE;
+      exc_tval = alu0_y;
+    end else if (dtrans && ex0_mem) begin
+      exc_tval = alu0_y;
+      if (!d_canon || (dtlb_hit && !d_perm_ok) || (res_v && res_f == 2'd2))
+        exc_code = ex0_mem_we ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;
+      else if ((res_v && res_f == 2'd1) || (dtlb_hit && amo_uncached))
+        exc_code = ex0_mem_we ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
+      else
+        exc = 1'b0;                                // hit, or walk pending
+    end else if (amo_uncached || mem_beyond_pa) begin
+      exc_code = ex0_mem_we ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
+      exc_tval = alu0_y;
+    end else begin
+      exc = 1'b0;
+    end
+  end
+  assign exc_cause = {59'b0, exc_code};
+
+  // ---- commit / redirect ---------------------------------------------------
+  // Nothing leaves EX while M1/M2 are stalled or an operand is missing.
+  logic        irq_pending;
+  logic [63:0] irq_cause;
+  logic        exc_take, trap_take, mret_take, sret_take, fencei_take, refetch_take;
+  logic        sfence_take, satp_take, itlb_refetch_take;
+  logic        mispredict0, mispredict1, lane0_redirect, commit1;
+  logic [63:0] pred_next0, actual_next0, ex0_seq, ex1_seq;
+
+
+  // Interrupts are taken on the lane-0 instruction (it becomes mepc and does
+  // not execute), never while a divide or a page-table walk is in flight.
+  assign irq_take    = ex_adv && ex0_valid && irq_pending && !div_active && !ptw_busy;
+  assign ex_busy     = ((ex0_valid && ex0_div && !div_ready) || walk_wait) && !irq_take;
+  assign exc_take    = ex_adv && ex0_valid && exc && !irq_take;
+  assign trap_take   = irq_take || exc_take;
+  assign mret_take   = ex_adv && ex0_valid && ex0_mret && !trap_take;
+  assign sret_take   = ex_adv && ex0_valid && ex0_sret && !trap_take;
+  assign sfence_take = ex_adv && ex0_valid && ex0_sfence && !trap_take;
+  // After a walk for an I-TLB miss filled the I-TLB: fetch again from here
+  assign itlb_refetch_take = ex_adv && ex0_valid && ex0_itlb && res_v && res_f == 2'd0 &&
+                             !irq_take;
+  assign fencei_take = ex_adv && ex0_valid && ex0_fencei && !trap_take;
+  // An instruction the fetch unit could not complete (stale BTB entry):
+  // nothing executes, fetch restarts at its pc and the entry is dropped
+  assign refetch_take = ex_adv && ex0_valid && ex0_refetch && !trap_take;
+
+  assign ex0_seq      = ex0_pc + (ex0_c ? 64'd2 : 64'd4);
+  assign ex1_seq      = ex1_pc + (ex1_c ? 64'd2 : 64'd4);
+  assign pred_next0   = ex0_pt ? ex0_ptgt : ex0_seq;
+  assign actual_next0 = jump_taken ? jump_target : ex0_seq;
+  assign mispredict0  = ex_adv && ex0_valid && !trap_take && !ex_busy && !ex0_mret &&
+                        !ex0_sret && !ex0_refetch && !ex0_itlb && (pred_next0 != actual_next0);
+
+  assign commit0        = ex_adv && ex0_valid && !ex_busy && !trap_take && !ex0_refetch &&
+                          !ex0_itlb;
+  // A satp write changes the translation of everything fetched after it
+  assign satp_take      = commit0 && ex0_csr && csr_write_req && csr_addr == 12'h180;
+  assign lane0_redirect = trap_take || mret_take || sret_take || fencei_take || sfence_take ||
+                          satp_take || mispredict0 || refetch_take || itlb_refetch_take;
+  // Lane 1 is younger: it commits only if lane 0 commits without redirecting
+  assign commit1        = ex1_valid && commit0 && !lane0_redirect;
+  // Lane 1 never jumps, so a taken prediction on it is always wrong
+  assign mispredict1    = commit1 && ex1_pt;
+
+  assign ex_redirect = lane0_redirect || mispredict1;
+
+  always_comb begin
+    if (trap_take)                                    ex_target = trap_vec;
+    else if (mret_take)                               ex_target = mepc;
+    else if (sret_take)                               ex_target = sepc;
+    else if (fencei_take || sfence_take || satp_take) ex_target = ex0_seq;
+    else if (refetch_take || itlb_refetch_take)       ex_target = ex0_pc;
+    else if (mispredict0)                             ex_target = actual_next0;
+    else                                              ex_target = ex1_seq;   // mispredict1
+  end
+
+  assign tlb_flush = sfence_take || satp_take;
+
+  // ---- page-table walker ----------------------------------------------------
+  assign ptw_start = ex_adv && ex0_valid && !ptw_busy && !res_v && !irq_take &&
+                     (d_miss || ex0_itlb);
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)          ptw_for_fetch <= 1'b0;
+    else if (ptw_start)  ptw_for_fetch <= ex0_itlb;
+  end
+
+  // (package constants go through signals, not port expressions: Icarus
+  // turns them into implicit nets there)
+  logic [4:0] ptw_fill_rwxud;
+  logic [1:0] ptw_acc, ptw_priv;
+  assign ptw_acc  = ex0_itlb ? ACC_X : d_acc;
+  assign ptw_priv = ex0_itlb ? priv : d_priv;
+  rv64_ptw u_ptw (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .start      (ptw_start),
+    .vpn        (ex0_itlb ? ex0_ftval[38:12] : alu0_y[38:12]),
+    .acc        (ptw_acc),
+    .priv       (ptw_priv),
+    .sum        (sum),
+    .mxr        (mxr),
+    .satp_ppn   (satp_ppn),
+    .busy       (ptw_busy),
+    .mem_req    (ptw_mem_req),
+    .mem_addr   (ptw_mem_addr),
+    .mem_ack    (ptw_mem_ack),
+    .mem_rvalid (ptw_rvalid),
+    .mem_rdata  (ptw_late ? late_dword : ld_data),
+    .done       (ptw_done),
+    .fault      (ptw_fault),
+    .fill_vpn   (ptw_fill_vpn),
+    .fill_level (ptw_fill_level),
+    .fill_ppn   (ptw_fill_ppn),
+    .fill_r (ptw_fill_rwxud[0]), .fill_w (ptw_fill_rwxud[1]), .fill_x (ptw_fill_rwxud[2]),
+    .fill_u (ptw_fill_rwxud[3]), .fill_d (ptw_fill_rwxud[4])
+  );
+  assign ptw_fill_perm = ptw_fill_rwxud;
+  assign ptw_mem_ack   = ptw_mem_req && !mem_stall;
+  assign itlb_fill     = ptw_done && ptw_fault == 2'd0 &&  ptw_for_fetch;
+  assign dtlb_fill     = ptw_done && ptw_fault == 2'd0 && !ptw_for_fetch;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      res_q_valid <= 1'b0;
+      res_q_fault <= 2'd0;
+    end else if (ex_redirect || commit0) begin
+      res_q_valid <= 1'b0;                         // the instruction left EX
+    end else if (ptw_done) begin
+      res_q_valid <= 1'b1;
+      res_q_fault <= ptw_fault;
+    end
+  end
+
+  // Predictor training (lane 0 control flow) and BTB cleanup for
+  // non-control-flow instructions that were predicted taken
+  assign bp_upd_valid  = commit0 && (ex0_branch || ex0_jal || ex0_jalr);
+  assign bp_kill_valid = (mispredict0 && !(ex0_branch || ex0_jal || ex0_jalr)) || mispredict1 ||
+                         refetch_take;
+  // The stale BTB entry belongs to the block of the parcel that carried the
+  // prediction (the 2nd parcel of a 32-bit instruction when pthi is set)
+  assign bp_kill_pc    = mispredict1 && !mispredict0 ? ex1_pc + (ex1_pthi ? 64'd2 : 64'd0)
+                                                     : ex0_pc + (ex0_pthi ? 64'd2 : 64'd0);
+  // Predictor recovery: back to the state before the redirecting instruction
+  // (lane 1's own on mispredict1), plus the real outcome of a mispredicted
+  // lane-0 branch / jump. EX is the commit point, so everything older has
+  // committed and the same checkpoint is also the oldest one still needed.
+  logic bp_from1;
+  assign bp_from1     = lane0_redirect ? 1'b0 : commit1;
+  assign bp_rec_ck    = bp_from1 ? ex1_ck    : ex0_ck;
+  assign bp_rec_after = bp_from1 ? ex1_after : ex0_after;
+  assign bp_rec_apply = mispredict0 && bp_upd_valid;
+  assign bp_rel_valid = commit0 || ex_redirect;
+  assign bp_mispredict = mispredict0 || mispredict1 || refetch_take;
+
+  rv64_csr #(.MTVEC_RESET(MTVEC_RESET)) u_csr (
+    .clk             (clk),
+    .rst_n           (rst_n),
+    .addr            (csr_addr),
+    .wr_check        (csr_write_req),
+    .rdata           (csr_rdata),
+    .access_ok       (csr_access_ok),
+    .we              (commit0 && ex0_csr && csr_write_req),
+    .wdata           (csr_wdata),
+    .trap            (trap_take),
+    .trap_pc         (ex0_pc),
+    .trap_cause      (irq_take ? irq_cause : exc_cause),
+    .trap_tval       (irq_take ? 64'b0 : exc_tval),
+    .trap_vec        (trap_vec),
+    .mret            (mret_take),
+    .sret            (sret_take),
+    .mepc_o          (mepc),
+    .sepc_o          (sepc),
+    .instret_inc     ({1'b0, commit0} + {1'b0, commit1}),
+    .mispredict_inc  (bp_mispredict),
+    .icache_miss_inc (icache_miss),
+    .dcache_miss_inc (dcache_miss),
+    .irq_software    (irq_software),
+    .irq_timer       (irq_timer),
+    .irq_external    (irq_external),
+    .mtime           (mtime),
+    .irq_pending     (irq_pending),
+    .irq_cause       (irq_cause),
+    .minstret_lo     (trap_instret),
+    .priv_o          (priv),
+    .mpp_o           (mpp),
+    .mprv_o          (mprv),
+    .sum_o           (sum),
+    .mxr_o           (mxr),
+    .tvm_o           (tvm),
+    .tw_o            (tw),
+    .tsr_o           (tsr),
+    .sv39_o          (sv39),
+    .satp_ppn_o      (satp_ppn)
+  );
+
+  assign trap_valid = trap_take;
+  assign trap_cause = irq_take ? irq_cause : exc_cause;
+  assign trap_pc    = ex0_pc;
+
+  // FENCE.I bookkeeping: fetch is blocked from the moment FENCE.I commits
+  // until the D$ has been cleaned (FENCE.I leaves M2); the I$ is then
+  // invalidated and fetch waits for that too (icache_inv_busy).
+  logic fencei_done;
+  assign fencei_done = m2a_valid && m2a_fencei && !mem_stall;
+  assign icache_inv  = fencei_done;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)           fence_busy <= 1'b0;
+    else if (fencei_take) fence_busy <= 1'b1;
+    else if (fencei_done) fence_busy <= 1'b0;
+  end
+
+  // ---- multiplier: in EX (MUL_LATENCY = 1) or M1 (2) ----------------------
+  logic [63:0] mul_y;
+  logic [63:0] m1a_mul_a;                          // EX/M1 operand a (declared early)
+  logic [63:0] m1a_store_data_q;
+
+  rv64_mul u_mul (
+    .op (MUL_LATENCY == 1 ? ex0_funct3[1:0] : m1a_funct3[1:0]),
+    .word (MUL_LATENCY == 1 ? ex0_word      : m1a_word),
+    .a  (MUL_LATENCY == 1 ? ex0_rs1_val     : m1a_mul_a),
+    .b  (MUL_LATENCY == 1 ? ex0_rs2_val     : m1a_store_data_q),
+    .y  (mul_y)
+  );
+
+  // ---- results -------------------------------------------------------------
+  logic [63:0] ex0_result;
+  always_comb begin
+    if (ex0_csr)                   ex0_result = csr_rdata;
+    else if (ex0_div)              ex0_result = div_result;
+    else if (ex0_mul)              ex0_result = mul_y;          // MUL_LATENCY = 1
+    else if (ex0_wb_sel == WB_PC4) ex0_result = ex0_seq;      // link: pc + 2 / 4
+    else if (ex0_mem)              ex0_result = {32'b0, paddr}; // physical address
+    else                           ex0_result = alu0_y;
+  end
+
+  // ===========================================================================
+  // EX/M1
+  // ===========================================================================
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      m1a_valid <= 1'b0; m1a_reg_we <= 1'b0; m1a_mem_re <= 1'b0; m1a_mem_we <= 1'b0;
+      m1a_fencei <= 1'b0; m1a_mul <= 1'b0; m1a_amo <= 1'b0; m1a_rd <= 5'd0; m1a_funct3 <= 3'b0;
+      m1a_word <= 1'b0;   m1a_ptw <= 1'b0;
+      m1a_result <= 64'b0; m1a_store_data <= 64'b0; m1a_mul_a <= 64'b0;
+      m1a_pc <= 64'b0; m1a_amo_op <= 5'b0; m1a_raw <= NOP;
+      m1b_valid <= 1'b0; m1b_reg_we <= 1'b0; m1b_rd <= 5'd0; m1b_result <= 64'b0;
+      m1b_pc <= 64'b0;
+    end else if (!mem_stall) begin
+      m1a_valid      <= commit0;
+      m1a_reg_we     <= commit0 && ex0_reg_we;
+      m1a_mem_re     <= commit0 && ex0_mem_re;
+      m1a_mem_we     <= commit0 && ex0_mem_we;
+      m1a_fencei     <= commit0 && ex0_fencei;
+      m1a_amo        <= commit0 && ex0_amo;
+      m1a_mul        <= commit0 && ex0_mul && (MUL_LATENCY == 2);
+      m1a_rd         <= ex0_rd;
+      m1a_funct3     <= ex0_funct3;
+      m1a_word       <= ex0_word;
+      m1a_result     <= ex0_result;
+      m1a_store_data <= ex0_rs2_val;          // store data, or multiplier operand b
+      m1a_mul_a      <= ex0_rs1_val;
+      m1a_pc         <= ex0_pc;
+      m1a_amo_op     <= ex0_inst[31:27];
+      m1a_raw        <= ex0_raw;
+      m1b_valid      <= commit1;
+      m1b_reg_we     <= commit1 && ex1_reg_we;
+      m1b_rd         <= ex1_rd;
+      m1b_result     <= alu1_y;
+      m1b_pc         <= ex1_pc;
+      // The walker's PTE read takes the slot: nothing commits from EX while
+      // a walk is in progress
+      m1a_ptw        <= ptw_mem_req;
+      if (ptw_mem_req) begin
+        m1a_result   <= {32'b0, ptw_mem_addr};
+        m1a_funct3   <= F3_D;
+      end
+    end
+  end
+
+  // ===========================================================================
+  // M1: D$ lookup, store formatting, multiply
+  // ===========================================================================
+  logic [63:0] st_wdata;
+  logic [7:0]  st_be;
+  /* verilator lint_off UNUSEDSIGNAL */            // load path unused in M1
+  logic [63:0] m1_unused_load;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  rv64_lsu u_lsu_st (
+    .funct3     (m1a_funct3),
+    .addr_lo    (m1a_result[2:0]),
+    .store_data (m1a_store_data),
+    .wdata      (st_wdata),
+    .be         (st_be),
+    .rdata      (64'b0),
+    .load_data  (m1_unused_load)
+  );
+
+  assign m1a_store_data_q = m1a_store_data;
+
+  logic [1:0]        dl_req, dl_sent;
+  logic [1:0][31:0]  dl_addr;
+  logic              dl_rvalid, dl_rid, du_req, du_rvalid, dw_req, dw_burst, dw_ack;
+  logic [1:0]        dl_rbeat, dw_beat, m2_lid, late_lid;
+  logic [31:0]       du_addr, dw_addr;
+  logic [7:0]        dw_strb;
+  logic [63:0]       dw_data, dc_rdata, m2_amo_new;
+  logic              m2_next_late, m2_amo_wrote, late_valid, late_ready;
+  logic [11:0]       lk_id, late_id;
+  logic              lk_retry, lk_over;
+  logic [4:0]        lk_rd, lk_wrd;
+
+  // Tag of a load: {PTE read, rd, funct3, addr[2:0]}. If something younger
+  // that has already committed (or commits now) writes the same register, the
+  // load's data, should it come late, must not: rd becomes x0.
+  assign lk_rd   = lk_retry ? m2a_rd : m1a_rd;
+  assign lk_over = lk_retry ? ((m2b_valid && m2b_reg_we && m2b_rd == lk_rd) ||
+                               (m1a_valid && m1a_reg_we && m1a_rd == lk_rd) ||
+                               (m1b_valid && m1b_reg_we && m1b_rd == lk_rd))
+                            : ((m1b_valid && m1b_reg_we && m1b_rd == lk_rd) ||
+                               (commit0 && ex0_reg_we && ex0_rd == lk_rd) ||
+                               (commit1 && ex1_reg_we && ex1_rd == lk_rd));
+  assign lk_wrd  = lk_over ? 5'd0 : lk_rd;
+  assign lk_id   = lk_retry ? {m2a_ptw, lk_wrd, m2a_funct3, m2a_addr_lo}
+                            : {m1a_ptw, lk_wrd, m1a_funct3, m1a_result[2:0]};
+
+  rv64_dmem u_dmem (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .m1_req       ((m1a_valid && (m1a_mem_re || m1a_mem_we)) || m1a_ptw),
+    .m1_we        (m1a_mem_we),
+    .m1_addr      (m1a_result[31:0]),
+    .m1_wdata     (st_wdata),
+    .m1_be        (st_be),
+    .m1_flush     (m1a_valid && m1a_fencei),
+    .m1_amo       (m1a_amo),
+    .m1_amo_op    (m1a_amo_op),
+    .m1_amo_d     (m1a_funct3[0]),
+    .lk_retry     (lk_retry),
+    .lk_id        (lk_id),
+    .stall        (mem_stall),
+    .m2_rdata     (dc_rdata),
+    .m2_late      (m2_late),
+    .m2_lid       (m2_lid),
+    .m2_next_late (m2_next_late),
+    .m2_amo_wrote (m2_amo_wrote),
+    .m2_amo_new   (m2_amo_new),
+    .late_valid   (late_valid),
+    .late_ready   (late_ready),
+    .late_id      (late_id),
+    .late_lid     (late_lid),
+    .late_data    (late_dword),
+    .miss_event   (dcache_miss),
+    .rd_req       (dl_req),
+    .rd_addr      (dl_addr),
+    .rd_sent      (dl_sent),
+    .rd_valid     (dl_rvalid),
+    .rd_id        (dl_rid),
+    .rd_beat      (dl_rbeat),
+    .rd_data      (bus_rdata),
+    .ur_req       (du_req),
+    .ur_addr      (du_addr),
+    .ur_valid     (du_rvalid),
+    .wr_req       (dw_req),
+    .wr_burst     (dw_burst),
+    .wr_addr      (dw_addr),
+    .wr_strb      (dw_strb),
+    .wr_beat      (dw_beat),
+    .wr_data      (dw_data),
+    .wr_ack       (dw_ack)
+  );
+
+  // ===========================================================================
+  // M1/M2
+  // ===========================================================================
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      m2a_valid <= 1'b0; m2a_reg_we <= 1'b0; m2a_mem_re <= 1'b0; m2a_fencei <= 1'b0;
+      m2a_rd <= 5'd0; m2a_funct3 <= 3'b0; m2a_addr_lo <= 3'b0; m2a_result <= 64'b0;
+      m2a_pc <= 64'b0; m2a_inst <= NOP; m2a_ptw <= 1'b0;
+      m2b_valid <= 1'b0; m2b_reg_we <= 1'b0; m2b_rd <= 5'd0; m2b_result <= 64'b0;
+      m2b_pc <= 64'b0; m2a_st <= 1'b0; m2a_st_addr <= 32'b0; m2a_st_be <= 8'b0;
+      m2a_st_data <= 64'b0;
+    end else if (!mem_stall) begin
+      m2a_valid   <= m1a_valid;
+      m2a_reg_we  <= m1a_reg_we;
+      m2a_mem_re  <= m1a_mem_re;
+      m2a_fencei  <= m1a_fencei;
+      m2a_rd      <= m1a_rd;
+      m2a_funct3  <= m1a_funct3;
+      m2a_addr_lo <= m1a_result[2:0];
+      m2a_result  <= m1a_mul ? mul_y : m1a_result;
+      m2a_pc      <= m1a_pc;
+      m2a_inst    <= m1a_raw;
+      m2a_ptw     <= m1a_ptw;
+      m2b_valid   <= m1b_valid;
+      m2b_reg_we  <= m1b_reg_we;
+      m2b_rd      <= m1b_rd;
+      m2b_result  <= m1b_result;
+      m2b_pc      <= m1b_pc;
+      m2a_st      <= m1a_valid && m1a_mem_we && !m1a_amo;
+      m2a_st_addr <= {m1a_result[31:3], 3'b000};
+      m2a_st_be   <= st_be;
+      m2a_st_data <= st_wdata;
+    end
+  end
+
+  // ===========================================================================
+  // M2: D$ miss handling (inside the cache), load alignment
+  // ===========================================================================
+  logic [63:0] ld_data;
+  /* verilator lint_off UNUSEDSIGNAL */            // store path unused in M2
+  logic [63:0] m2_unused_wdata;
+  logic [7:0]  m2_unused_be;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  rv64_lsu u_lsu_ld (
+    .funct3     (m2a_funct3),
+    .addr_lo    (m2a_addr_lo),
+    .store_data (64'b0),
+    .wdata      (m2_unused_wdata),
+    .be         (m2_unused_be),
+    .rdata      (dc_rdata),
+    .load_data  (ld_data)
+  );
+
+  assign m2a_data   = m2a_mem_re ? ld_data : m2a_result;
+  // PTE in ld_data, or late if the read missed
+  assign ptw_rvalid = (m2a_ptw && !mem_stall && !m2_late) || ptw_late;
+
+  // Late loads: into whichever WB lane has no register write this cycle
+  logic [63:0] late_val;
+  logic [4:0]  late_rd;
+  logic        late_reg, take0, take1, m2a_wr, m2b_wr;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [63:0] late_unused_wdata;
+  logic [7:0]  late_unused_be;
+  /* verilator lint_on UNUSEDSIGNAL */
+  rv64_lsu u_lsu_late (
+    .funct3     (late_id[5:3]),
+    .addr_lo    (late_id[2:0]),
+    .store_data (64'b0),
+    .wdata      (late_unused_wdata),
+    .be         (late_unused_be),
+    .rdata      (late_dword),
+    .load_data  (late_val)
+  );
+  assign late_rd    = late_id[10:6];
+  assign ptw_late   = late_valid && late_id[11];
+  assign late_reg   = late_valid && !late_id[11];
+  assign m2a_wr     = m2a_valid && m2a_reg_we && !mem_stall && !m2_late;
+  assign m2b_wr     = m2b_valid && m2b_reg_we && !mem_stall;
+  assign take0      = late_reg && !m2a_wr;
+  assign take1      = late_reg &&  m2a_wr && !m2b_wr;
+  assign late_ready = ptw_late || !m2a_wr || !m2b_wr;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      pend <= 32'b0;
+    end else begin
+      if (take0 || take1) pend[late_rd] <= 1'b0;
+      if (m2_next_late && !lk_id[11] && lk_wrd != 5'd0) pend[lk_wrd] <= 1'b1;
+    end
+  end
+
+  // While M2 is stalled, M2/WB receives bubbles (WB still drains)
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      mw0_valid <= 1'b0; mw0_reg_we <= 1'b0; mw0_rd <= 5'd0; mw0_data <= 64'b0;
+      mw0_pc <= 64'b0; mw0_inst <= NOP;
+      mw1_valid <= 1'b0; mw1_reg_we <= 1'b0; mw1_rd <= 5'd0; mw1_data <= 64'b0;
+      mw0_own <= 1'b0; mw1_own <= 1'b0; mw0_late <= 1'b0; mw0_lid <= 2'd0; mw0_lrd <= 5'd0;
+      late_wb_valid <= 1'b0; late_wb_lid <= 2'd0; late_wb_data <= 64'b0;
+      mw1_pc <= 64'b0; mw0_st <= 1'b0; mw0_st_addr <= 32'b0; mw0_st_be <= 8'b0;
+      mw0_st_data <= 64'b0;
+    end else begin
+      mw0_valid  <= m2a_valid && !mem_stall;
+      mw0_reg_we <= m2a_wr || take0;
+      mw0_rd     <= take0 ? late_rd : m2a_rd;
+      mw0_data   <= take0 ? late_val : m2a_data;
+      mw0_own    <= m2a_wr;
+      mw0_late   <= m2a_valid && !mem_stall && m2_late;
+      mw0_lid    <= m2_lid;
+      mw0_lrd    <= m2a_rd;
+      late_wb_valid <= late_reg && late_ready;
+      late_wb_lid   <= late_lid;
+      late_wb_data  <= late_val;
+      mw0_pc     <= m2a_pc;
+      mw0_inst   <= m2a_inst;
+      mw1_valid  <= m2b_valid && !mem_stall;
+      mw1_reg_we <= m2b_wr || take1;
+      mw1_rd     <= take1 ? late_rd : m2b_rd;
+      mw1_data   <= take1 ? late_val : m2b_result;
+      mw1_own    <= m2b_wr;
+      mw1_pc     <= m2b_pc;
+      mw0_st     <= m2a_st || (m2a_valid && m2_amo_wrote);
+      mw0_st_addr <= m2a_st_addr;
+      mw0_st_be  <= m2a_st_be;
+      mw0_st_data <= m2_amo_wrote ? m2_amo_new : m2a_st_data;
+    end
+  end
+
+  // ===========================================================================
+  // WB
+  // ===========================================================================
+  assign wb0_we   = mw0_reg_we;
+  assign wb0_rd   = mw0_rd;
+  assign wb0_data = mw0_data;
+  assign wb1_we   = mw1_reg_we;
+  assign wb1_rd   = mw1_rd;
+  assign wb1_data = mw1_data;
+
+  assign retire_valid  = mw0_valid;
+  assign retire_valid1 = mw1_valid;
+  assign retire_pc     = mw0_pc;
+  assign retire_inst   = mw0_inst;
+  assign retire_late   = mw0_valid && mw0_late && mw0_lrd != 5'd0;
+  assign retire_lid    = mw0_lid;
+  assign retire_we     = (mw0_valid && mw0_own && wb0_rd != 5'd0) || retire_late;
+  assign retire_rd     = mw0_late ? mw0_lrd : wb0_rd;
+  assign retire_wdata  = wb0_data;
+  assign retire_st     = mw0_valid && mw0_st;
+  assign retire_st_addr = mw0_st_addr;
+  assign retire_st_be  = mw0_st_be;
+  assign retire_st_data = mw0_st_data;
+  assign retire_pc1    = mw1_pc;
+  assign retire_we1    = mw1_valid && mw1_own && wb1_rd != 5'd0;
+  assign retire_rd1    = wb1_rd;
+  assign retire_wdata1 = wb1_data;
+
+  // ===========================================================================
+  // Bus interface unit
+  // ===========================================================================
+  rv64_biu u_biu (
+    .clk (clk), .rst_n (rst_n),
+    .d_req (dl_req), .d_addr (dl_addr), .d_sent (dl_sent),
+    .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),
+    .u_req (du_req), .u_addr (du_addr), .u_rvalid (du_rvalid),
+    .w_req (dw_req), .w_burst (dw_burst), .w_addr (dw_addr), .w_strb (dw_strb),
+    .w_beat (dw_beat), .w_data (dw_data), .w_ack (dw_ack),
+    .i_req (ic_bus_req), .i_addr (ic_bus_addr),
+    .i_rvalid (ic_bus_rvalid), .i_rbeat (ic_bus_rbeat), .i_ack (ic_bus_ack),
+    .r_data (bus_rdata),
+    .m_axi_awid (m_axi_awid), .m_axi_awaddr (m_axi_awaddr), .m_axi_awlen (m_axi_awlen),
+    .m_axi_awsize (m_axi_awsize), .m_axi_awburst (m_axi_awburst), .m_axi_awcache (m_axi_awcache),
+    .m_axi_awprot (m_axi_awprot), .m_axi_awvalid (m_axi_awvalid), .m_axi_awready (m_axi_awready),
+    .m_axi_wdata (m_axi_wdata), .m_axi_wstrb (m_axi_wstrb), .m_axi_wlast (m_axi_wlast),
+    .m_axi_wvalid (m_axi_wvalid), .m_axi_wready (m_axi_wready),
+    .m_axi_bid (m_axi_bid), .m_axi_bresp (m_axi_bresp), .m_axi_bvalid (m_axi_bvalid),
+    .m_axi_bready (m_axi_bready),
+    .m_axi_arid (m_axi_arid), .m_axi_araddr (m_axi_araddr), .m_axi_arlen (m_axi_arlen),
+    .m_axi_arsize (m_axi_arsize), .m_axi_arburst (m_axi_arburst), .m_axi_arcache (m_axi_arcache),
+    .m_axi_arprot (m_axi_arprot), .m_axi_arvalid (m_axi_arvalid), .m_axi_arready (m_axi_arready),
+    .m_axi_rid (m_axi_rid), .m_axi_rdata (m_axi_rdata), .m_axi_rresp (m_axi_rresp),
+    .m_axi_rlast (m_axi_rlast), .m_axi_rvalid (m_axi_rvalid), .m_axi_rready (m_axi_rready)
+  );
+
+endmodule
