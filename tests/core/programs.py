@@ -1036,8 +1036,8 @@ def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None) -> str:
             b = rng.choice(hot)
             reg = 1 + b % 8
             how = rng.choice(["patch", "patch", "evict"])
-            # "evict" needs the old code in the I$ and shows a mistake only at once
-            visits += [how] if how == "patch" else [f"blk{b}", how, f"blk{b}"]
+            # The old code is in the I$, and the new one runs at once
+            visits += [f"blk{b}", how, f"blk{b}"]
             patches.append(f"blk{b}, {0x13 | reg << 7 | reg << 15 | rng.randrange(2048) << 20:#x}")    # addi
     body = "".join(f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 9)) + f"""
     .balign 8
