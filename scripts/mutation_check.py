@@ -492,15 +492,15 @@ MUTATIONS = {
         "assign st_clash = 1'b0 ||"),
     "dc_reads_line_being_written_back": (
         'rv64_dcache.sv',
-        '!(wb_v && wb_line == p0_line);',
+        '                 !p0_wbh;',
         "1'b1;"),
     "dc_store_reads_line_being_written_back": (
         'rv64_dcache.sv',
-        '!(wb_v && wb_line == p1_line);',
+        '                 !p1_wbh;',
         "1'b1;"),
     "dc_writeback_buffer_overwritten": (
         'rv64_dcache.sv',
-        '(!p0_vd || !wb_v) &&',
+        '(!p0_vd || !wb_full) &&',
         "1'b1 &&"),
     "dc_evicts_way_being_refilled": (
         'rv64_dcache.sv',
@@ -516,7 +516,7 @@ MUTATIONS = {
         'assign p0_ok = free_v &&'),
     "dc_special_before_misses_done": (
         'rv64_dcache.sv',
-        "if (sp_req && m_v == '0 && !wb_v && !go) begin",
+        "if (sp_req && m_v == '0 && wb_v == '0 && !go) begin",
         'if (sp_req) begin'),
     "sb_oldest_store_wins": (
         'rv64_dmem.sv',
@@ -1251,7 +1251,7 @@ MUTATIONS = {
         "assign icache_inv  = fencei_done;", "assign icache_inv  = 1'b0;"),
     "fencei_cleans_one_line_per_set": (
         "rv64_dcache.sv",
-        "          if (p1_d == '0) begin", "          if (1'b1) begin"),
+        "S_FLUSH: if (p1_d == '0) begin", "S_FLUSH: if (1'b1) begin"),
     # -------------------------------------------------------------- interrupts
     "irq_ignores_mie": (
         'rv64_csr.sv',
@@ -2190,11 +2190,40 @@ MUTATIONS = {
         "if (amo_write && amo_way[w]) dirty[p1_idx] <= 1'b1;", ";"),
     "dcache_writeback_to_wrong_tag": (
         "rv64_dcache.sv",
-        "wb_line <= {go0 ? p0_vt : p1_vt, go_idx};", "wb_line <= {p0_vt, go_idx};"),
+        "{go0 ? p0_vt : p1_vt, go_idx};", "{p0_vt, go_idx};"),
     "dcache_no_writeback": (
-        'rv64_dcache.sv',
-        '        if (go_dirty) begin',
-        "        if (1'b0) begin"),
+        "rv64_dcache.sv",
+        "assign wb_push  = (go && go_dirty) || fl_wb;", "assign wb_push  = fl_wb;"),
+    "fencei_overwrites_writeback_queue": (
+        "rv64_dcache.sv",
+        "p1_d != '0 && !wb_full;", "p1_d != '0;"),
+    "fencei_done_before_the_writes": (
+        "rv64_dcache.sv",
+        "S_DRAIN: if (wb_v == '0) state <= S_DONE;", "S_DRAIN: state <= S_DONE;"),
+    "dcache_writeback_forgotten_when_sent": (     # but not confirmed: only the AXI rules show it
+        "rv64_dcache.sv",
+        "if (wb_v[wb_head] && wr_ack) begin", "if (wb_v[wb_head] && wr_sent) begin"),
+    "dcache_sends_oldest_line_again": (
+        "rv64_dcache.sv",
+        "assign snd_data[g] = dat[wb_snd];", "assign snd_data[g] = dat[wb_head];"),
+    "dcache_uncached_write_twice": (
+        "rv64_dcache.sv",
+        "(state == S_UNC && sp_we && !unc_sent);", "(state == S_UNC && sp_we);"),
+    "biu_next_write_before_address_taken": (
+        "rv64_biu.sv",
+        "assign w_sent        = w_req && (aw_done || m_axi_awready) &&", "assign w_sent        = w_req &&"),
+    "dcache_store_hits_with_later_stores_line": (
+        "rv64_dcache.sv",
+        "assign st_hit   = st_req && !pf_turn &&", "assign st_hit   = st_req &&"),
+    "dcache_no_refill_for_later_stores": (
+        "rv64_dcache.sv",
+        "&& !fill_valid && pf_req;", "&& 1'b0;"),
+    "sb_later_stores_lost_track_of": (
+        "rv64_dmem.sv",
+        "else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;", ""),
+    "ooo_sq_later_stores_lost_track_of": (
+        "rv64_ooo_lsu.sv",
+        "pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;", "1'b0)      pf_n <= pf_n - 1'b1;"),
     "dcache_victim_always_way0": (
         "rv64_dcache.sv",
         "assign p0_vw = (p0_e != '0) ? lowest(p0_e) : p0_lru;",

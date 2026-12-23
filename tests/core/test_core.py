@@ -2397,7 +2397,8 @@ MEMORY_EVENTS = [
     "load joins a refill", "load from a line being refilled", "load takes a beat off the bus",
     "load retries", "late load overwritten", "store buffer full", "store waits for the bank",
     "two misses in flight", "store starts a miss", "atomic starts a miss", "dirty victim",
-    "miss waits for write-back", "operand wait", "late write, lane 0", "late write, lane 1",
+    "miss waits for write-back", "several write-backs in flight", "refill for a later store",
+    "later store's line already there or on its way", "operand wait", "late write, lane 0", "late write, lane 1",
 ]
 
 
@@ -2502,6 +2503,27 @@ def test_timing_store_miss_does_not_stall():
         mem_maxlat=0, mem_minlat=20)["signature"][SIG_X24]
     store, nop = run("store_miss", "sw x8, 0(x5)"), run("store_miss_ref", "nop")
     assert store - nop < 64, (store, nop)
+
+
+def test_timing_store_misses_overlap():
+    # Stores to 64 lines that aren't there, one after the other: the lines are
+    # asked for while the first store still waits for its own
+    body = """
+        mv   x5, x19
+        li   x6, 16
+1:      sd   x6, 0(x5)
+        sd   x6, 32(x5)
+        sd   x6, 64(x5)
+        sd   x6, 96(x5)
+        addi x5, x5, 128
+        addi x6, x6, -1
+        bnez x6, 1b
+        """
+    res = check_vs_iss("store_misses", programs.wrap(timed(body, warm=False)), ignore_words=UNMODELLED,
+                       mem_maxlat=0, mem_minlat=30)
+    per_line = res["signature"][SIG_X24] / 64
+    print("cycles per line:", per_line)
+    assert per_line < 20, per_line               # about 38 one by one
 
 
 # ----------------------------------------------------------------- caches
