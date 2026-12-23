@@ -6,7 +6,8 @@ stand, lessons, and what comes next.
 
 ## Setup
 
-Needs Linux, macOS or WSL2 on Windows. Versions this was last tested with:
+Needs Linux, macOS or WSL2 on Windows. On an empty Ubuntu machine, `scripts/setup_ubuntu.sh`
+installs everything for the tests. Versions this was last tested with:
 
 | Tool | Version | Note |
 |---|---|---|

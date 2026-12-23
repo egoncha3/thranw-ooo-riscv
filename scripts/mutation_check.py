@@ -2392,12 +2392,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", help="only mutations containing this string")
     ap.add_argument("--files", help="only mutations of these files, e.g. rv64_ooo_iq.sv,rv64_ooo_lsu.sv")
+    ap.add_argument("--names", help="only these mutations, separated by commas")
     ap.add_argument("-n", type=int, default=2, help="CPUs to use")
     ap.add_argument("--shard", help="I/N: run every N-th mutation starting at I (0-based)")
     ap.add_argument("--full", action="store_true", help="ignore which test caught each mutation last time")
     args = ap.parse_args()
     names = [n for n in MUTATIONS if (not args.k or args.k in n) and
-             (not args.files or MUTATIONS[n][0] in args.files.split(","))]
+             (not args.files or MUTATIONS[n][0] in args.files.split(",")) and
+             (not args.names or n in args.names.split(","))]
+    if args.names and (unknown := set(args.names.split(",")) - set(names)):
+        ap.error(f"unknown mutations: {', '.join(sorted(unknown))}")
     if args.shard:
         i, n = (int(x) for x in args.shard.split("/"))
         names = names[i::n]
