@@ -1,0 +1,81 @@
+/dts-v1/;
+/* The simulated SoC (rtl/rv64_soc.sv with 64 MiB of RAM) */
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "rv64-pipeline,sim";
+	model = "rv64-pipeline simulation";
+
+	chosen {
+		stdout-path = "serial0";
+		bootargs = "earlycon=sbi console=ttyS0 lpj=50000";
+		linux,initrd-start = <0x0 0x82400000>;
+		linux,initrd-end = <0x0 INITRD_END>;
+	};
+
+	aliases { serial0 = &uart; };
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <10000000>;	/* mtime counts clock cycles */
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			compatible = "riscv";
+			riscv,isa = "rv64imac_zicntr_zicsr_zifencei_zba_zbb_zbs";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "c", "zicntr", "zicsr", "zifencei",
+					       "zba", "zbb", "zbs";
+			mmu-type = "riscv,sv39";
+			status = "okay";
+
+			intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x4000000>;
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "simple-bus";
+		ranges;
+
+		clint@2000000 {
+			compatible = "sifive,clint0", "riscv,clint0";
+			reg = <0x0 0x2000000 0x0 0x10000>;
+			interrupts-extended = <&intc 3>, <&intc 7>;
+		};
+
+		/* no interrupt: Linux polls it from a timer */
+		uart: serial@f0001000 {
+			compatible = "ns16550a";
+			reg = <0x0 0xf0001000 0x0 0x40>;
+			reg-shift = <3>;
+			clock-frequency = <10000000>;
+			current-speed = <115200>;
+		};
+
+		/* writing 1 to TOHOST ends the simulation */
+		tohost: syscon@f0000000 {
+			compatible = "syscon";
+			reg = <0x0 0xf0000000 0x0 0x8>;
+			reg-io-width = <4>;
+		};
+		poweroff {
+			compatible = "syscon-poweroff";
+			regmap = <&tohost>;
+			offset = <0x0>;
+			value = <0x1>;
+		};
+	};
+};

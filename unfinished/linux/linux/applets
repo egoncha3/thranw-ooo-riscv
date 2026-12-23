@@ -1,0 +1,1 @@
+sh mount uname grep cat ls echo ps free dmesg poweroff reboot setsid cttyhack vi top seq sleep md5sum sha256sum gzip gunzip wc sort head tail cp mv rm mkdir ln df du find awk sed expr time date uptime id env true false test dd hexdump kill

@@ -1,0 +1,174 @@
+# FPGA estimates
+
+> **The v4 numbers further down are old.** v5 changed the blocks that dominate
+> them: the register file is now an LVT of two LUT-RAM banks, the cache
+> datapaths are word-wide, and the D$ hit check has its own stage. It also
+> added A, C (parcel buffer + two RVC expanders) and Zba/Zbb/Zbs in both
+> ALUs. v7 made the D$ non-blocking.
+
+## Running it
+
+```
+python3 fpga/synth.py --check          # both cores accepted by Yosys? (seconds)
+python3 fpga/synth.py                  # everything, one job per CPU at a time
+python3 fpga/synth.py --core ooo --jobs xilinx -j 1
+python3 fpga/synth.py --core ooo --rob 64
+```
+
+It synthesises the SoC around either core (`rv64_fpga_top`, parameter `OOO`):
+totals for Xilinx 7-series, the same split by module, and Lattice ECP5 with
+place-and-route for a clock estimate. The six jobs are independent and run
+side by side; results go to `fpga/build/report.md`.
+
+## v7, first look
+
+Whole SoC, Yosys 0.72. The clock is nextpnr-ecp5 0.6's after routing (`--router
+router2`), seeds 2, 3 and 4.
+
+| | In-order | Out-of-order |
+|---|---:|---:|
+| Xilinx LUT | 25,743 | about 97,000 (sum of the modules) |
+| FF | 7,105 | about 23,400 |
+| DSP48E1 / BRAM | 16 / 16 | same units |
+| ECP5 logic cells (LFE5U-85F) | 53,058 of 83,640 | not measured |
+| ECP5 clock, routed | 22.2 / 20.7 / 21.6 MHz | not measured |
+
+`rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
+target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
+16,441 -> 2,006 LUTs (in-order), with the same cycles. The in-order SoC was 43,070
+LUTs before (80,564 ECP5 cells).
+
+The clock went up in two steps (seeds 2 and 3 each time). From 11.4 / 10.8 to
+19.5 / 19.6 MHz, for practically no cycles (benchmarks within 0.1%):
+- packed arrays indexed with a variable no longer turn into multipliers (11 of the 12
+  in the SoC were that, one in the middle of the critical path)
+- exceptions are taken from a register, a cycle after they are found
+- loads and stores have their own address adder instead of the whole ALU
+- the parcel buffer has 16 entries, so fetch needn't know what ID takes this cycle
+- the redirect no longer gates work that it throws away anyway
+
+Then to 22.2 / 20.7 MHz with one more stage in the redirect. It costs a third bubble
+per mispredict: 2% more cycles over the C kernels, 8% on qsort, nothing on the memory
+kernels.
+- a redirect found in EX is carried out from a register
+- operands are forwarded at the end of ID instead of the start of EX
+- a load or store that fails its address check is dropped and fetched again, instead of
+  stalling EX and ID
+
+What limits it now, all within a few percent of each other: fetch buffer -> align ->
+RVC expand -> decode -> issue in ID; and, in M1, load address -> store buffer match
+(`covered`) -> D$ miss -> `st_clash` -> D$ write enable. About 88% of each path is routing.
+
+Little else has been tuned for an FPGA since v4, and it shows. Where the
+out-of-order core's logic goes (LUTs, Xilinx, by module):
+
+| Module | LUT | Why, and what would help |
+|---|---:|---|
+| `rv64_ooo_prf` | 33,900 | 64 x 64 flip-flops, 9 read and 4 write ports. As LUT-RAM banks per write port with a live-value table (like `rv64_regfile`): a fraction of it |
+| `rv64_ooo_core` | 22,000 | mostly the per-instruction arrays (PC, immediate, target, control) with 2 write ports, which don't fit LUT-RAM either. Two banks, odd and even ROB entries, would |
+| `rv64_ooo_lsu` | 9,200 | store-to-load forwarding, load table |
+| `rv64_ooo_iq` | 6,300 | age comparisons for four ports |
+| `rv64_dcache` | 4,600 | |
+| `rv64_alu` (each of 2) | 3,500 | |
+
+## v4 numbers
+
+These were made with open-source tools:
+- Yosys 0.72 `synth_xilinx` / `synth_ecp5`
+- nextpnr-ecp5 0.11 place-and-route on an LFE5U-85F, speed grade 6
+
+Notes on the flow:
+- Yosys's parser doesn't accept `import pkg::*;` in a module header, so the
+  script synthesizes a copy of `rtl/` with that import moved to file scope.
+- The BIU and D$ state registers carry `(* fsm_encoding = "none" *)`:
+  Yosys 0.72 asserts inside its FSM re-encoding pass on this design.
+
+`fpga/rv64_fpga_top.sv` is a complete synthesizable SoC:
+- core (I$ + D$, AXI4) → 1→3 interconnect
+- 64 KiB block RAM (`rv64_axi_bram.sv`, registered read, INCR bursts)
+- CLINT
+- an LED register at the TOHOST address
+- reset and IRQ synchronizers
+
+With the caches, main memory now sits in ordinary block RAM behind AXI.
+This replaces the combinational-read memory v3 needed. In simulation the
+top runs riscv-tests from BRAM correctly (`INIT_HEX`), lighting LED = 1 on
+pass.
+
+## Resources (post-synthesis)
+
+| | Xilinx 7-series (Artix-7) | Lattice ECP5 |
+|---|---|---|
+| **Full SoC** | **15,724 LUT, 4,825 FF, 646 LUTRAM, 8 DSP48E1, 16 RAMB36** | **26,336 LUT4, 4,905 FF, 1,992 DPR16X4, 8 MULT18X18D, 32 DP16KD** |
+| Core only | 14,524 LUT, 4,677 FF, 646 LUTRAM, 4 DSP48E1 | — |
+| Core, predictor disabled | 13,774 LUT, 4,565 FF | — |
+| v3 for comparison (single issue, no caches) | 3,759 LUT, 1,444 FF | 6,508 LUT4 |
+
+Where the core's logic goes (Xilinx, hierarchical synthesis):
+
+| Block | LUT | FF | LUTRAM |
+|---|---:|---:|---:|
+| D-cache (128-bit line muxes, store merge, flush port) | 3,400 | 870 | 400 |
+| Register file, 4 read / 2 write (flip-flops: 2 write ports defeat LUT-RAM) | 3,209 | 992 | 0 |
+| I-cache (2-instruction line select) | 1,431 | 415 | 200 |
+| CSR file (64-bit counters × 6) | 1,112 | 488 | 0 |
+| Fetch queue | 1,031 | 457 | 0 |
+| Predictor (2 lookup slots, 2 return stacks) | 830 | 322 | 46 |
+| Mul/div | 689 | 138 | 0 |
+| 2 ALUs, 4 forwarding muxes, decoders, BIU, rest | ~2,800 | ~1,000 | 0 |
+
+### What fits
+
+| Device | Capacity | Usage | Verdict |
+|---|---|---|---|
+| Artix-7 35T (Arty A7-35, Basys 3) | 20.8k LUT, 50 BRAM36 | ~76% LUT | fits, little room |
+| Artix-7 100T (Arty A7-100, Nexys A7) | 63.4k LUT | ~25% | comfortable |
+| ECP5-25F (ULX3S-25, OrangeCrab) | 24k LUT4 | > 100% | does not fit |
+| ECP5-45F | 44k LUT4 | ~90% (with LUT-RAM) | very tight |
+| ECP5-85F (ULX3S-85) | 84k LUT4 | 48% of slices | comfortable |
+| Gowin GW1NR-9 / GW2A-18 | 8.6k / 20.7k LUT4 | > 100% | does not fit |
+
+## Timing (ECP5-85F, routed)
+
+| Version | Fmax |
+|---|---|
+| v3 single issue, no caches | 35–38 MHz |
+| **v4 dual issue + caches** | **27 MHz** |
+
+Routing is ~90% of the critical path (40 of 45 ns). The path runs from the
+multiplier and the D$ tag compare through the global stall network into
+fetch and the predictor: the "D$ hit?" decision gates EX, ID and fetch in
+the same cycle.
+
+Artix-7 is typically ~1.5–2× faster than ECP5 for this kind of logic, so
+expect roughly 40–55 MHz there. Confirm in Vivado; no open-source router
+exists for 7-series.
+
+At 27 MHz × IPC ~1.3 the core does about the same work per second as v3 at
+35 MHz × IPC ~1.0, but now with real memory behind caches. Fmax is the next
+thing to fix.
+
+## Improving size and speed (suggested next steps)
+
+1. **Register the D$ hit/stall** (a 2-cycle MEM stage): cuts the
+   cache → stall → fetch path. The load-use penalty becomes 2. This is the
+   largest Fmax win.
+2. **Pipeline the multiplier** over 2 cycles (or register DSP outputs).
+3. **Register file:** banked or "live value table" register file, so the 2
+   write ports can use LUT-RAM. Saves ~2.5k LUTs.
+4. **Caches:** store data as four 32-bit word RAMs per way instead of
+   128-bit lines. Removes the wide line muxes and store merge, saving
+   ~2–3k LUTs.
+5. **Register the predictor update** by one cycle.
+6. Trim CSR counters (e.g. 40-bit `mhpm*`), if you don't need full 64-bit.
+
+Expected after 1–4: ~9–10k LUTs and ~45–55 MHz on ECP5, ~80–100 MHz on
+Artix-7.
+
+## Board bring-up checklist
+
+1. Pick a board (Arty A7-100 or ULX3S-85 recommended for headroom).
+2. Add a PLL/clock wrapper, pin constraints and a UART (console + loader).
+3. Program loading: `INIT_HEX` BRAM init, or a UART bootloader in a small
+   ROM.
+4. Run riscv-tests and the C benchmarks from BRAM; check LEDs / UART.

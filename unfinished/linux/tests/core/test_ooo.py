@@ -1,0 +1,380 @@
+"""Tests of the out-of-order core only (CORE=ooo). Everything in test_core.py
+that isn't about in-order timing runs on it too."""
+
+from __future__ import annotations
+
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import programs  # noqa: E402
+import sim  # noqa: E402
+from ooo_monitor import EVENTS  # noqa: E402
+from test_core import (DIRECTED, SIG_X24, UNMODELLED, check_vs_iss, cycles_of,  # noqa: E402
+                       slope, squashed_walk, timed)
+
+pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only (CORE=ooo)")
+
+
+# ------------------------------------------------------------------- timing
+def test_ooo_ipc():
+    # Same latencies as the in-order core on dependent code ...
+    assert slope("ooo_dep", "    add x1, x1, x2\n") == 1.0
+    assert slope("ooo_mul_dep", "    mul x1, x1, x2\n") == 2.0
+    assert slope("ooo_ld_dep", "    andi x5, x5, 0\n    add x5, x5, x31\n    lw x5, 0(x5)\n") == 4.0
+    # ... and two per cycle otherwise, whatever the pairing
+    assert slope("ooo_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == 1.0
+    assert slope("ooo_mul_alu", "    mul x1, x3, x2\n    add x2, x13, x14\n") == 1.0
+    assert slope("ooo_ld_alu", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 1.0
+    assert slope("ooo_br_alu", "    bne x0, x0, .+4\n    add x2, x11, x12\n") == 1.0
+    # an in-order pipe can't start the second chain during the first one's stalls
+    assert slope("ooo_two_chains", "    lw x1, 0(x31)\n    add x1, x1, x1\n    add x1, x1, x1\n"
+                                   "    lw x2, 0(x31)\n    add x2, x2, x2\n    add x2, x2, x2\n") == 3.0
+
+
+def test_ooo_hides_divide():
+    # 30 independent instructions fit in the window behind a 34-cycle divide
+    div = "    divu x1, x5, x6\n"
+    work = "    add x2, x11, x12\n" * 30
+    setup = "    li x5, -1\n    li x6, 1\n"
+    both = cycles_of("ooo_div_work", setup + (div + work) * 8)["cycles"]
+    only = cycles_of("ooo_div_only", setup + (div + "    add x3, x1, x1\n") * 8)["cycles"]
+    assert both - only < 8 * 6, (both, only)
+
+
+def test_ooo_hides_load_miss():
+    # A load that always misses, a use of its result, and 24 other
+    # instructions. In order, the use blocks the rest.
+    def prog(load):
+        return f"""
+        mv   x5, x19
+        li   x6, 64
+1:      {load}
+        add  x8, x7, x7
+        """ + "    addi x9, x9, 1\n" * 24 + """
+        addi x5, x5, 32
+        addi x6, x6, -1
+        bnez x6, 1b
+        """
+    run = lambda name, load: check_vs_iss(  # noqa: E731
+        name, programs.wrap(timed(prog(load), warm=False)), ignore_words=UNMODELLED,
+        mem_maxlat=0, mem_minlat=20)["signature"][SIG_X24]
+    miss, hit = run("ooo_miss", "lw x7, 0(x5)"), run("ooo_miss_ref", "lw x7, 0(x31)")
+    # misses overlap the work, though not all of it: 28 instructions a round
+    assert miss - hit < 64 * 12, (miss, hit)
+
+
+def test_ooo_misses_overlap():
+    # Independent misses run in parallel, dependent ones can't
+    par = "".join(f"    ld x{5 + k}, {32 * k}(x20)\n" for k in range(4)) + "    addi x20, x20, 128\n"
+    ser = "".join("    ld x5, 0(x20)\n    andi x5, x5, 0\n    add x20, x20, x5\n    addi x20, x20, 32\n"
+                  for _ in range(4))
+    run = lambda name, body: check_vs_iss(  # noqa: E731
+        name, programs.wrap(timed("    mv x20, x19\n" + body * 12, warm=False)), ignore_words=UNMODELLED,
+        mem_maxlat=0, mem_minlat=30)["signature"][SIG_X24]
+    p, s = run("ooo_par", par), run("ooo_ser", ser)
+    assert s > 2 * p, (p, s)
+
+
+_MANY_MISSES = """
+        li   x5, 1024                # distinct values everywhere: 8 KiB
+        mv   x7, x19
+1:      add  x8, x7, x5
+        sd   x8, 0(x7)
+        addi x7, x7, 8
+        addi x5, x5, -1
+        bnez x5, 1b
+        li   x5, 256                 # read all of it: no dirty lines left, and
+        mv   x7, x19                 # the first half is not in the D$
+1:      ld   x8, 0(x7)
+        addi x7, x7, 32
+        addi x5, x5, -1
+        bnez x5, 1b
+        addi x20, x19, 31            # line-aligned: 4 lines a round, one per MSHR
+        andi x20, x20, -32
+        li   x24, 8                  # a loop: warm I$ after the first round
+2:      csrr x23, mscratch           # (start with an empty machine)
+""" + ("".join(f"        ld x{1 + k}, {(k % 4) * 32 + (k // 4) * 8}(x20)\n" for k in range(16)) +
+       "".join(f"        xor x21, x21, x{1 + k}\n        add x22, x22, x21\n" for k in range(16)) +
+       "        addi x20, x20, 128\n        addi x24, x24, -1\n        bnez x24, 2b\n")
+
+
+def test_ooo_many_missed_loads():
+    # 16 loads from 4 missing lines: more than the load-miss queue holds
+    res = check_vs_iss("ooo_many_misses", programs.wrap(_MANY_MISSES), bp_check=True, mem_minlat=40, mem_maxlat=0)
+    assert res["ooo_seen"]["load-miss queue full"] >= 100
+
+
+def test_ooo_mispredict_penalty():
+    # As in test_timing_cold_branches: 32 branches that are first taken in the
+    # measured pass. 3 bubbles each (one more than in order), minus the nop
+    # that a not-taken branch lets through
+    taken, not_taken = (cycles_of(f"ooo_{op}", "    li x9, 1\n" + f"    {op} x18, {rs}, .+8\n    nop\n" * 32)
+                        for op, rs in (("beq", "x9"), ("bne", "x18")))
+    assert (taken["mispredicts"], not_taken["mispredicts"]) == (32, 0)
+    assert 2 * 32 < taken["cycles"] - not_taken["cycles"] <= 3 * 32, (taken, not_taken)
+
+
+# ----------------------------------------------------------- memory order
+# x20: data; x5 = -1, x6 = 1; {late} turns x20 into the same address in x7, 34
+# cycles later
+_LATE = """
+        divu x7, x5, x5              # 1, slowly
+        addi x7, x7, -1
+        add  x7, x7, x20
+"""
+
+
+def _order(body: str) -> str:
+    return ("""
+        mv   x20, x19
+        li   x5, -1
+        li   x6, 1
+        li   x8, 40
+        li   x9, 0
+        li   x24, 0x2000000
+""" + body.replace("{late}", _LATE))
+
+
+def test_ooo_load_passes_unknown_store():
+    # A store whose address takes a divide to compute, then a chain of loads
+    # that has nothing to do with it
+    chain = "".join("        ld   x10, 64(x20)\n        add  x11, x10, x20\n        sub  x20, x11, x10\n" for _ in range(6))
+    store = cycles_of("order_pass", _order(("{late}        sd   x8, 0(x7)\n" + chain) * 8))["cycles"]
+    none = cycles_of("order_pass_ref", _order(("{late}        add  x12, x8, x7\n" + chain) * 8))["cycles"]
+    assert abs(store - none) <= 16, (store, none)
+
+
+def test_ooo_violation_is_repaired_and_learnt():
+    # The load reads what the store in front of it writes, 40 times over. It is
+    # caught, run again, and from then on waits for the store's address.
+    res = check_vs_iss("order_learn", programs.wrap(_order("""
+1:      {late}
+        sd   x8, 0(x7)
+        ld   x10, 0(x20)
+        add  x9, x9, x10
+        addi x8, x8, -1
+        bnez x8, 1b
+""")), bp_check=True)
+    seen = res["ooo_seen"]
+    assert 1 <= seen["load run again"] <= 4, seen
+    assert seen["load held for store addresses"] > 30, seen
+
+
+ORDER = {
+    # partial overlaps, in both directions: caught only if byte lanes are compared
+    "overlap": """
+        sd   x5, 0(x20)
+        {late}
+        sb   x8, 3(x7)
+        lw   x10, 0(x20)
+        lbu  x11, 3(x20)
+        lbu  x12, 4(x20)             # not this one
+        ld   x13, 8(x20)             # nor this one
+""",
+    # the load missed the cache and still waits for its data when the store
+    # finds out
+    "missed_load": """
+        addi x20, x20, 512
+        {late}
+        sd   x8, 8(x7)
+        ld   x10, 8(x20)
+        add  x9, x9, x10
+""",
+    # two stores in between, the younger one known first
+    "two_stores": """
+        {late}
+        sd   x8, 0(x7)
+        sd   x9, 0(x20)
+        ld   x10, 0(x20)
+        add  x9, x9, x8
+""",
+    # what depends on the wrong value: an address, a branch, another store
+    "dependents": """
+        sd   x20, 0(x20)
+        addi x11, x20, 256
+        sd   x11, 256(x20)
+        {late}
+        sd   x11, 0(x7)
+        ld   x12, 0(x20)
+        ld   x13, 0(x12)
+        sd   x13, 24(x12)
+        beq  x12, x20, 2f
+        addi x9, x9, 1
+2:      ld   x14, 24(x20)
+        addi x20, x20, 8
+""",
+    # the younger access faults first; the older one, later, isn't allowed to
+    # be overtaken (or to be forgotten)
+    "older_fault": """
+        {late}
+        lw   x10, 1(x7)
+        lw   x11, 2(x20)
+        sh   x8, 3(x20)
+        addi x9, x9, 1
+""",
+    "younger_fault": """
+        {late}
+        sd   x8, 0(x7)
+        sd   x8, 4(x20)
+        ld   x10, 0(x20)
+""",
+    # atomics are never passed
+    "atomic": """
+        mul  x12, x8, x6
+        mul  x12, x12, x6
+        mul  x12, x12, x6
+        amoadd.d x10, x12, (x20)
+        ld   x11, 0(x20)
+        {late}
+        amoswap.d x10, x8, (x7)
+        ld   x13, 0(x20)
+        lr.d x14, (x20)
+        ld   x15, 0(x20)
+        {late}
+        sd   x9, 8(x7)
+        sc.d x16, x8, (x20)
+        ld   x17, 0(x20)
+""",
+    # accesses that must wait their turn, behind one that needs the port first
+    "device": """
+        {late}
+        sd   x8, 0(x7)
+        lw   x10, 0(x24)
+        ld   x11, 0(x20)
+        {late}
+        ld   x12, 0(x7)
+        sw   x0, 0(x24)
+        ld   x13, 0(x20)
+""",
+    "late_data": """
+        {late}
+        ld   x10, 0(x7)              # (waits for the divide)
+        add  x10, x10, x8
+        sd   x10, 0(x20)             # address first, data much later
+        ld   x11, 0(x20)             # has to wait for that data
+        ld   x12, 128(x20)           # but this one needn't
+        add  x9, x9, x11
+""",
+}
+
+
+@pytest.mark.parametrize("kind", list(ORDER))
+def test_ooo_memory_order(kind):
+    check_vs_iss(f"order_{kind}", programs.wrap(_order(ORDER[kind] * 4)), bp_check=True, mem_minlat=5, mem_maxlat=0)
+
+
+def test_ooo_memory_order_paged():
+    # The same with TLB misses: a page walk needs the port and all older stores,
+    # so a younger one must not get in the way
+    body = "".join(f"""
+        sfence.vma
+        {{late}}
+        sd   x8, 0(x7)
+        li   x11, {4096 * (1 + k % 3)}
+        add  x11, x11, x19
+        ld   x12, 0(x11)             # another page
+        sd   x8, 8(x11)
+        ld   x13, 0(x20)
+        ld   x14, 8(x11)
+""" for k in range(6))
+    res = check_vs_iss("order_paged", programs.wrap(_order(body), paged={"mode": "S", "pages": "4k"}), bp_check=True)
+    assert res["ooo_seen"]["retry when oldest: page walk"] >= 4, res["ooo_seen"]
+
+
+# ------------------------------------------------- wrong paths and recovery
+# A branch on the result of three slow divides: about 100 cycles during which
+# the wrong path runs. {wp} is that path (at most one ROB full).
+def _wrong_path(wp: str, after: str = "", rounds: int = 4, taken: bool = True) -> str:
+    out = "    li x10, -1\n    li x11, 1\n"
+    for k in range(rounds):
+        out += f"""
+        divu x13, x10, x11
+        divu x13, x13, x11
+        divu x13, x13, x11
+        {'bnez' if taken else 'beqz'} x13, 1f
+        {wp.replace('KK', str(k))}
+        .balign 32
+1:      {after.replace('KK', str(k))}
+"""
+    return out
+
+
+WRONG_PATH = {
+    # none of these may leave a trace
+    "stores": ("sd x10, 0(x31)\n    sb x10, 9(x31)\n    ld x5, 0(x31)\n    sd x5, 16(x31)",
+               "ld x6, 0(x31)\n    ld x7, 8(x31)\n    ld x8, 16(x31)"),
+    "exceptions": ("lw x5, 1(x31)\n    .word 0\n    lw x6, 3(x31)", "lw x7, 0(x31)"),
+    "illegal": (".word 0\n    ecall", "addi x7, x7, 1"),
+    "csr": ("csrw mscratch, x10\n    addi x5, x5, 1", "csrr x7, mscratch"),
+    "fence_i": ("fence.i", "addi x7, x7, 1"),
+    "mret": ("mret", "addi x7, x7, 1"),
+    "atomic": ("amoadd.d x5, x10, (x31)\n    addi x5, x5, 1", "ld x7, 0(x31)"),
+    "sc": ("sc.d x5, x10, (x31)", "ld x7, 0(x31)"),
+    "uncached": ("li x5, 0x2004000\n    sw x10, 0(x5)\n    lw x6, 0(x5)", "addi x7, x7, 1"),
+    "misses": ("".join(f"ld x{5 + k}, {64 * k}(x20)\n    " for k in range(6)) + "addi x20, x20, 1024",
+               "addi x20, x20, 32\n    ld x7, 0(x20)\n    addi x7, x7, 1"),
+    "registers": ("".join(f"addi x{1 + k % 8}, x{1 + (k * 3) % 8}, {k}\n    " for k in range(28)),
+                  "".join(f"addi x{1 + k}, x{1 + k}, 1\n    " for k in range(8))),
+    "branches": ("beq x5, x6, 2f\n    addi x5, x5, 1\n2:  bne x5, x6, 3f\n    addi x6, x6, 3\n"
+                 "3:  jal x7, 4f\n    nop\n4:  blt x5, x6, 5f\n    nop\n5:  addi x8, x8, 1",
+                 "addi x5, x5, 1\n    addi x7, x7, 1\n    addi x8, x8, 1"),
+}
+
+
+@pytest.mark.parametrize("kind", list(WRONG_PATH))
+def test_ooo_wrong_path(kind):
+    wp, after = WRONG_PATH[kind]
+    res = check_vs_iss(f"wrong_path_{kind}",
+                       programs.wrap("    mv x20, x19\n    addi x31, x31, 0\n" + _wrong_path(wp, after)),
+                       bp_check=True, mem_minlat=10, mem_maxlat=4)
+    assert res["ooo_seen"]["mispredict"] >= 4
+
+
+def test_ooo_corner_cases():
+    """The random programs reach every corner case of the core, with the
+    shadow model watching (ooo_monitor)."""
+    seen = Counter()
+
+    def run(k, asm, **kw):
+        res = check_vs_iss(f"ooo_corners_{k}", asm, bp_check=True, **kw)
+        seen.update(res["ooo_seen"])
+
+    for k, (lat, extra) in enumerate([(None, 0), (0, 0), (2, 30)]):
+        run(f"mem{k}", programs.random_memory(2000 + k, length=900), mem_maxlat=lat, mem_minlat=extra)
+        run(f"order{k}", programs.random_order(2000 + k, length=700, paged={"mode": "S", "pages": "4k"} if k else None),
+            mem_maxlat=lat, mem_minlat=extra)
+        run(f"rand{k}", programs.random_program(2000 + k, length=700), mem_maxlat=lat, mem_minlat=extra)
+        run(f"irq{k}", programs.random_program(2100 + k, length=700, irq={"timer_first": 300, "external": True}),
+            ext_irq={"seed": k, "min_gap": 20, "max_gap": 200}, mem_maxlat=lat, mem_minlat=extra)
+    run("paged", programs.random_program(2200, length=800, paged={"mode": "S", "pages": "4k"}))
+    run("wrong", programs.wrap("    mv x20, x19\n" + "".join(
+        _wrong_path(*WRONG_PATH[w], rounds=4) for w in ("csr", "exceptions", "misses", "registers"))))
+    # more unresolved branches than checkpoints, all behind a slow divide
+    run("misses", programs.wrap(_MANY_MISSES), mem_minlat=40, mem_maxlat=0)
+    run("faults", programs.wrap(_order((ORDER["older_fault"] + ORDER["late_data"]) * 4)))
+    run("branches", programs.wrap(_wrong_path("nop", "".join(
+        f"beq x13, x{1 + k % 3}, 2f\n    addi x{5 + k % 3}, x5, 1\n2:  " for k in range(12)) + "nop")))
+    # a younger divide starts first and is squashed while it runs
+    run("divide", programs.wrap("    li x5, -1\n    li x6, 1\n" + """
+        mul  x7, x5, x6
+        mul  x7, x7, x6
+        mul  x7, x7, x6
+        bnez x7, 1f
+        divu x8, x5, x6
+        addi x9, x9, 1
+        .balign 32
+1:      divu x9, x6, x5
+""" * 6))
+    # page walks whose load is squashed, and a TLB flush during them
+    run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
+    # jumps replaced by other instructions behind the predictor's back
+    start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
+    run("selfmod", programs.wrap((start + DIRECTED["fence_i_selfmod_lane1"]) * 4))
+    missing = {what: seen[what] for what in EVENTS if seen[what] < 3}
+    assert not missing, (missing, seen)
