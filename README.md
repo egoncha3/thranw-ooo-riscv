@@ -40,7 +40,7 @@ MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
-make mutation          # inject 542 realistic bugs, check every one is caught
+make mutation          # inject 541 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -101,7 +101,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 542/542 bugs caught (139 in the out-of-order modules) | |
+| Mutation check | 541/541 bugs caught (139 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -677,7 +677,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 542 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 541 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in

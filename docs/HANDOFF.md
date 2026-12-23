@@ -50,7 +50,7 @@ Verilator comes first on `PATH`.
   earlier versions (`fpga/README.md`): only Vivado can say what the clock is now.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 542 injected bugs, all caught, each when its file last changed: the 45 in the caches, `rv64_plru`
+- 541 injected bugs, all caught, each when its file last changed: the 44 in the caches, `rv64_plru`
   and the bus unit with the 16 KiB caches, the others before.
 
 ## Next steps, in the order I'd take them

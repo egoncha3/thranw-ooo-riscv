@@ -57,7 +57,8 @@ async def icache(dut, u, seen: Counter) -> None:
         if not i(dut.rst_n):
             continue
         assert bin(i(u.h)).count("1") <= 1, "a line is in the I$ twice"
-        want = i(u.fetch_req) and not i(u.inv_busy)
+        want = i(u.fetch_req)
+        assert not (want and i(u.inv_busy)), "fetch asks the I$ while it is being emptied"
         flying = i(u.m_v)
         seen["miss"] += i(u.start)
         seen["prefetch starts"] += i(u.pf_go)
