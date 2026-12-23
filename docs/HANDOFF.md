@@ -31,8 +31,8 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1186 | 83 |
-| Out-of-order | 1197 | 72 |
+| In-order | 1187 | 83 |
+| Out-of-order | 1198 | 72 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -116,6 +116,9 @@ Verilator comes first on `PATH`.
   it was accepted, and a write counts when it is confirmed.
 - **Cache sizes hide in tests.** After a change of size, look for programs that need evictions
   (a set has 4 ways of 4 KiB: use `programs.WAY`), and rerun with `IC_KB=4 DC_KB=4`.
+- **A test can lose its target without failing.** The page-table setup once left a value in `x9`,
+  and a directed test skipped the half that mattered. An injected bug showed it. After a change to
+  `programs.py`, rerun the bugs too, not only those of the RTL files that changed.
 - **A directed test may miss its target.** Count the event it is for. Usual causes:
   cache lines in the same set, dirty victims, cold I$, a divide that ends early.
 - **Look for speculative side effects by reading.** The worst bug, a wrong-path

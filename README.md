@@ -96,7 +96,7 @@ instruction is compared with the reference ISS (see Verification).
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
 | Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
-| FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 34 | pass |
+| FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 35 | pass |
 | Random programs with FP: plain, paged, with interrupts | 80 | pass |
 | FP in each core's pipeline: late results, wrong paths, the shared write port, timing | 6 in-order, 8 out-of-order | pass |
 | C benchmarks (2 ISAs × 2 memory latencies, branch-heavy kernels, and memory kernels on a slow memory; checksums + instruction counts vs ISS) | 6 | pass |

@@ -354,7 +354,8 @@ def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: i
             # non-leaf with A or a memory type: a page fault. It points at pt_l0,
             # whose entries are valid leaves (4k), so ignoring that would translate.
             asm += (f"    la   x8, pt_l0\n    srli x7, x8, 12\n    slli x7, x7, 10\n"
-                    f"    ori  x7, x7, {flags:#x}\n    li   x9, {high:#x}\n    or   x7, x7, x9\n")
+                    f"    ori  x7, x7, {flags:#x}\n    li   x9, {high:#x}\n    or   x7, x7, x9\n"
+                    "    li   x9, 0\n")
         else:
             fl = flags | (u if not name.startswith("other_u") else (PTE_U ^ u)) if flags else 0
             pte = (((ram_ppn + ppn_off) << 10) | fl | high) if flags else 0

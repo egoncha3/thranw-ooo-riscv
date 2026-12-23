@@ -1390,6 +1390,7 @@ PAGED_DIRECTED = {
         .option push
         .option norvc
         li   x18, 2
+        li   x9, 0                  # first pass
 1:      mv   x5, x18
         .align 3
 4:      ld   x7, 8(x31)
