@@ -27,19 +27,24 @@ routing; expect the final value to differ a little.
 
 | | In-order | Out-of-order |
 |---|---:|---:|
-| Xilinx LUT | 43,070 | about 112,000 (sum of the modules) |
-| FF | 7,569 | about 24,400 |
+| Xilinx LUT | 30,199 | about 97,000 (sum of the modules) |
+| FF | 6,564 | about 23,400 |
 | DSP48E1 / BRAM | 30 / 16 | same units |
+| ECP5 logic cells (LFE5U-85F) | 60,418 of 83,640 | not measured |
 | ECP5 clock | about 10 MHz | not measured |
 
-Neither core has been tuned for an FPGA since v4, and it shows. Where the
+`rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
+target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
+16,441 -> 2,006 LUTs (in-order), with the same cycles. The in-order SoC was 43,070
+LUTs before (80,564 ECP5 cells); the clock didn't change.
+
+Little else has been tuned for an FPGA since v4, and it shows. Where the
 out-of-order core's logic goes (LUTs, Xilinx, by module):
 
 | Module | LUT | Why, and what would help |
 |---|---:|---|
 | `rv64_ooo_prf` | 33,900 | 64 x 64 flip-flops, 9 read and 4 write ports. As LUT-RAM banks per write port with a live-value table (like `rv64_regfile`): a fraction of it |
 | `rv64_ooo_core` | 22,000 | mostly the per-instruction arrays (PC, immediate, target, control) with 2 write ports, which don't fit LUT-RAM either. Two banks, odd and even ROB entries, would |
-| `rv64_fetch` | 16,600 | in both cores. Every 2-byte slot of the parcel buffer has its own 63-bit PC and 64-bit target; one of each per fetch group is enough |
 | `rv64_ooo_lsu` | 9,200 | store-to-load forwarding, load table |
 | `rv64_ooo_iq` | 6,300 | age comparisons for four ports |
 | `rv64_dcache` | 4,600 | |

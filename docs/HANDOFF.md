@@ -30,44 +30,44 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 634 | 35 (31 OOO-only, 4 known) |
-| Out-of-order | 642 | 27 (23 in-order-only, 4 known) |
+| In-order | 636 | 35 (31 OOO-only, 4 known) |
+| Out-of-order | 644 | 27 (23 in-order-only, 4 known) |
 
-Both are from full runs of exactly this RTL.
+From full runs of exactly this RTL (634 / 642), plus two directed tests added after them
+and run on their own (`rvc_jump_chain`, `fence_i_selfmod_straddle`).
 
 If the build fails with `clearEvalNeeded is not a member of VerilatedVpi`, an old
 Verilator comes first on `PATH`.
 
 ## Where things stand
 
-- Both cores pass everything. 295 injected bugs, 295 caught. The 196 outside the
-  OOO files were last run before speculative loads, which didn't touch those files.
-- Last feature finished: speculative loads in the OOO core.
+- Both cores pass everything. 300 injected bugs, 300 caught. The 16 in
+  `rv64_fetch` were run after its rewrite, the others before it; of those, the ones
+  outside the OOO files were last run before speculative loads.
+- Last feature finished: speculative loads in the OOO core. Since then: `rv64_fetch`
+  keeps PC and target once per fetch group (16,441 -> 2,006 LUTs, same cycles).
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- **Weak spot: FPGA.** Nothing has been tuned for one since v4. In-order SoC 43,070
-  Xilinx LUTs and about 10 MHz on ECP5 (estimate before routing); OOO about 112,000
+- **Weak spot: FPGA.** Little has been tuned for one since v4. In-order SoC 30,199
+  Xilinx LUTs and about 10 MHz on ECP5 (estimate before routing); OOO about 97,000
   LUTs, clock never measured. Neither has run on a board. Details: `fpga/README.md`.
 - Icarus has only run a subset of v7. `MUL_LATENCY=1` was last checked in v6.
 
 ## Next steps, in the order I'd take them
 
-1. **`rv64_fetch`** (16,600 LUTs, used by both cores). Likely cause: every 2-byte
-   slot of the parcel buffer holds its own 63-bit PC and 64-bit target. Keep one of
-   each per fetch group instead.
-2. **`rv64_ooo_prf`** (33,900). LUT-RAM banks, one per write port, with a live-value
+1. **`rv64_ooo_prf`** (33,900). LUT-RAM banks, one per write port, with a live-value
    table, as `rv64_regfile` does. Banks can't be reset: use `initial` for simulation.
-3. **Payload arrays in `rv64_ooo_core`** (part of its 22,000). They have two write
+2. **Payload arrays in `rv64_ooo_core`** (part of its 22,000). They have two write
    ports; split them into odd and even ROB entries so each bank has one.
-4. **Clock speed.** Route the in-order core, read the critical path, cut it, repeat.
+3. **Clock speed.** Route the in-order core, read the critical path, cut it, repeat.
    In the OOO core expect select + register read, and decode + rename, to need
    separate stages. A pipeline stage costs IPC: benchmark each one.
-5. Several write-backs in flight, then early refills for waiting stores. Tried
+4. Several write-backs in flight, then early refills for waiting stores. Tried
    alone, early refills gained 1-3% and were dropped; `scatter` needs both.
-6. Better branch prediction (qsort), jumps redirected at decode.
-7. Bigger: F/D extensions, and Linux (OpenSBI, UART, device tree, more RAM).
+5. Better branch prediction (qsort), jumps redirected at decode.
+6. Bigger: F/D extensions, and Linux (OpenSBI, UART, device tree, more RAM).
 
-Steps 1-3 shouldn't change behaviour. Benchmarks must stay **cycle-identical**,
+Steps 1-2 shouldn't change behaviour. Benchmarks must stay **cycle-identical**,
 which makes them quick to check. Baseline for the OOO core: matmul 17371,
 qsort 48932, crc32 90141, sieve 38764.
 

@@ -593,8 +593,8 @@ MUTATIONS = {
         'assign spec_valid = push && !fpush;'),
     "bp_lane1_wrong_checkpoint": (
         'rv64_fetch.sv',
-        'assign q_ck1      = a16 ? hck[1] : hck[2];',
-        'assign q_ck1      = hck[0];'),
+        'assign q_ck1      = g_ck[gb];',
+        'assign q_ck1      = g_ck[ga];'),
     "bp_lane1_recovers_as_lane0": (
         'rv64_core.sv',
         'assign bp_rec_ck    = bp_from1 ? ex1_ck    : ex0_ck;',
@@ -880,6 +880,22 @@ MUTATIONS = {
     "fetch_no_target_marker": (
         "rv64_fetch.sv",
         "pb_tgt[tail + 3'(k)]  <= (k == 0) && after_taken;", "pb_tgt[tail + 3'(k)]  <= 1'b0;"),
+    "fetch_lane1_pc_of_wrong_group": (
+        "rv64_fetch.sv",
+        "assign gb  = a16 ? hgr[1] : hgr[2];", "assign gb  = hgr[1];"),
+    "fetch_lane0_target_of_first_half": (
+        "rv64_fetch.sv",
+        "assign gat = hpt[0] ? hgr[0] : hgr[1];", "assign gat = hgr[0];"),
+    "ooo_fetch_lane1_target_of_first_half": (  # (the in-order core ignores this target)
+        "rv64_fetch.sv",
+        "assign gbt = a16 ? (b_lo_pt ? hgr[1] : hgr[2]) : (b_lo_pt ? hgr[2] : hgr[3]);",
+        "assign gbt = a16 ? hgr[1] : hgr[2];"),
+    "fetch_fault_address_of_first_half": (
+        "rv64_fetch.sv",
+        "assign gf  = a_flt_lo ? hgr[0] : hgr[1];", "assign gf  = hgr[0];"),
+    "fetch_groups_run_out": (                    # only 4 of them: a live one is overwritten
+        "rv64_fetch.sv",
+        "if (push) grp <= grp + 3'd1;", "if (push) grp <= {1'b0, grp[1:0] + 2'd1};"),
     "fetch_straddle_jumps_early": (
         "rv64_fetch.sv",
         "assign straddle = taken && !bp_c && bp_off == 2'd3;", "assign straddle = 1'b0;"),
@@ -1225,7 +1241,7 @@ _OOO = ("test_ooo_wrong_path", "test_ooo_memory_order", "test_ooo_viol", "test_r
 
 
 def is_ooo(name: str) -> bool:
-    return MUTATIONS[name][0].startswith("rv64_ooo_")
+    return name.startswith("ooo_")     # also bugs in shared files that only this core shows
 
 
 def tests_for(name: str) -> list[str]:

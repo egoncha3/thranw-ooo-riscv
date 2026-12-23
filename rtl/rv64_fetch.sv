@@ -13,6 +13,13 @@
 // IF proceeds when the buffer will have room for a whole block after this
 // cycle's pops.
 //
+// All parcels pushed in one cycle (a fetch group) come from one 8-byte block
+// and share its address, the predicted target and the predictor checkpoint.
+// Those are kept once per group, in small tables with one write port
+// (distributed RAM on FPGAs); a parcel holds only its group's number and its
+// place in the block. A push finds at most PB - 4 parcels left, so at most
+// PB - 3 groups are ever in use and PB entries can't run out.
+//
 // ID (combinational, from the buffer head): the aligner forms up to two
 // instructions. A parcel with [1:0] != 2'b11 is a 16-bit instruction,
 // expanded to its 32-bit form (rv64_rvc_expand); otherwise it and the next
@@ -134,15 +141,28 @@ module rv64_fetch
 
   // ------------------------------------------------------- parcel buffer
   logic [PB-1:0][15:0]       pb_data;
-  logic [PB-1:0][62:0]       pb_pc;                // pc[63:1]
+  logic [PB-1:0][1:0]        pb_off;               // pc[2:1]
+  logic [PB-1:0][2:0]        pb_grp;               // fetch group
   logic [PB-1:0]             pb_pt, pb_tgt;
   logic [PB-1:0][1:0]        pb_flt;               // fault kind
-  logic [PB-1:0][63:0]       pb_ptgt;
-  logic [PB-1:0][CK_IW-1:0]  pb_ck;
   logic [PB-1:0]             pb_after;
   logic [2:0]                head;
   logic [3:0]                count;
   logic [3:0]                ppop;                // parcels popped this cycle
+
+  // Fetch groups. No reset (distributed RAM): an entry is only used once a
+  // valid parcel points to it
+  logic [60:0]               g_blk [PB];          // pc[63:3]
+  logic [63:0]               g_tgt [PB];          // predicted target
+  logic [CK_IW-1:0]          g_ck  [PB];          // predictor checkpoint
+  logic [2:0]                grp;                 // the next one
+
+  initial
+    for (int i = 0; i < PB; i++) begin
+      g_blk[i] = '0;
+      g_tgt[i] = '0;
+      g_ck[i]  = '0;
+    end
 
   // ------------------------------------------------------------- I-cache
   logic        ic_hit;
@@ -281,23 +301,21 @@ module rv64_fetch
   // per element so Icarus tracks every change.
   /* verilator lint_off UNUSEDSIGNAL */          // not every field of every slot is used
   logic [4:0][15:0]       hd;
-  logic [4:0][62:0]       hpc;
+  logic [4:0][1:0]        hoff;
+  logic [4:0][2:0]        hgr;
   logic [4:0]             hpt;
   logic [4:0][1:0]        hfl;
-  logic [4:0][63:0]       htgt;
-  logic [4:0][CK_IW-1:0]  hck;
   logic [4:0]             haf;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [4:0]             hv, htg;
   for (genvar i = 0; i < 5; i++) begin : g_head
     assign hd[i]   = pb_data[head + 3'(i)];
-    assign hpc[i]  = pb_pc[head + 3'(i)];
+    assign hoff[i] = pb_off[head + 3'(i)];
+    assign hgr[i]  = pb_grp[head + 3'(i)];
     assign hv[i]   = (4'(i) < count);
     assign hpt[i]  = pb_pt[head + 3'(i)];
     assign htg[i]  = pb_tgt[head + 3'(i)];
     assign hfl[i]  = pb_flt[head + 3'(i)];
-    assign htgt[i] = pb_ptgt[head + 3'(i)];
-    assign hck[i]  = pb_ck[head + 3'(i)];
     assign haf[i]  = pb_after[head + 3'(i)];
   end
 
@@ -355,29 +373,38 @@ module rv64_fetch
   rv64_rvc_expand u_exp0 (.c (hd[0]), .inst (xa));
   rv64_rvc_expand u_exp1 (.c (b_lo),  .inst (xb));
 
+  // Group table reads: the group of each instruction's first parcel, of the
+  // parcel that carries its prediction, and of a faulting parcel
+  logic [2:0] ga, gb, gat, gbt, gf;
+  assign ga  = hgr[0];
+  assign gb  = a16 ? hgr[1] : hgr[2];
+  assign gat = hpt[0] ? hgr[0] : hgr[1];
+  assign gbt = a16 ? (b_lo_pt ? hgr[1] : hgr[2]) : (b_lo_pt ? hgr[2] : hgr[3]);
+  assign gf  = a_flt_lo ? hgr[0] : hgr[1];
+
   assign q_valid0   = a_ok;
-  assign q_pc0      = {hpc[0], 1'b0};
+  assign q_pc0      = {g_blk[ga], hoff[0], 1'b0};
   assign q_inst0    = (a_ref || a_flt_lo || a_flt_hi) ? 32'h0000_0013 :
                       (a16 ? xa : {hd[1], hd[0]});
   assign q_c0       = a16;
   assign q_raw0     = hd[0];
   assign q_pt0      = a_pt;
   assign q_pthi0    = a_pthi;
-  assign q_ptgt0    = hpt[0] ? htgt[0] : htgt[1];
-  assign q_ck0      = hck[0];
+  assign q_ptgt0    = g_tgt[gat];
+  assign q_ck0      = g_ck[ga];
   assign q_after0   = haf[0];
   assign q_refetch0 = a_ref;
   assign q_fault0   = a_flt_lo ? hfl[0] : a_flt_hi ? hfl[1] : 2'd0;
-  assign q_ftval0   = {(a_flt_lo ? hpc[0] : hpc[1]), 1'b0};
+  assign q_ftval0   = {g_blk[gf], (a_flt_lo ? hoff[0] : hoff[1]), 1'b0};
   assign q_valid1   = b_ok;
-  assign q_pc1      = {(a16 ? hpc[1] : hpc[2]), 1'b0};
+  assign q_pc1      = {g_blk[gb], (a16 ? hoff[1] : hoff[2]), 1'b0};
   assign q_inst1    = b16 ? xb : {b_hi, b_lo};
   assign q_c1       = b16;
   assign q_pt1      = bi_pt;
   assign q_pthi1    = b_pthi;
   assign q_raw1     = b_lo;
-  assign q_ptgt1    = a16 ? (b_lo_pt ? htgt[1] : htgt[2]) : (b_lo_pt ? htgt[2] : htgt[3]);
-  assign q_ck1      = a16 ? hck[1] : hck[2];
+  assign q_ptgt1    = g_tgt[gbt];
+  assign q_ck1      = g_ck[gb];
   assign q_after1   = a16 ? haf[1] : haf[2];
 
   // Parcels consumed by this cycle's issue (pop = 0, 1 or 2 instructions)
@@ -389,6 +416,13 @@ module rv64_fetch
   logic [2:0] tail;
   assign tail = head + count[2:0];
 
+  always_ff @(posedge clk)
+    if (push) begin                               // (never with redirect)
+      g_blk[grp] <= pc[63:3];
+      g_tgt[grp] <= bp_target;
+      g_ck[grp]  <= ck_id;
+    end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       pc          <= RESET_PC;
@@ -399,12 +433,12 @@ module rv64_fetch
       head        <= '0;
       count       <= '0;
       pb_data      <= '0;
-      pb_pc        <= '0;
+      grp         <= '0;
+      pb_off       <= '0;
+      pb_grp       <= '0;
       pb_pt        <= '0;
       pb_tgt       <= '0;
       pb_flt       <= '0;
-      pb_ptgt      <= '0;
-      pb_ck        <= '0;
       pb_after     <= '0;
     end else if (redirect) begin
       pc          <= redirect_pc;
@@ -416,25 +450,25 @@ module rv64_fetch
     end else begin
       head  <= head + ppop[2:0];
       count <= count - ppop + (push ? {1'b0, npush} : 4'd0);
+      if (push) grp <= grp + 3'd1;
       if (fpush) begin
         pb_data[tail] <= 16'h0000;
-        pb_pc[tail]   <= pc[63:1];
+        pb_off[tail]  <= s;
+        pb_grp[tail]  <= grp;
         pb_pt[tail]   <= 1'b0;
         pb_tgt[tail]  <= after_taken;
         pb_flt[tail]  <= f_fault;
-        pb_ck[tail]   <= ck_id;
         pb_after[tail] <= 1'b0;
         fault_hold    <= 1'b1;
       end else if (push) begin
         for (int k = 0; k < 4; k++) begin
           if (3'(k) < npush) begin
             pb_data[tail + 3'(k)] <= p[s + 2'(k)];
-            pb_pc[tail + 3'(k)]   <= {pc[63:3], s + 2'(k)};
+            pb_off[tail + 3'(k)]  <= s + 2'(k);
+            pb_grp[tail + 3'(k)]  <= grp;
             pb_pt[tail + 3'(k)]   <= taken && (s + 2'(k) == bp_off);
             pb_tgt[tail + 3'(k)]  <= (k == 0) && after_taken;
             pb_flt[tail + 3'(k)]  <= 2'd0;
-            pb_ptgt[tail + 3'(k)] <= bp_target;
-            pb_ck[tail + 3'(k)]   <= ck_id;
             pb_after[tail + 3'(k)] <= bp_nt && !pend && (s + 2'(k) > bp_off);
           end
         end

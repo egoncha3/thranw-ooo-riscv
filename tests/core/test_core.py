@@ -815,6 +815,81 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # Jumps to jumps: once trained, every fetch group is a single parcel. Behind
+    # an instruction that holds up ID the buffer fills with five of them, the
+    # most there can be (in-order: a divide in EX; out-of-order: a CSR read
+    # waiting for a divide)
+    "rvc_jump_chain": """
+        .option push
+        .option rvc
+        .macro chain
+        .rept 8
+        c.j  9f
+        .balign 8
+9:
+        .endr
+        c.addi x6, 1
+        .endm
+        li   x5, 6
+        li   x7, -1             # (unsigned: a divide that takes its time)
+        .balign 8
+1:      divu x8, x7, x5
+        chain
+        divu x8, x7, x5
+        csrr x12, mstatus
+        chain
+        addi x5, x5, -1
+        bnez x5, 1b
+        .purgem chain
+        .option pop
+    """,
+    # A taken branch across two fetch groups. Its own BTB entry says not taken
+    # and holds the right target; a stale jump entry on its second half sends
+    # fetch elsewhere. The prediction to check is the second group's: with the
+    # first group's target the branch would look correctly predicted. Entered at
+    # the branch (lane 0), or behind a CSR read so that it waits in the buffer
+    # and pairs with the c.nop (lane 1). The histories differ, so several
+    # rounds find the branch predicted not taken
+    "fence_i_selfmod_straddle": """
+        .option push
+        .option rvc
+        li   x8, 0
+        li   x9, 0
+        li   x5, 2
+        j    5f                 # x8 = 0: trains 5 as a branch to 6
+        .balign 8
+4:      .option norvc
+        csrr x12, mstatus       # parcels 0-1
+        .option rvc
+        c.nop                   # parcel 2
+5:      c.beqz x8, 6f           # parcel 3; then the first half of beq x0, x0, 6f
+7:      c.j  8f                 # next block, trained as a jump; then the second half
+        c.nop
+8:      c.addi x6, 1            # must not execute once patched
+6:      c.addi x5, -1
+        li   x8, 1              # not taken from now on: trains 7
+        beqz x5, 3f
+        beqz x9, 5b
+        andi x10, x5, 1
+        beqz x10, 5b
+        j    4b
+3:      bnez x9, 9f
+        la   x10, 2f
+        la   x11, 5b
+        lhu  x13, 0(x10)
+        sh   x13, 0(x11)
+        lhu  x13, 2(x10)
+        sh   x13, 2(x11)
+        fence.i
+        li   x9, 1
+        li   x5, 16
+        j    5b
+        .option norvc
+2:      beq  x0, x0, .+8        # template (6b - 5b = 8)
+        .option rvc
+9:      c.nop
+        .option pop
+    """,
     # A jump (always predicted taken once known, whatever the history) patched
     # to a load: lane 0 must notice that a non-jump was predicted taken
     "fence_i_selfmod_lane0": """
