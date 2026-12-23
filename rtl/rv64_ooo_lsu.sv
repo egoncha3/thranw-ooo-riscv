@@ -189,6 +189,7 @@ module rv64_ooo_lsu
   output logic [7:0]             wr_strb,
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
+  input  logic                   wr_sent,
   input  logic                   wr_ack
 );
 
@@ -454,6 +455,25 @@ module rv64_ooo_lsu
   assign sq_free = (SW+1)'(SQ) - (sq_tail - sq_head);
   assign st_req  = (sq_head != sq_cmt) && !sq_nop[hx];
   assign sq_pop  = (sq_head != sq_cmt) && (sq_nop[hx] || st_ack);
+
+  // Refills for the committed stores behind the head: the first pf_n of them need
+  // nothing more
+  logic [SW:0]   pf_n;
+  logic [SW-1:0] pf_ix;
+  logic          pf_v, pf_done, pf_skip;
+  logic [28:0]   pf_addr;
+  assign pf_ix   = hx + pf_n[SW-1:0];
+  assign pf_v    = (pf_n < sq_cmt - sq_head);
+  assign pf_skip = pf_v && sq_nop[pf_ix];
+  always_comb begin
+    pf_addr = '0;
+    for (int i = 0; i < SQ; i++) if (pf_ix == SW'(i)) pf_addr = sq_addr[i];
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) pf_n <= (SW+1)'(1);
+    else if ((pf_done || pf_skip) && !sq_pop)                            pf_n <= pf_n + 1'b1;
+    else if (sq_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -739,6 +759,9 @@ module rv64_ooo_lsu
     .st_data    (sq_data[hx]),
     .st_be      (sq_be[hx]),
     .st_ack     (st_ack),
+    .pf_req     (pf_v && !sq_nop[pf_ix]),
+    .pf_addr    ({pf_addr, 3'b000}),
+    .pf_done    (pf_done),
     .fill_valid (fl_v),
     .fill_mshr  (fl_mshr),
     .fill_beat  (fl_beat),
@@ -772,6 +795,7 @@ module rv64_ooo_lsu
     .wr_strb    (wr_strb),
     .wr_beat    (wr_beat),
     .wr_data    (wr_data),
+    .wr_sent    (wr_sent),
     .wr_ack     (wr_ack)
   );
 

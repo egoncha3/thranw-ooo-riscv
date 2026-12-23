@@ -200,16 +200,18 @@ Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
 | + `ROB=64`, `SQ=16` (optional) | 24211 | 21116 |
 | + refills of waiting committed stores started early (not kept) | 23354 | 20603 |
 
-  What is left is one dirty line written back at a time, about 40 cycles each
-  with this memory's write latency.
+  What was left then was one dirty line written back at a time, about 40 cycles each
+  with this memory's write latency. Now four can be on their way, and with that the early
+  refills pay off and are in: `copy` 21068 -> 16265 cycles, `update` 19709 -> 14391, `scatter`
+  90428 -> 26958, Ubuntu 59.8 -> 50.9 million. `triad` lost 4%: its loads and early
+  store refills share the MSHRs.
 - Loads ahead of unknown stores change nothing above: those kernels compute their
   addresses from counters, so they are always ready. It pays off where an address
-  comes from memory: `histogram` 29379 -> 24855 cycles (-15%). `scatter` would
-  too, but every one of its stores misses and evicts a dirty line, one at a time.
+  comes from memory: `histogram` 29379 -> 24855 cycles (-15%).
 
 ## Next steps, not in this version
 
-1. Several write-backs in flight, then early refills for waiting stores.
+1. More than four D$ misses in flight, or some kept for loads.
 2. Redirect direct jumps at decode instead of EX, and a better direction
    predictor: mispredicts are the largest loss on qsort.
 3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR

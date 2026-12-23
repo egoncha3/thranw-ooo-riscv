@@ -2,7 +2,13 @@
 //
 // Doubleword-addressed RAM (aliased: upper address bits ignored), loaded
 // from the +hex=<file> plusarg (one 64-bit doubleword per line). Handles INCR
-// bursts and byte strobes, up to 4 reads in flight and one write at a time.
+// bursts of up to 4 beats and byte strobes, up to 4 reads (each with its own
+// ID) and 8 writes in flight. Writes are confirmed in order.
+//
+// As unhelpful as AXI allows about the order of reads and writes: a read
+// returns what was there when its address was accepted, and a write takes
+// effect only when its response is taken. A master that reads a line
+// before its own write is confirmed gets the old data.
 //
 // Latency: before every handshake (AR, each R beat, AW, each W beat, B) the
 // model waits a pseudo-random 0..MAXLAT cycles.
@@ -82,11 +88,12 @@ module rv64_axi_mem_sim #(
   // beat being offered sits in an output register until it is taken.
   logic                  q_v    [NQ];
   logic [3:0]            q_id   [NQ];
-  logic [ADDR_WIDTH-1:0] q_idx  [NQ];
   logic [7:0]            q_left [NQ];
   logic [11:0]           q_wait [NQ];
   logic [11:0]           ar_wait;
   logic                  full;
+  logic [63:0]           q_data [16][4];           // by ID: read when accepted
+  logic [1:0]            q_beat [NQ];
 
   assign s_arready = !full && (ar_wait == 0);
   assign s_rresp   = 2'b00;
@@ -97,7 +104,7 @@ module rv64_axi_mem_sim #(
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       for (int i = 0; i < NQ; i++) begin
-        q_v[i] = 1'b0; q_id[i] = 4'd0; q_idx[i] = '0; q_left[i] = 8'd0; q_wait[i] = 12'd0;
+        q_v[i] = 1'b0; q_id[i] = 4'd0; q_beat[i] = 2'd0; q_left[i] = 8'd0; q_wait[i] = 12'd0;
       end
       ar_wait  <= 12'd0;
       full     <= 1'b0;
@@ -123,14 +130,14 @@ module rv64_axi_mem_sim #(
         if (sel >= 0) begin
           s_rvalid <= 1'b1;
           s_rid    <= q_id[sel];
-          s_rdata  <= mem[q_idx[sel]];
+          s_rdata  <= q_data[q_id[sel]][q_beat[sel]];
           s_rlast  <= (q_left[sel] == 0);
-          q_idx[sel]  = q_idx[sel] + 1'b1;
+          q_beat[sel] = q_beat[sel] + 2'd1;
           q_wait[sel] = pick(lfsr >> 16, maxlat);
           if (q_left[sel] == 0) begin
             for (int j = 0; j < NQ - 1; j++)
               if (j >= sel) begin
-                q_v[j] = q_v[j+1]; q_id[j] = q_id[j+1]; q_idx[j] = q_idx[j+1];
+                q_v[j] = q_v[j+1]; q_id[j] = q_id[j+1]; q_beat[j] = q_beat[j+1];
                 q_left[j] = q_left[j+1]; q_wait[j] = q_wait[j+1];
               end
             q_v[NQ-1] = 1'b0;
@@ -148,7 +155,8 @@ module rv64_axi_mem_sim #(
         for (int i = 0; i < NQ; i++) if (sel < 0 && !q_v[i]) sel = i;
         q_v[sel]    = 1'b1;
         q_id[sel]   = s_arid;
-        q_idx[sel]  = s_araddr[ADDR_WIDTH+2:3];
+        q_beat[sel] = 2'd0;
+        for (int b = 0; b < 4; b++) q_data[s_arid][b] = mem[s_araddr[ADDR_WIDTH+2:3] + ADDR_WIDTH'(b)];
         q_left[sel] = s_arlen;
         q_wait[sel] = pick(lfsr >> 8, maxlat) + 12'(minlat);
         ar_wait     <= pick(lfsr, maxlat);
@@ -159,48 +167,91 @@ module rv64_axi_mem_sim #(
   /* verilator lint_on BLKSEQ */
 
   // ---------------------------------------------------------------- writes
-  typedef enum logic [1:0] {W_IDLE, W_ADDR, W_DATA, W_RESP} wstate_t;
-  wstate_t     ws;
-  logic [11:0] w_wait;
-  logic [ADDR_WIDTH-1:0] w_idx;
+  // Addresses wait for their data, then each write waits for its response time.
+  // The delays of several writes run at the same time.
+  localparam int NW = 8;
+  logic                  a_v [NW];                 // address queue, 0 = oldest
+  logic [ADDR_WIDTH-1:0] a_idx [NW];
+  // Written but not confirmed, by number: address, beats, data
+  logic [2:0]            d_num, c_num;             // next to be written, next confirmed
+  logic [1:0]            d_beat;
+  logic [ADDR_WIDTH-1:0] d_idx  [NW];
+  logic [1:0]            d_last [NW];
+  logic [63:0]           d_data [NW][4];
+  logic [7:0]            d_strb [NW][4];
+  logic                  b_v [NW];                 // responses owed, 0 = oldest
+  logic [11:0]           b_wait [NW];
+  logic [11:0]           aw_wait, w_wait;
+  logic                  aw_full, b_full;
 
-  assign s_awready = (ws == W_ADDR) && (w_wait == 0);
-  assign s_wready  = (ws == W_DATA) && (w_wait == 0);
-  assign s_bvalid  = (ws == W_RESP) && (w_wait == 0);
+  assign s_awready = !aw_full && (aw_wait == 0);
+  assign s_wready  = a_v[0] && !b_full && (w_wait == 0);
+  assign s_bvalid  = b_v[0] && (b_wait[0] == 0);
   assign s_bresp   = 2'b00;
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  int wsel;
+  /* verilator lint_off BLKSEQ */
+  always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      lfsr   <= 32'b0;
-      ws     <= W_IDLE;
-      w_wait <= 12'd0;
-      w_idx  <= '0;
+      lfsr    <= 32'b0;
+      aw_wait <= 12'd0;
+      w_wait  <= 12'd0;
+      aw_full <= 1'b0;
+      b_full  <= 1'b0;
+      d_num = 3'd0;  c_num = 3'd0;  d_beat = 2'd0;
+      for (int i = 0; i < NW; i++) begin
+        a_v[i] = 1'b0; a_idx[i] = '0; b_v[i] = 1'b0; b_wait[i] = 12'd0;
+      end
     end else begin
       // xorshift32; the first cycle after reset loads the seed (never 0)
       lfsr <= (lfsr == 32'b0) ? (seed ^ 32'h9E37_79B9) : lfsr_next;
 
-      if (w_wait != 0) w_wait <= w_wait - 12'd1;
-      case (ws)
-        W_IDLE: if (s_awvalid) begin
-          ws     <= W_ADDR;
-          w_wait <= pick(lfsr >> 4, maxlat);
-        end
-        W_ADDR: if (s_awready) begin
-          ws     <= W_DATA;
-          w_idx  <= s_awaddr[ADDR_WIDTH+2:3];
-          w_wait <= pick(lfsr >> 12, maxlat);
-        end
-        W_DATA: if (s_wvalid && s_wready) begin
+      if (aw_wait != 0) aw_wait <= aw_wait - 12'd1;
+      if (w_wait != 0)  w_wait  <= w_wait - 12'd1;
+
+      // response taken: now the write takes effect
+      if (s_bvalid && s_bready) begin
+        for (int b = 0; b <= int'(d_last[c_num]); b++)
           for (int i = 0; i < 8; i++)
-            if (s_wstrb[i]) mem[w_idx][8*i +: 8] <= s_wdata[8*i +: 8];
-          w_idx  <= w_idx + 1'b1;
-          w_wait <= pick(lfsr >> 20, maxlat) + (s_wlast ? 12'(minlat) : 12'd0);
-          if (s_wlast) ws <= W_RESP;
+            if (d_strb[c_num][b][i]) mem[d_idx[c_num] + ADDR_WIDTH'(b)][8*i +: 8] <= d_data[c_num][b][8*i +: 8];
+        c_num = c_num + 3'd1;
+        for (int i = 0; i < NW - 1; i++) begin b_v[i] = b_v[i+1]; b_wait[i] = b_wait[i+1]; end
+        b_v[NW-1] = 1'b0;
+      end
+      for (int i = 0; i < NW; i++) if (b_wait[i] != 0) b_wait[i] = b_wait[i] - 12'd1;
+
+      // data
+      if (s_wvalid && s_wready) begin
+        d_data[d_num][d_beat] = s_wdata;
+        d_strb[d_num][d_beat] = s_wstrb;
+        d_idx[d_num]          = a_idx[0];
+        d_last[d_num]         = d_beat;
+        d_beat                = d_beat + 2'd1;
+        w_wait <= pick(lfsr >> 12, maxlat);
+        if (s_wlast) begin
+          d_beat = 2'd0;
+          d_num  = d_num + 3'd1;
+          for (int i = 0; i < NW - 1; i++) begin a_v[i] = a_v[i+1]; a_idx[i] = a_idx[i+1]; end
+          a_v[NW-1] = 1'b0;
+          wsel = -1;
+          for (int i = 0; i < NW; i++) if (wsel < 0 && !b_v[i]) wsel = i;
+          b_v[wsel]    = 1'b1;
+          b_wait[wsel] = pick(lfsr >> 20, maxlat) + 12'(minlat);
         end
-        W_RESP: if (s_bvalid && s_bready) ws <= W_IDLE;
-        default: ws <= W_IDLE;
-      endcase
+      end
+
+      // address
+      if (s_awvalid && s_awready) begin
+        wsel = -1;
+        for (int i = 0; i < NW; i++) if (wsel < 0 && !a_v[i]) wsel = i;
+        a_v[wsel]   = 1'b1;
+        a_idx[wsel] = s_awaddr[ADDR_WIDTH+2:3];
+        aw_wait <= pick(lfsr >> 4, maxlat);
+      end
+      aw_full <= a_v[NW-1];
+      b_full  <= b_v[NW-1];
     end
   end
+  /* verilator lint_on BLKSEQ */
 
 endmodule

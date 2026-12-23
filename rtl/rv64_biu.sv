@@ -9,10 +9,11 @@
 // is constant 1. Address priority: uncached, D$, I$; once offered, an
 // address stays on the bus until it is accepted.
 //
-// Writes: one at a time, either a 4-beat line (write-back buffer) or a
-// single uncached doubleword with byte strobes. wr_ack pulses when the
-// write response has arrived. The D$ never reads a line whose write-back is
-// still in flight, so reads and writes need no ordering here.
+// Writes: a 4-beat line (write-back queue) or a single uncached doubleword
+// with byte strobes. They go out one after the other: w_sent pulses when all of
+// one has been accepted, w_ack when a response arrives. All have ID 0, so
+// responses come in order. The D$ never reads a line whose write-back is not
+// confirmed, so reads and writes need no ordering here.
 //
 // AXI4: INCR bursts, 64-bit data. AxSIZE = 3, but an uncached read has the size of the
 // load: the register beside the one it wants may change when read. (Uncached writes say so
@@ -41,7 +42,7 @@ module rv64_biu #(
   input  logic [7:0]   u_be,                     // the bytes it wants
   output logic         u_rvalid,
 
-  // D$ writes: level request until w_ack; w_data for beat w_beat
+  // D$ writes: level request until w_sent; w_data for beat w_beat
   input  logic         w_req,
   input  logic         w_burst,
   /* verilator lint_off UNUSEDSIGNAL */
@@ -50,6 +51,7 @@ module rv64_biu #(
   input  logic [7:0]   w_strb,
   output logic [1:0]   w_beat,
   input  logic [63:0]  w_data,
+  output logic         w_sent,
   output logic         w_ack,
 
   // I$ line reads
@@ -179,48 +181,37 @@ module rv64_biu #(
   end
 
   // ============================================================== writes
-  typedef enum logic [1:0] {W_IDLE, W_SEND, W_RESP} wstate_t;
-  (* fsm_encoding = "none" *) wstate_t ws;
   logic [1:0] beat;
-  logic       aw_done, w_done;
+  logic       aw_done, w_done;            // of the write being sent
 
   assign w_beat        = beat;
   assign m_axi_awaddr  = w_burst ? {w_addr[31:5], 5'b0} : {w_addr[31:3], 3'b0};
   assign m_axi_awlen   = w_burst ? 8'd3 : 8'd0;
-  assign m_axi_awvalid = (ws == W_SEND) && !aw_done;
-  assign m_axi_wvalid  = (ws == W_SEND) && !w_done;
+  assign m_axi_awvalid = w_req && !aw_done;
+  assign m_axi_wvalid  = w_req && !w_done;
   assign m_axi_wdata   = w_data;
   assign m_axi_wstrb   = w_burst ? 8'hFF : w_strb;
   assign m_axi_wlast   = !w_burst || (beat == 2'd3);
-  assign m_axi_bready  = (ws == W_RESP);
-  assign w_ack         = (ws == W_RESP) && m_axi_bvalid;
+  assign m_axi_bready  = 1'b1;
+  assign w_sent        = w_req && (aw_done || m_axi_awready) &&
+                         (w_done || (m_axi_wready && m_axi_wlast));
+  assign w_ack         = m_axi_bvalid;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      ws      <= W_IDLE;
+      beat    <= 2'd0;
+      aw_done <= 1'b0;
+      w_done  <= 1'b0;
+    end else if (w_sent) begin
       beat    <= 2'd0;
       aw_done <= 1'b0;
       w_done  <= 1'b0;
     end else begin
-      case (ws)
-        W_IDLE: begin
-          beat    <= 2'd0;
-          aw_done <= 1'b0;
-          w_done  <= 1'b0;
-          if (w_req) ws <= W_SEND;
-        end
-        W_SEND: begin
-          if (m_axi_awvalid && m_axi_awready) aw_done <= 1'b1;
-          if (m_axi_wvalid && m_axi_wready) begin
-            beat <= beat + 2'd1;
-            if (m_axi_wlast) w_done <= 1'b1;
-          end
-          if ((aw_done || m_axi_awready) && (w_done || (m_axi_wready && m_axi_wlast)))
-            ws <= W_RESP;
-        end
-        W_RESP: if (m_axi_bvalid) ws <= W_IDLE;
-        default: ws <= W_IDLE;
-      endcase
+      if (m_axi_awvalid && m_axi_awready) aw_done <= 1'b1;
+      if (m_axi_wvalid && m_axi_wready) begin
+        beat <= beat + 2'd1;
+        if (m_axi_wlast) w_done <= 1'b1;
+      end
     end
   end
 

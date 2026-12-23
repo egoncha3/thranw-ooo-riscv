@@ -46,6 +46,11 @@ The in-order columns are the whole SoC, flattened. The out-of-order ones are the
 `--jobs breakdown`, which counts each module once (a second ALU and a few small ones are missing:
 about 4,000 LUTs more).
 
+The faster memory writes (write-back queue, early refills, 4 misses in flight, 8-entry store buffer)
+came after this table: about 2,000 LUTs and 340 flip-flops more in the in-order core (38,007 and 9,752
+without F and D). A store buffer of 16 entries would take 3,700 LUTs more and make the longest logic
+path 4% longer (28.4 ns estimated instead of 27.3) for 4% fewer cycles, so it has 8.
+
 **The clock with 16 KiB caches is not known.** The in-order core no longer fits the ECP5-85F (125%
 of its logic cells), and a version with 8 KiB caches fills 91% of it, which nextpnr could place but
 not route. What can be said: the longest logic path before placement did not grow (27.8 ns

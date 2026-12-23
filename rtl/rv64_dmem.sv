@@ -20,7 +20,7 @@
 // FENCE needs nothing beyond that on a single hart.
 
 module rv64_dmem #(
-  parameter int SB_DEPTH = 4,                    // power of two
+  parameter int SB_DEPTH = 8,                    // power of two
   parameter int LMQ      = 4,                    // loads waiting for a refill
   parameter int MSHRS    = 2,
   parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
@@ -81,6 +81,7 @@ module rv64_dmem #(
   output logic [7:0]             wr_strb,
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
+  input  logic                   wr_sent,
   input  logic                   wr_ack
 );
 
@@ -139,6 +140,27 @@ module rv64_dmem #(
       if (sb_pop) sb_head <= sb_head + 1'b1;
       sb_cnt <= sb_cnt + (SW+1)'(sb_push) - (SW+1)'(sb_pop);
     end
+  end
+
+  // Refills for the stores behind the head: the first pf_n entries (the head and
+  // at least itself) need nothing more
+  logic [SW:0]   pf_n;
+  logic [SW-1:0] pf_ix;
+  logic          pf_done;
+  logic [28:0]   hd_addr, pf_addr;
+  assign pf_ix = sb_head + pf_n[SW-1:0];
+  always_comb begin
+    hd_addr = '0;
+    pf_addr = '0;
+    for (int i = 0; i < SB_DEPTH; i++) begin
+      if (sb_head == SW'(i)) hd_addr = sb_addr[i];
+      if (pf_ix == SW'(i))   pf_addr = sb_addr[i];
+    end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                                pf_n <= (SW+1)'(1);
+    else if (pf_done)                          pf_n <= pf_n + 1'b1;   // (never with sb_pop)
+    else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;
   end
 
   // ============================================================= load lookup
@@ -307,10 +329,13 @@ module rv64_dmem #(
     .ld_wait    (dc_wait),
     .ld_mshr    (dc_mshr),
     .st_req     (sb_cnt != '0),
-    .st_addr    ({sb_addr[sb_head], 3'b0}),
+    .st_addr    ({hd_addr, 3'b0}),
     .st_data    (sb_data[sb_head]),
     .st_be      (sb_be[sb_head]),
     .st_ack     (sb_pop),
+    .pf_req     (pf_n < sb_cnt),
+    .pf_addr    ({pf_addr, 3'b0}),
+    .pf_done    (pf_done),
     .fill_valid (fill_valid),
     .fill_mshr  (fill_mshr),
     .fill_beat  (fill_beat),
@@ -344,6 +369,7 @@ module rv64_dmem #(
     .wr_strb    (wr_strb),
     .wr_beat    (wr_beat),
     .wr_data    (wr_data),
+    .wr_sent    (wr_sent),
     .wr_ack     (wr_ack)
   );
 

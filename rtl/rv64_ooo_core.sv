@@ -936,7 +936,7 @@ module rv64_ooo_core
   logic [63:0]       sy_ftval;
   logic [MSHRS-1:0]       dl_req, dl_sent;
   logic [MSHRS-1:0][31:0] dl_addr;
-  logic                   dl_rvalid, du_req, du_rvalid, dw_req, dw_burst, dw_ack;
+  logic                   dl_rvalid, du_req, du_rvalid, dw_req, dw_burst, dw_sent, dw_ack;
   logic [MW-1:0]          dl_rid;
   logic [1:0]             dl_rbeat, dw_beat;
   logic [31:0]            du_addr, dw_addr;
@@ -1060,6 +1060,7 @@ module rv64_ooo_core
     .wr_strb      (dw_strb),
     .wr_beat      (dw_beat),
     .wr_data      (dw_data),
+    .wr_sent      (dw_sent),
     .wr_ack       (dw_ack)
   );
 
@@ -1427,7 +1428,7 @@ module rv64_ooo_core
     .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),
     .u_req (du_req), .u_addr (du_addr), .u_be (du_be), .u_rvalid (du_rvalid),
     .w_req (dw_req), .w_burst (dw_burst), .w_addr (dw_addr), .w_strb (dw_strb),
-    .w_beat (dw_beat), .w_data (dw_data), .w_ack (dw_ack),
+    .w_beat (dw_beat), .w_data (dw_data), .w_sent (dw_sent), .w_ack (dw_ack),
     .i_req (ic_req), .i_addr (ic_addr), .i_sent (ic_sent),
     .i_rvalid (ic_rvalid), .i_rid (ic_rid), .i_rbeat (ic_rbeat),
     .r_data (bus_rdata),

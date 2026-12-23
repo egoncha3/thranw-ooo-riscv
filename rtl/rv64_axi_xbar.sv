@@ -7,7 +7,7 @@
 // Reads: any number in flight, with at most one per ID (true for rv64_biu),
 // so no ordering is needed between slaves. The read data channel takes
 // whichever slave has a beat (lowest index first) and keeps it until the
-// beat is accepted. Writes: one at a time.
+// beat is accepted. Writes: up to 15 in flight, all to one slave.
 
 module rv64_axi_xbar (
   input  logic         clk,
@@ -72,30 +72,35 @@ module rv64_axi_xbar (
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
+  // Writes in flight all go to the same slave: an address for another one waits
+  // until every response is back. Data is passed on with its address or later.
   logic [1:0] ar_sel, aw_sel_now, aw_sel_q, w_sel;
   logic [1:0] r_sel, r_sel_q;
   logic       r_held;                           // beat offered, not yet taken
-  logic       aw_taken;                         // AW accepted, W/B pending
+  logic [3:0] b_cnt, w_cnt;                     // accepted writes without response / all data
+  logic       aw_ok, aw_go, w_ok;
 
   assign r_sel      = r_held ? r_sel_q : m_rvalid[0] ? 2'd0 : m_rvalid[1] ? 2'd1 : 2'd2;
   assign ar_sel     = decode(s_araddr);
   assign aw_sel_now = decode(s_awaddr);
-  assign w_sel      = aw_taken ? aw_sel_q : aw_sel_now;
+  assign aw_ok      = (b_cnt == 4'd0) || (aw_sel_now == aw_sel_q && b_cnt != 4'd15);
+  assign aw_go      = s_awvalid && s_awready;
+  assign w_ok       = (w_cnt != 4'd0) || aw_go;
+  assign w_sel      = (w_cnt != 4'd0) ? aw_sel_q : aw_sel_now;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       r_sel_q  <= 2'd0;
       r_held   <= 1'b0;
       aw_sel_q <= 2'd0;
-      aw_taken <= 1'b0;
+      b_cnt    <= 4'd0;
+      w_cnt    <= 4'd0;
     end else begin
       r_sel_q <= r_sel;
       r_held  <= s_rvalid && !s_rready;
-      if (s_awvalid && s_awready) begin
-        aw_sel_q <= aw_sel_now;
-        aw_taken <= 1'b1;
-      end
-      if (s_bvalid && s_bready) aw_taken <= 1'b0;
+      if (aw_go) aw_sel_q <= aw_sel_now;
+      b_cnt <= b_cnt + 4'(aw_go) - 4'(s_bvalid && s_bready);
+      w_cnt <= w_cnt + 4'(aw_go) - 4'(s_wvalid && s_wready && s_wlast);
     end
   end
 
@@ -103,22 +108,22 @@ module rv64_axi_xbar (
     for (int i = 0; i < 3; i++) begin
       m_awaddr[i]  = s_awaddr;
       m_awlen[i]   = s_awlen;
-      m_awvalid[i] = s_awvalid && (aw_sel_now == 2'(i)) && !aw_taken;
+      m_awvalid[i] = s_awvalid && (aw_sel_now == 2'(i)) && aw_ok;
       m_wdata[i]   = s_wdata;
       m_wstrb[i]   = s_wstrb;
       m_wlast[i]   = s_wlast;
-      m_wvalid[i]  = s_wvalid && (w_sel == 2'(i));
-      m_bready[i]  = s_bready && (aw_sel_q == 2'(i)) && aw_taken;
+      m_wvalid[i]  = s_wvalid && (w_sel == 2'(i)) && w_ok;
+      m_bready[i]  = s_bready && (aw_sel_q == 2'(i));
       m_arid[i]    = s_arid;
       m_araddr[i]  = s_araddr;
       m_arlen[i]   = s_arlen;
       m_arvalid[i] = s_arvalid && (ar_sel == 2'(i));
       m_rready[i]  = s_rready && (r_sel == 2'(i));
     end
-    s_awready = m_awready[aw_sel_now] && !aw_taken;
-    s_wready  = m_wready[w_sel];
+    s_awready = m_awready[aw_sel_now] && aw_ok;
+    s_wready  = m_wready[w_sel] && w_ok;
     s_bresp   = m_bresp[aw_sel_q];
-    s_bvalid  = m_bvalid[aw_sel_q] && aw_taken;
+    s_bvalid  = m_bvalid[aw_sel_q];
     s_arready = m_arready[ar_sel];
     s_rid     = m_rid[r_sel];
     s_rdata   = m_rdata[r_sel];
