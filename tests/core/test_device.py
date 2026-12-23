@@ -97,6 +97,40 @@ def test_clean_doesnt_wait_for_memory():
     assert per_line < 20
 
 
+def test_flush_more_lines_than_the_queue_holds():
+    """Dirty lines flushed as fast as it goes, on a slow memory, then read again."""
+    loop = lambda op, n: f"        mv   x5, x19\n        li   x6, 32\n{n}:      {op}\n        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, {n}b\n"  # noqa: E731
+    body = (loop("sd   x6, 8(x5)", 1) + loop(cbo(2, "x5"), 2) +
+            loop("ld   x7, 8(x5)\n        slli x8, x8, 1\n        add  x8, x8, x7", 3))
+    check_vs_iss("flush_many", programs.wrap(body), mem_maxlat=0, mem_minlat=40)
+
+
+def test_clean_line_isnt_written_again():
+    """A line that was cleaned is clean: when the device has written to that memory since,
+    neither another CLEAN nor a FLUSH may put the old data back."""
+    body = "        li   x9, 4096\n        add  x20, x19, x9\n"
+    for k, again in enumerate((1, 2)):
+        body += f"""
+        li   x5, {0x77 + k:#x}
+        addi x6, x19, {64 * k}
+        addi x7, x20, {64 * k}
+        sd   x5, 0(x6)               # what the device copies
+        sd   x0, 0(x7)               # ... to here
+        {cbo(1, "x6")}
+        {cbo(1, "x7")}
+""" + copy("x6", "x7", 1) + f"""
+        ld   x8, 24(x13)
+        fence
+        {cbo(again, "x7")}
+        fence
+        {cbo(0, "x7")}
+        ld   x10, 0(x7)
+        slli x11, x11, 8
+        add  x11, x11, x10
+"""
+    check_vs_iss("clean_twice", programs.wrap(body))
+
+
 # ------------------------------------------------------------------ who may do what
 def test_cbo_privileges():
     """Every setting of CBIE and CBCFE in menvcfg and senvcfg, in S and U mode: which of the
@@ -151,7 +185,7 @@ def test_cbo_privileges():
 def test_inval_drops_what_was_written():
     """The one thing the reference simulator can't show: in M mode (and with CBIE = 3) INVAL
     throws the line away, with CBIE = 1 it writes it back."""
-    def prog(enter, cbie):
+    def prog(enter, cbie, scbie):
         return ("        ecall\n        csrw satp, x0\n" + f"""
         li   x5, 0x1111
         sd   x5, 1024(x19)
@@ -161,6 +195,8 @@ def test_inval_drops_what_was_written():
         sd   x5, 1024(x19)
         li   x5, {cbie << 4}
         csrw menvcfg, x5
+        li   x5, {scbie << 4}
+        csrw senvcfg, x5
         li   x5, 0x1800
         csrc mstatus, x5
         li   x5, {enter << 11:#x}
@@ -178,9 +214,11 @@ def test_inval_drops_what_was_written():
         sw   x6, 0(x5)
 2:      j    2b
 """)
-    for name, enter, cbie, want in (("m", 3, 0, 0x1111), ("s_inval", 1, 3, 0x1111), ("s_flush", 1, 1, 0x2222)):
+    for name, enter, cbie, scbie, want in (("m", 3, 0, 0, 0x1111), ("s_inval", 1, 3, 1, 0x1111), ("s_flush", 1, 1, 3, 0x2222),
+                                           ("u_inval", 0, 3, 3, 0x1111), ("u_flush_m", 0, 1, 3, 0x2222),
+                                           ("u_flush_s", 0, 3, 1, 0x2222)):
         work = sim.BUILD / "core" / f"inval_{name}"
-        hex_file, _ = programs.build(f"inval_{name}", programs.wrap(prog(enter, cbie), paged={"mode": "S", "pages": "4k"}), work)
+        hex_file, _ = programs.build(f"inval_{name}", programs.wrap(prog(enter, cbie, scbie), paged={"mode": "S", "pages": "4k"}), work)
         res = sim.run_program(f"inval_{name}", hex_file, work, expect_tohost=1, max_cycles=20_000)
         assert res["signature"] == [want], (name, [hex(x) for x in res["signature"]])
 

@@ -784,7 +784,7 @@ module rv64_ooo_lsu
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
     .sp_flush   (fl_busy),
     .sp_amo     (a_amo),
-    .sp_cbo     (fl_busy ? 2'b00 : a_cbo),
+    .sp_cbo     (a_cbo),                         // (sp_flush goes first)
     .sp_we      (a_we),
     .sp_addr    (pa),
     .sp_wdata   (a_amo ? st_wdata : sq_data[ax]),
