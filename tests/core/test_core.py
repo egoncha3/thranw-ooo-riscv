@@ -580,7 +580,9 @@ func:   li   x8, 42
         csrrc x4, instret, x0   # same for a user read-only counter
         wfi                     # legal NOP
         fence
-        sret                    # S-mode not implemented
+        la   x5, _start         # all of it once more in U (SPP), where nearly
+        csrw sepc, x5           # everything is illegal, the SRET too. (sepc is 0
+        sret                    # after reset, and address 0 isn't RAM)
     """,
     "trap_then_load_use": """
         lw   x1, 0(x31)
@@ -1544,6 +1546,146 @@ PAGED_DIRECTED = {
 def test_paged(name):
     body, cfg = PAGED_DIRECTED[name]
     check_vs_iss(f"paged_{name}", programs.wrap(body, paged=cfg), min_traps=1)
+
+
+# --------------------------------------------------------- fetch from RAM only
+# Reading a device may change it, so nothing but RAM is ever fetched from: anything else is
+# an access fault. rv64_axi_check ends the simulation if fetch puts such a read on the bus.
+# One indirect jump visits all the places in turn, and a function in RAM in between. So its
+# target is predicted wrongly every time, half of the time as a place that isn't RAM.
+#
+# {p}: m or s, the mode it runs and traps in. Resumes at x1; xtval goes to x21, x21 + 8, ...
+_VISIT = """
+        .option push
+        .option norvc
+        mv   x21, x31
+        la   x5, 2f
+        csrw {p}tvec, x5
+        la   x20, 5f
+        li   x9, 1
+        fence.i
+1:      ld   x5, 0(x20)
+        addi x20, x20, 8
+        beqz x5, 6f
+        divu x5, x5, x9             # (the jump has to wait)
+        jalr x1, 0(x5)
+        addi x7, x7, 1
+        j    1b
+        .balign 4
+2:      csrr x22, {p}tval
+        sd   x22, 0(x21)
+        addi x21, x21, 8
+        csrw {p}epc, x1
+        {p}ret
+3:      addi x8, x8, 1
+        jalr x0, 0(x1)
+        .balign 8
+5:      {places}
+        .dword 0
+6:      .option pop
+"""
+# The last word of RAM: C.JR x1, and the first half of a 32-bit instruction
+RAM_END = 0xF000_0000
+_END_OF_RAM = f"""
+        li   x5, {RAM_END - 4:#x}
+        li   x6, 0x05138082
+        sw   x6, 0(x5)
+"""
+
+
+def _visit(p: str, places: list) -> str:
+    return _VISIT.format(p=p, places="\n        ".join(f".dword {a}, 3b" for a in places))
+
+
+def _check_fetch_faults(res: dict, expected: list[tuple[int, int, int]], n_tval: int) -> None:
+    """expected: (cause, mepc, mtval) of the first traps; the program stored n_tval mtvals."""
+    first = programs.sig_index(31) + 2           # the scratch buffer comes after the registers
+    words = res["signature"][first:first + 2 * n_tval]
+    tvals = [lo | hi << 32 for lo, hi in zip(words[::2], words[1::2])]
+    got = [(c, pc) for c, pc, _ in res["traps"]]
+    assert got[:len(expected)] == [e[:2] for e in expected], [(c, hex(pc)) for c, pc in got]
+    assert tvals == [e[2] for e in expected][:n_tval], [hex(t) for t in tvals]
+    # fetch stopped at such an address more often than the program went there
+    assert res["mem_seen"]["fetch outside RAM"] > sum(c == 1 for c, _ in got), res["mem_seen"]
+
+
+def test_fetch_outside_ram():
+    """Jumps to devices and to where nothing is, in M mode without translation."""
+    bad = [0x0200_0000, 0x0200_BFF8,             # CLINT: msip, mtime
+           0xF000_0000, 0xF000_1000,             # test I/O, UART receive buffer
+           0xF400_0000, 0xF420_0004,             # PLIC, its claim register
+           0x10, 0x7FFF_FFFE, 0xFFFF_FFFE,
+           (1 << 32) + RAM_END - 4, (1 << 63) + RAM_END - 4]      # (low 32 bits: in RAM)
+    end = [RAM_END - 4, RAM_END - 2]             # runs; its second half isn't in RAM
+    body = _END_OF_RAM + "        csrr x18, mtvec\n" + _visit("m", bad + end) + "        csrw mtvec, x18\n"
+    res = check_vs_iss("fetch_outside_ram", programs.wrap(body), mem_check=True)
+    _check_fetch_faults(res, [(1, a, a) for a in bad] + [(1, RAM_END - 2, RAM_END)], len(bad) + 1)
+    assert len(res["traps"]) == len(bad) + 1
+
+
+def test_fetch_outside_ram_paged():
+    """The same in S mode, through executable pages of every size. Page faults go first."""
+    leaf = programs.PTE_V | programs.PTE_R | programs.PTE_W | programs.PTE_X | programs.PTE_A | programs.PTE_D
+    giga = 0x1_4000_0000 - 0xC000_0000                    # root[5]: the end of RAM and the I/O
+    mega = {16: (0x0200_0000, leaf), 17: (0xF000_0000, leaf), 18: (0xF420_0000, leaf),
+            19: (0xF000_0000, leaf & ~programs.PTE_X)}    # entries of pt_alias
+    va = {k: programs.ALIAS_VA + (k << 21) for k in mega}
+    places = [va[16], va[16] + 0xBFF8, va[17], va[17] + 0x1000, va[18] + 4,
+              giga + 0xF000_1000, giga + 0xF420_0004,
+              giga + RAM_END - 4, giga + RAM_END - 2,     # runs; its second half isn't in RAM
+              va[19] + 0x1000, 0xF000_1000,               # not executable: page faults
+              "7b",                                       # the same with 4 KiB pages
+              va[17] + 0x1000]
+    body = _END_OF_RAM + f"""
+        la   x5, pt_root
+        li   x6, {(0xC000_0000 >> 2) | leaf:#x}
+        sd   x6, 40(x5)
+        la   x5, pt_alias
+""" + "".join(f"        li   x6, {(pa >> 2) | flags:#x}\n        sd   x6, {8 * k}(x5)\n"
+              for k, (pa, flags) in mega.items()) + f"""
+        la   x5, 8f                 # the page behind 7: becomes the UART's
+        li   x6, 0x80000000
+        sub  x5, x5, x6
+        srli x5, x5, 12
+        slli x5, x5, 3
+        la   x6, pt_l0
+        add  x5, x5, x6
+        li   x6, {(0xF000_1000 >> 2) | leaf:#x}
+        sd   x6, 0(x5)
+        sfence.vma
+        j    9f
+        .balign 4096
+        .space 4094
+7:      .hword 0x0513               # half of an ADDI
+8:      .space 4096
+9:
+""" + _visit("s", places) + f"""
+        .option push
+        .option norvc
+        ecall                       # (paged handler) continue in M, and from there go
+        li   x5, 0x1800             # to the last one again, but in U. This page of S
+        csrc mstatus, x5            # is still in the I-TLB: a page fault
+        li   x5, {va[17] + 0x1000:#x}
+        csrw mepc, x5
+        la   x25, 2f
+        la   x1, 1f                 # then U, through the alias it may execute
+        li   x5, {programs.alias_va("other_u_x") - 0x8000_0000:#x}
+        add  x1, x1, x5
+        mret
+1:      mv   x1, x25                # and back: M gets a fault behind the ECALL
+        ecall
+2:      .option pop
+"""
+    res = check_vs_iss("fetch_outside_ram_paged", programs.wrap(
+        body, paged={"mode": "S", "pages": "4k", "medeleg": 1 << 1 | 1 << 12}), mem_check=True)
+    straddler = next(pc for _, pc, _ in res["traps"] if pc & 0xFFF == 0xFFE and pc >> 31 == 1)
+    expected = [(1, a, a) for a in places[:7]] + [
+        (1, giga + RAM_END - 2, giga + RAM_END),
+        (12, va[19] + 0x1000, va[19] + 0x1000), (12, 0xF000_1000, 0xF000_1000),
+        (1, straddler, straddler + 2), (1, va[17] + 0x1000, va[17] + 0x1000)]
+    traps = [(c, pc) for c, pc, _ in res["traps"]]
+    assert traps[len(expected)][0] == 9 and traps[len(expected) + 1] == (12, va[17] + 0x1000), traps
+    _check_fetch_faults(res, expected, len(expected))
 
 
 # ---------------------------------------------------------------- interrupts

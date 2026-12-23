@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 22 December 2026, moved from a Claude chat to Claude Code. The README
+State as of 23 December 2026, moved from a Claude chat to Claude Code. The README
 says what the design is; this file has what it doesn't: setup, where things
 stand, lessons, and what comes next.
 
@@ -31,8 +31,8 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1155 | 81 |
-| Out-of-order | 1164 | 72 |
+| In-order | 1186 | 83 |
+| Out-of-order | 1197 | 72 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -50,8 +50,7 @@ Verilator comes first on `PATH`.
   earlier versions (`fpga/README.md`): only Vivado can say what the clock is now.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 551 injected bugs, all caught, each when its file last changed: the 64 in the caches, the
-  memory pipe, `rv64_plru` and the bus unit on the present version, the others before.
+- 600 injected bugs, all caught, each when its file last changed.
 
 ## Next steps, in the order I'd take them
 
@@ -64,13 +63,9 @@ Verilator comes first on `PATH`.
    more cycles). OOO: never measured. Expect select + register read, and decode + rename, to need
    separate stages; `rv64_ooo_rename`, `_iq` and `_lsu` still have the accidental multipliers (see
    Lessons). A pipeline stage costs IPC: benchmark each one.
-3. **Fetch only from RAM.** Without translation, fetch raises an access fault above 4 GiB only, so a
-   jump on a wrong path of the OOO core (machine mode, a register with garbage in it) could read a
-   device register, a received character say. Never seen; Linux maps devices as not executable. Before a
-   board: fault every fetch outside RAM, in `rv64_fetch` and `iss.py`, with a test.
-4. **Storage and network.** The core has what a device that accesses memory itself needs (README,
+3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
    "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.
-5. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
+4. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
 
@@ -83,9 +78,9 @@ Verilator comes first on `PATH`.
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
    Page walks took 2.6% of the cycles at most: the 8-entry TLBs can wait.
-6. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
+5. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
    odd and even ROB entries each bank needs one. A register file of their own for f registers.
-7. Direct jumps redirected at decode; Sstc and hardware A/D updates (Svadu) for Linux.
+6. Direct jumps redirected at decode; Sstc and hardware A/D updates (Svadu) for Linux.
 
 ## Decisions to keep, unless there's a reason
 

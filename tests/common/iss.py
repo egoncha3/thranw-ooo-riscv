@@ -612,7 +612,7 @@ class RV64:
 
     @staticmethod
     def _is_cacheable(addr: int) -> bool:
-        """Cacheable RAM: atomics and page-table walks are allowed only here."""
+        """Cacheable RAM: fetches, atomics and page-table walks are allowed only here."""
         return not addr >> PA_BITS and bool(addr >> 31) and (addr >> 28) != 0xF
 
     def translate(self, vaddr: int, access: str) -> int:
@@ -723,7 +723,12 @@ class RV64:
         self.pstore(self._st[0], size, value)
 
     def fetch16(self, vaddr: int) -> int:
-        return self.pload(self.translate(vaddr, "x"), 2)
+        """One parcel. Only from RAM: anywhere else, also behind a valid translation,
+        is an access fault."""
+        pa = self.translate(vaddr, "x")
+        if not self._is_cacheable(pa):
+            raise Trap(CAUSE_FETCH_ACCESS, vaddr)
+        return self.pload(pa, 2)
 
     # -------------------------------------------------------------------- CSRs
     @staticmethod

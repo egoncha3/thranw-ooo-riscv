@@ -336,6 +336,37 @@ def test_ooo_wrong_path(kind):
     assert res["ooo_seen"]["mispredict"] >= 4
 
 
+def _wrong_path_into_device(paged: bool) -> str:
+    # Four bytes wait in the UART. Each round jumps to its receive buffer on the wrong
+    # path, and then takes one byte out. Paged: through an executable page, which is in
+    # the I-TLB after a first jump that does happen (and faults).
+    va = programs.ALIAS_VA + (16 << 21) + 0x1000 if paged else 0xF000_1000
+    setup = """
+        li   x21, 0xF0001000
+        li   x6, 0x07
+        sb   x6, 16(x21)            # FCR: on, clear both
+        li   x6, 0x10
+        sb   x6, 32(x21)            # MCR: loop
+""" + "".join(f"        li   x6, {0x41 + k}\n        sb   x6, 0(x21)\n" for k in range(4)) + f"""
+        li   x20, {va:#x}
+""" + ("""
+        la   x5, pt_alias
+        li   x6, 0x3C0000CF         # 0xF0000000, RWX
+        sd   x6, 128(x5)
+        sfence.vma
+        jalr x1, 0(x20)
+""" if paged else "")
+    return programs.wrap(setup + _wrong_path("jr   x20", "lbu  x6, 0(x21)\n        add  x7, x7, x6"),
+                         paged={"mode": "S", "pages": "4k"} if paged else None)
+
+
+@pytest.mark.parametrize("mode", ["machine", "paged"])
+def test_ooo_wrong_path_into_device(mode):
+    """Fetch must not read a device on a wrong path either (rv64_axi_check is watching)."""
+    res = check_vs_iss(f"wrong_path_into_device_{mode}", _wrong_path_into_device(mode == "paged"), bp_check=True)
+    assert res["ooo_seen"]["mispredict squashes fetch outside RAM"] >= 4, res["ooo_seen"]
+
+
 def test_ooo_corner_cases():
     """The random programs reach every corner case of the core, with the
     shadow model watching (ooo_monitor)."""
@@ -373,6 +404,7 @@ def test_ooo_corner_cases():
 """ * 6))
     # page walks whose load is squashed, and a TLB flush during them
     run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
+    run("device", _wrong_path_into_device(False))
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
     run("selfmod", programs.wrap((start + DIRECTED["fence_i_selfmod_lane1"]) * 4))

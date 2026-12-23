@@ -46,8 +46,10 @@ async def monitor(dut, seen: Counter) -> None:
         seen["late write, lane 1"] += i(core.take1)
 
 
-async def icache(dut, u, seen: Counter) -> None:
-    """The same for the I$ (`u`), on either core."""
+async def icache(dut, f, seen: Counter) -> None:
+    """The same for the I$ of the fetch unit `f`, on either core."""
+    u = f.u_icache
+
     def i(h):
         return int(h.value)
 
@@ -70,6 +72,7 @@ async def icache(dut, u, seen: Counter) -> None:
         seen["prefetch waits: set being refilled"] += i(u.pf_v) and not i(u.pf_there) and i(u.pf_same) != 0
         seen["next line already there"] += i(u.pf_v) and i(u.pf_there)
         seen["last line of a page"] += want and i(u.line) & 127 == 127
+        seen["fetch outside RAM"] += i(f.fpush) and i(f.f_fault) == 1 and not i(f.redirect)
         seen["invalidation waits for a refill"] += i(u.inv_pending) and flying != 0
         seen["hit in the victim's way before it is overwritten"] += i(u.fetch_req) and i(u.hit) and any(
             flying >> k & 1 and i(u.m_way) >> k * len(u.h.value) & i(u.h) and not i(u.m_hit) >> k & 1

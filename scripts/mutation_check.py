@@ -799,8 +799,28 @@ MUTATIONS = {
         "assign mem_beyond_pa  = 1'b0;"),
     "fetch_beyond_pa_not_faulted": (
         'rv64_fetch.sv',
-        "if (!itrans)        f_fault = (pc[63:32] != 32'b0) ? 2'd1 : 2'd0;",
-        "if (!itrans)        f_fault = 2'd0;"),
+        "if (!itrans)        f_fault = (pc[63:32] != 32'b0 || !f_ram) ? 2'd1 : 2'd0;",
+        "if (!itrans)        f_fault = !f_ram ? 2'd1 : 2'd0;"),
+    "fetch_from_device": (
+        "rv64_fetch.sv",
+        "if (!itrans)        f_fault = (pc[63:32] != 32'b0 || !f_ram) ? 2'd1 : 2'd0;",
+        "if (!itrans)        f_fault = (pc[63:32] != 32'b0) ? 2'd1 : 2'd0;"),
+    "fetch_from_device_page": (
+        "rv64_fetch.sv",
+        "else if (!f_ram)    f_fault = 2'd1;",
+        "else if (1'b0)      f_fault = 2'd1;"),
+    "fetch_ram_includes_io": (
+        "rv64_fetch.sv",
+        "assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);",
+        "assign f_ram   = f_paddr[31];"),
+    "fetch_ram_check_before_translation": (
+        "rv64_fetch.sv",
+        "assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);",
+        "assign f_ram   = pc[31] && (pc[31:28] != 4'hF);"),
+    "fetch_access_fault_before_page_fault": (
+        "rv64_fetch.sv",
+        "else if (!it_ok)    f_fault = 2'd2;",
+        "else if (!it_ok)    f_fault = f_ram ? 2'd2 : 2'd1;"),
     "amo_w_wrong_lane": (
         'rv64_dcache.sv',
         'assign w_old   = sp_addr[2] ? amo_dw[63:32] : amo_dw[31:0];',

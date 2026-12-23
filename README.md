@@ -42,7 +42,7 @@ MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
-make mutation          # inject 551 realistic bugs, check every one is caught
+make mutation          # inject 600 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -80,6 +80,7 @@ instruction is compared with the reference ISS (see Verification).
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings with and without FP, expansion) | 3 | pass |
 | Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
 | Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
+| Jumps to devices and the end of RAM, in M mode and through Sv39 pages of every size: access faults, never a read | 2 | pass |
 | Interrupt programs, UART and PLIC | 5 | pass |
 | Swept corner cases: an interrupt in every cycle around a wrongly predicted jump (6 kinds) and around atomic / device accesses (2); a branch resolving in every cycle of a wrong-path page walk (3) | 11 | pass |
 | Random programs vs reference ISS (incl. cache misses, AMOs, LR/SC, explicit RVC) | 40 | pass |
@@ -93,7 +94,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost | 29 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
-| Out-of-order core only: timing, 12 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 31 | pass |
+| Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
 | FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 34 | pass |
 | Random programs with FP: plain, paged, with interrupts | 80 | pass |
@@ -104,7 +105,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 551/551 bugs caught (140 in the out-of-order modules) | |
+| Mutation check | 600/600 bugs caught (152 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -256,6 +257,9 @@ take MSHRs that its loads could use.
   raises an access fault, a page fault, or (I-TLB miss) starts a walk.
   `xtval` is the faulting parcel's address, which for a 32-bit instruction
   can be its second half.
+  Only cacheable RAM can be executed. Any other physical address, also behind
+  a valid translation, is an access fault and never reaches the bus: a wrong
+  path can lead anywhere, and reading a device register can change it.
 
 ### Issue (asymmetric dual issue)
 - **Lane 0** executes everything. **Lane 1** executes ALU work only: OP,
@@ -483,7 +487,7 @@ in U and in S with TSR; MRET below M.
 
 | Cause | code | `xtval` |
 |---|---|---|
-| Instruction access fault (untranslated `pc` ≥ 4 GiB, PTE / leaf outside memory) | 1 | address of the faulting parcel |
+| Instruction access fault (physical address not in RAM, untranslated `pc` ≥ 4 GiB, PTE outside RAM) | 1 | address of the faulting parcel |
 | Illegal instruction | 2 | instruction bits (16-bit ones zero-extended) |
 | Breakpoint (EBREAK, C.EBREAK) | 3 | PC |
 | Load / store-AMO address misaligned | 4 / 6 | address |
@@ -519,7 +523,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_uart.sv`, `rv64_plic.sv` | 16550-compatible UART (registers and FIFOs), interrupt controller |
 | `linux/` | builds and boots Linux on the simulated SoC |
 | `rtl/rv64_axi_mem_sim.sv` | simulation RAM: random latency (`+mem_maxlat`, `+mem_minlat`, `+mem_seed`), 4 overlapping reads |
-| `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule |
+| `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule, or fetches from anything but RAM |
 | `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS` parameters) |
 | `docs/ooo.md` | design of the out-of-order core |
 | `docs/HANDOFF.md`, `CLAUDE.md` | setup, status, lessons, next steps; working notes for Claude Code |
@@ -702,11 +706,12 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 551 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 600 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
 some files, `--shard I/N` splits it over several machines. New in v7:
+- **fetch:** from devices, with and without translation
 - **I$:** blocks used before they arrive, two refills in one set, an invalidation lost during a refill
 - **memory pipe:** forwarding order and bytes, queue overflows, atomics
   passing stores, refill/victim races, late writes and the scoreboard

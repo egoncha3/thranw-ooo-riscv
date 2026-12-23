@@ -36,6 +36,7 @@ EVENTS = [
     "store data from load align stage", "store data before its address", "late load",
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
+    "mispredict squashes fetch outside RAM",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
     "mispredict squashes FP operation", "mispredict squashes FP divide", "flush squashes FP operation",
@@ -67,6 +68,7 @@ async def monitor(dut, seen: Counter) -> None:
     arat = list(range(n_arch))
     rat = list(range(n_arch))
     expect_bp = None
+    off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
 
     while True:
@@ -170,6 +172,11 @@ async def monitor(dut, seen: Counter) -> None:
                 seen["mispredict squashes FP operation"] += any(inside(r) for r in in_pipe)
                 seen["mispredict squashes FP divide"] += i(fp.fd_busy) and inside(i(c.fd_rob))
             seen["flush squashes FP operation"] += flush and in_pipe != []
+        if i(c.redirect):
+            seen["mispredict squashes fetch outside RAM"] += off_ram and kill
+            off_ram = False
+        elif i(c.u_fetch.fpush) and i(c.u_fetch.f_fault) == 1:
+            off_ram = True
         seen["illegal, predicted to jump"] += i(c.sy_trap) and i(c.sy_illegal) and i(c.sy_pt)
         if kill:
             seen["mispredict"] += 1
