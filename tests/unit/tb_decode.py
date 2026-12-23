@@ -56,7 +56,7 @@ def expect(asm):
             m = m[: -len(suffix)]
     e = dict(reg_we=0, mem_re=0, mem_we=0, branch=0, jal=0, jalr=0, muldiv=0, word=0,
              csr=0, ecall=0, ebreak=0, mret=0, sret=0, wfi=0, sfence=0, fencei=0, amo=0,
-             illegal=0, uses_rs1=0, uses_rs2=0, pipe1_ok=0)
+             cbo=0, fence=0, illegal=0, uses_rs1=0, uses_rs2=0, pipe1_ok=0)
     alu_r = dict(reg_we=1, uses_rs1=1, uses_rs2=1, src_a=SRC_A["RS1"], src_b=0,
                  wb_sel=WB["ALU"], pipe1_ok=1)
     alu_i = dict(reg_we=1, uses_rs1=1, src_a=SRC_A["RS1"], src_b=1, wb_sel=WB["ALU"],
@@ -111,8 +111,9 @@ def expect(asm):
         e.update(sfence=1, uses_rs1=1, uses_rs2=1)
     elif m == "fence.i":
         e["fencei"] = 1
-    elif m == "fence":
-        pass
+    elif m == "fence":                               # matters if loads can follow
+        pred, succ = asm[5:].replace(" ", "").split(",") if "," in asm else ("iorw", "iorw")
+        e["fence"] = int(pred != "0" and bool(set(succ) & set("ir")))
     else:
         raise ValueError(m)
     return e
@@ -208,6 +209,7 @@ async def check(dut, asm, word, exp):
 async def decode_known_and_random(dut):
     rng = random.Random(7)
     asms = ["ecall", "ebreak", "mret", "sret", "wfi", "fence", "fence.i", "fence rw, rw",
+            "fence r, rw", "fence rw, w", "fence w, o", "fence i, r", "fence o, i", "fence w, w",
             "sfence.vma", "sfence.vma x5, x6", "add x1, x2, x3", "zext.h x4, x5",
             "slli x1, x2, 63", "srai x1, x2, 32", "rori x3, x4, 45", "bseti x5, x6, 40"]
     asms += [random_asm(rng) for _ in range(2000)]
@@ -218,6 +220,11 @@ async def decode_known_and_random(dut):
         if imm is not None:
             exp["imm"] = imm
         await check(dut, asm, word, exp)
+    for op in range(3):                              # CBO.INVAL, CLEAN, FLUSH
+        for rs1 in range(32):
+            word = op << 20 | rs1 << 15 | 0x200F
+            await check(dut, f"cbo {op}, x{rs1}", word, expect("ecall") | dict(
+                ecall=0, cbo=1, amo=1, mem_we=1, uses_rs1=1, imm=0))
     dut._log.info("decoded %d instructions", len(asms))
 
 
@@ -237,7 +244,11 @@ async def decode_illegal(dut):
         0x0000_4073: "SYSTEM funct3=100",
         0x3030_0073: "unknown SYSTEM funct3=000",
         0x1200_00F3: "sfence.vma with rd!=0",
-        0x0000_200F: "MISC-MEM funct3=010",
+        0x0000_300F: "MISC-MEM funct3=011",
+        0x0030_200F: "CBO with imm=3",
+        0x0040_200F: "cbo.zero (Zicboz)",
+        0x0000_208F: "cbo.inval with rd!=0",
+        0x4010_200F: "CBO with a high imm bit",
         0x6030_1013: "unary Zbb rs2=3",
         0x6060_1013: "unary Zbb rs2=6",
         0x2880_5013: "orc.b with rs2!=7",
@@ -271,4 +282,4 @@ async def decode_illegal(dut):
         await check(dut, why, word, dict(illegal=1, reg_we=0, mem_re=0, mem_we=0,
                                           branch=0, jal=0, jalr=0, muldiv=0, word=0, csr=0,
                                           ecall=0, ebreak=0, mret=0, sret=0, sfence=0,
-                                          fencei=0, amo=0, pipe1_ok=0))
+                                          fencei=0, amo=0, cbo=0, fence=0, pipe1_ok=0))

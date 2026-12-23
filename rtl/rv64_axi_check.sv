@@ -1,7 +1,8 @@
 // rv64_axi_check.sv - AXI4 rules a master must keep (simulation only)
 //
-// Ends the simulation when the core breaks one of them. Slaves here are
-// forgiving, so most of these would otherwise go unnoticed.
+// Ends the simulation when the core breaks one of them, or fetches instructions
+// from anything but RAM. Slaves here are forgiving, so most of these would
+// otherwise go unnoticed.
 
 module rv64_axi_check (
   input logic        clk,
@@ -80,6 +81,9 @@ module rv64_axi_check (
         $fatal(1, "AXI: read burst crosses 4 KiB");
       if (awvalid && awlen != 8'd0 && (13'(awaddr[11:0]) + 13'({awlen, 3'b0}) >= 13'd4096))
         $fatal(1, "AXI: write burst crosses 4 KiB");
+      // I$ refills (IDs 8..11 of rv64_biu): from cacheable RAM only. Reading a device can change it
+      if (arvalid && arid[3:2] == 2'b10 && (!araddr[31] || araddr[31:28] == 4'hF))
+        $fatal(1, "AXI: instruction fetch outside RAM");
     end
   end
 

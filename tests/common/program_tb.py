@@ -105,7 +105,7 @@ async def run_program(dut):
     mem_seen: Counter = Counter()
     if case.get("mem_check"):
         core = (dut.g_ooo if ooo else dut.g_ino).u_core
-        cocotb.start_soon(mem_monitor.icache(dut, core.u_fetch.u_icache, mem_seen))
+        cocotb.start_soon(mem_monitor.icache(dut, core.u_fetch, mem_seen))
         if not ooo:
             cocotb.start_soon(mem_monitor.monitor(dut, mem_seen))
 

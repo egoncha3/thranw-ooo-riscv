@@ -16,7 +16,7 @@
 //            it waits, every other cycle looks up one of the stores behind
 //            it (`pf`), to start the refill that one will need.
 //   fill   : every refill beat, as it arrives (for loads that wait)
-//   special: atomics, uncached accesses and the FENCE.I flush, one at a time.
+//   special: atomics, uncached accesses, CBOs and the FENCE.I flush, one at a time.
 //            They start once every miss and write-back has finished; the user
 //            drains its stores first and sends no loads meanwhile. The flush
 //            looks at one set per cycle, and stays while it has a dirty line.
@@ -82,6 +82,7 @@ module rv64_dcache #(
   // Special operations (level request, held until sp_done)
   input  logic          sp_req,
   input  logic          sp_flush,                // write back all dirty lines
+  input  logic [1:0]    sp_cbo,                  // CBO: {write back, invalidate} (0: none)
   input  logic          sp_amo,                  // LR / SC / AMO (else uncached)
   input  logic          sp_we,
   input  logic [31:0]   sp_addr,
@@ -146,13 +147,13 @@ module rv64_dcache #(
   logic [WBS-1:0][26:0]   wb_line;
   logic [WW-1:0]          wb_head, wb_snd, wb_tail;
   logic [WW:0]            wb_todo;                // lines not sent yet
-  logic                   wb_full, wb_push;
+  logic                   wb_full, wb_push, cbo_wb;
   logic [26:0]            wb_new;
   logic                   unc_sent;               // the uncached write is on its way
   assign wb_full = wb_v[wb_tail];
 
   // Special-operation sequencer
-  typedef enum logic [2:0] {S_IDLE, S_FLUSH, S_DRAIN, S_UNC, S_LOOK, S_AMO, S_DONE} state_t;
+  typedef enum logic [2:0] {S_IDLE, S_FLUSH, S_DRAIN, S_UNC, S_LOOK, S_AMO, S_CBO, S_DONE} state_t;
   (* fsm_encoding = "none" *) state_t state;
   logic [WAYS-1:0] amo_way;
   logic [63:0]     amo_dw;
@@ -207,6 +208,10 @@ module rv64_dcache #(
         if (st_ack && p1_h[w])       dirty[p1_idx] <= 1'b1;
         if (amo_write && amo_way[w]) dirty[p1_idx] <= 1'b1;
         if (fl_wb && fl_way[w])      dirty[f_set]  <= 1'b0;
+        if (state == S_CBO && p1_h[w]) begin
+          dirty[p1_idx] <= 1'b0;
+          if (sp_cbo[0]) valid[p1_idx] <= 1'b0;
+        end
         if (fill_last && f_way[w])   valid[f_line[IW-1:0]] <= 1'b1;
         if (go && go_way[w]) begin
           valid[go_idx] <= 1'b0;
@@ -320,7 +325,7 @@ module rv64_dcache #(
   logic [WAYS-1:0]  v_way;
   logic [3:0][63:0] v_data;
   logic [TW-1:0]    p0_vt, p1_vt;
-  assign v_way = (state == S_FLUSH) ? fl_way : go_way;
+  assign v_way = (state == S_FLUSH) ? fl_way : (state == S_CBO) ? p1_h : go_way;
   always_comb begin
     v_data = '0;  p0_vt = '0;  p1_vt = '0;
     for (int w = 0; w < WAYS; w++) begin
@@ -423,8 +428,11 @@ module rv64_dcache #(
   assign wr_burst = (wb_todo != '0);
   assign wr_req   = wr_burst || (state == S_UNC && sp_we && !unc_sent);
   assign wr_strb  = sp_be;
-  assign wb_push  = (go && go_dirty) || fl_wb;
-  assign wb_new   = (state == S_FLUSH) ? {p1_vt, f_set} : {go0 ? p0_vt : p1_vt, go_idx};
+  // (a CBO: its line's address is its own)
+  assign cbo_wb   = (state == S_CBO) && sp_cbo[1] && (p1_h & p1_d) != '0;
+  assign wb_push  = (go && go_dirty) || fl_wb || cbo_wb;
+  assign wb_new   = (state == S_CBO)   ? p1_line :
+                    (state == S_FLUSH) ? {p1_vt, f_set} : {go0 ? p0_vt : p1_vt, go_idx};
   logic [26:0]      snd_line;
   logic [3:0][63:0] snd_data;
   always_comb begin                                // (loop: 27-bit elements)
@@ -504,11 +512,13 @@ module rv64_dcache #(
 
       // ---- special operations
       case (state)
-        S_IDLE: if (sp_req && m_v == '0 && wb_v == '0 && !go) begin
+        // (a CBO needn't wait until earlier write-backs are confirmed: device
+        // accesses do, and so does a miss to one of those lines)
+        S_IDLE: if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go) begin
           sp_wrote <= 1'b0;
           unc_sent <= 1'b0;
           f_set    <= '0;
-          state    <= sp_flush ? S_FLUSH : sp_amo ? S_LOOK : S_UNC;
+          state    <= sp_flush ? S_FLUSH : sp_cbo != '0 ? S_CBO : sp_amo ? S_LOOK : S_UNC;
         end
 
         S_FLUSH: if (p1_d == '0) begin              // one set per cycle
@@ -517,6 +527,8 @@ module rv64_dcache #(
         end
 
         S_DRAIN: if (wb_v == '0) state <= S_DONE;
+
+        S_CBO: state <= S_DONE;
 
         S_UNC: begin
           if (ur_valid) sp_rdata <= rd_data;

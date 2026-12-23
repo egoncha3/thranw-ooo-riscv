@@ -70,9 +70,20 @@ kernel's configuration (`kernel-ubuntu.config` on top) and the root file system.
 - Simulator options: `+hex=`, `+max=` cycles, `+type='ls\npoweroff -f\n'` types a line at each
   prompt. `kill -USR1` prints the cycle count and the last 16 PCs.
 
+## Devices that access memory themselves
+
+The simulated system has one: it copies doublewords behind the caches (`0xF000_2000`). At boot, our
+driver `copytest.c` uses it through Linux's DMA functions, with cached buffers (the kernel
+cleans and invalidates them: Zicbom) and with an uncached one (Svpbmt), and then once without any of that:
+
+    copytest f0002000.copy: 8 rounds of 64 words. Wrong words: 0 with cached buffers, 0 with uncached
+    ones (512 if the kernel ignores the caches)
+
+A device needs `dma-noncoherent;` in the device tree, and the CPU node `riscv,cbom-block-size = <32>`,
+`zicbom` and `svpbmt`: OpenSBI then allows S mode to use them (`menvcfg`).
+
 ## Not there yet
 
-- Storage and network. A device that writes to memory itself also needs caches that notice it and
-  a `FENCE` that does something.
+- Storage and network devices. The core is ready for ones that access memory themselves (above).
 - More than about 1.75 GB of address space for RAM.
 - `systemd` and services: untried. The kernel here is a small one (`tinyconfig` plus what is listed).

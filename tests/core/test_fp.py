@@ -447,6 +447,19 @@ def test_fs_off():
                                             CAUSE_STORE_ACCESS]
 
 
+def test_fs_off_paged():
+    """FS = Off and an address that misses the TLB, in a good or a bad page: illegal, once.
+    A page walk must not start: its page fault would come on top. (It would take xtval, the
+    instruction's encoding, for the address. Offsets from 1024 on make that an unmapped one.)"""
+    pages = [f"li   x20, {4096 * k}\n    add  x20, x20, x19" for k in range(1, 5)] + [
+        f"li   x20, {programs.alias_va(kind):#x}" for kind in ("invalid", "misaligned", "xonly", "rw")]
+    ops = ["fld f1, 0(x20)", "fsw f1, 4(x20)", "flw f1, 1024(x20)", "fsd f1, 1040(x20)"]
+    body = "    li   x5, 0x6000\n    csrc sstatus, x5\n" + "".join(
+        f"    sfence.vma\n    {p}\n    {op}\n" for p in pages for op in ops)
+    ref = check_fp("fp_fs_off_paged", body, min_traps=len(pages) * len(ops), paged={"mode": "S"})
+    assert [c for _, c, _ in ref.traps][:-1] == [CAUSE_ILLEGAL_INST] * (len(pages) * len(ops))      # (last: ECALL)
+
+
 def test_fs_supervisor():
     """S mode sees FS and SD in sstatus and can change FS; U mode uses the FPU
     but can't touch FS."""

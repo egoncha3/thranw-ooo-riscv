@@ -304,7 +304,7 @@ module rv64_core
   // ---- slot A (older) -------------------------------------------------------
   logic [7:0]  a_alu_op;  logic [1:0] a_src_a;  logic a_src_b;  logic [2:0] a_imm_fmt;
   logic        a_reg_we, a_mem_re, a_mem_we, a_branch, a_jal, a_jalr, a_muldiv, a_csr;
-  logic        a_ecall, a_ebreak, a_mret, a_fencei, a_amo, a_uses_rs1, a_uses_rs2, a_illegal;
+  logic        a_ecall, a_ebreak, a_mret, a_fencei, a_amo, a_cbo, a_fence, a_uses_rs1, a_uses_rs2, a_illegal;
   logic        a_word, a_sret, a_wfi, a_sfence, a_illegal_dec;
   logic        a_wfi_nop;                        // WFI executes as a NOP (where legal)
   /* verilator lint_off UNUSEDSIGNAL */
@@ -322,7 +322,7 @@ module rv64_core
     .mem_we (a_mem_we), .branch (a_branch), .jal (a_jal), .jalr (a_jalr),
     .muldiv (a_muldiv), .word (a_word), .csr (a_csr), .ecall (a_ecall), .ebreak (a_ebreak),
     .mret (a_mret), .sret (a_sret), .wfi (a_wfi), .sfence (a_sfence),
-    .fencei (a_fencei), .amo (a_amo), .uses_rs1 (a_uses_rs1),
+    .fencei (a_fencei), .amo (a_amo), .cbo (a_cbo), .fence (a_fence), .uses_rs1 (a_uses_rs1),
     .uses_rs2 (a_uses_rs2), .pipe1_ok (a_pipe1), .illegal (a_illegal_dec),
     .fp_arith (a_fp), .fp_op (a_fp_op), .fp_div (a_fp_div), .fp_sqrt (a_fp_sqrt), .fp_dbl (a_fp_dbl),
     .fp_we (a_fp_we), .fp_use (a_fp_use), .fp_rm (a_fp_rm)
@@ -338,7 +338,7 @@ module rv64_core
   logic [63:0] b_imm;
   /* verilator lint_off UNUSEDSIGNAL */          // lane 1 only needs ALU controls
   logic        b_mem_re, b_mem_we, b_branch, b_jal, b_jalr, b_muldiv, b_csr;
-  logic        b_ecall, b_ebreak, b_mret, b_fencei, b_amo, b_illegal;
+  logic        b_ecall, b_ebreak, b_mret, b_fencei, b_amo, b_cbo, b_fence, b_illegal;
   logic        b_word, b_sret, b_wfi, b_sfence;
   logic [1:0]  b_wb_sel;
   logic        b_fp, b_fp_div, b_fp_sqrt, b_fp_dbl, b_fp_we, b_fp_rm;
@@ -352,7 +352,7 @@ module rv64_core
     .mem_we (b_mem_we), .branch (b_branch), .jal (b_jal), .jalr (b_jalr),
     .muldiv (b_muldiv), .word (b_word), .csr (b_csr), .ecall (b_ecall), .ebreak (b_ebreak),
     .mret (b_mret), .sret (b_sret), .wfi (b_wfi), .sfence (b_sfence),
-    .fencei (b_fencei), .amo (b_amo), .uses_rs1 (b_uses_rs1),
+    .fencei (b_fencei), .amo (b_amo), .cbo (b_cbo), .fence (b_fence), .uses_rs1 (b_uses_rs1),
     .uses_rs2 (b_uses_rs2), .pipe1_ok (b_pipe1), .illegal (b_illegal),
     .fp_arith (b_fp), .fp_op (b_fp_op), .fp_div (b_fp_div), .fp_sqrt (b_fp_sqrt), .fp_dbl (b_fp_dbl),
     .fp_we (b_fp_we), .fp_use (b_fp_use), .fp_rm (b_fp_rm)
@@ -438,7 +438,7 @@ module rv64_core
   logic [7:0]  ex0_alu_op;
   logic [1:0]  ex0_src_a, ex0_wb_sel;
   logic        ex0_src_b, ex0_reg_we, ex0_mem_we, ex0_csr;
-  logic        ex0_ecall, ex0_ebreak, ex0_mret, ex0_fencei, ex0_illegal, ex0_pt, ex0_amo;
+  logic        ex0_ecall, ex0_ebreak, ex0_mret, ex0_fencei, ex0_illegal, ex0_pt, ex0_amo, ex0_cbo, ex0_fence;
   logic        ex0_pthi, ex0_refetch, ex0_sret, ex0_sfence, ex0_wfi;
   logic        ex0_fi, ex0_fp_any, ex0_fp_div, ex0_fp_sqrt, ex0_fp_dbl, ex0_fp_rm;
   logic [4:0]  ex0_fp_op;
@@ -464,6 +464,7 @@ module rv64_core
       ex0_branch <= 1'b0; ex0_jal <= 1'b0;     ex0_jalr <= 1'b0;    ex0_muldiv <= 1'b0;
       ex0_csr <= 1'b0;    ex0_ecall <= 1'b0;   ex0_ebreak <= 1'b0;  ex0_mret <= 1'b0;
       ex0_fencei <= 1'b0; ex0_illegal <= 1'b0; ex0_pt <= 1'b0; ex0_amo <= 1'b0;
+      ex0_cbo <= 1'b0; ex0_fence <= 1'b0;
       ex0_pthi <= 1'b0;   ex0_c <= 1'b0;       ex0_raw <= NOP;  ex0_refetch <= 1'b0;
       ex1_pthi <= 1'b0;   ex1_c <= 1'b0;       ex0_word <= 1'b0;
       ex0_sret <= 1'b0;   ex0_sfence <= 1'b0;  ex0_wfi <= 1'b0;
@@ -522,6 +523,8 @@ module rv64_core
       ex0_wfi      <= issue_a && a_wfi_nop;
       ex0_fencei   <= issue_a && a_fencei;
       ex0_amo      <= issue_a && a_amo;
+      ex0_cbo      <= issue_a && a_cbo;
+      ex0_fence    <= issue_a && a_fence;
       ex0_illegal  <= issue_a && a_illegal;
       ex0_pt       <= issue_a && q_pt0;
       ex0_pthi     <= q_pthi0;
@@ -587,6 +590,8 @@ module rv64_core
   logic [63:0] m1a_pc, m1a_result, m1a_store_data;
   logic [31:0] m1a_raw;
   logic [4:0]  m1a_amo_op;
+  logic [1:0]  m1a_cbo;                          // {write back, invalidate}
+  logic        m1a_fence, m1a_nc;                // m1a_nc: page not cached
   logic [4:0]  m1a_rd;
   logic [2:0]  m1a_funct3;
   logic        m1b_valid, m1b_reg_we;
@@ -728,11 +733,12 @@ module rv64_core
   logic [2:0] frm;
   assign fp_illegal = (ex0_fp_any && fs_off) ||
                       (ex0_fp_rm && ex0_funct3 == 3'd7 && frm[2] && (frm[1:0] != 2'b00));
-  logic priv_illegal;
+  logic priv_illegal, pbmte, cbo_inval_ok, cbo_cf_ok, cbo_inval_flush;
   assign priv_illegal = (ex0_mret   && priv != PRV_M) ||
                         (ex0_sret   && (priv == PRV_U || (priv == PRV_S && tsr))) ||
                         (ex0_wfi    && (priv == PRV_U || (priv == PRV_S && tw))) ||
-                        (ex0_sfence && (priv == PRV_U || (priv == PRV_S && tvm))) || fp_illegal;
+                        (ex0_sfence && (priv == PRV_U || (priv == PRV_S && tvm))) || fp_illegal ||
+                        (ex0_cbo    && !(ex0_inst[21:20] == 2'd0 ? cbo_inval_ok : cbo_cf_ok));
 
   // ---- MMU: D-TLB lookup on the EX address, page-table walker --------------
   // The address has its own adder: going through the whole ALU would be slower
@@ -743,12 +749,14 @@ module rv64_core
   logic [1:0]  d_acc;
   assign ex0_mem  = ex0_mem_re || ex0_mem_we;       // loads, stores, atomics
   assign ex0_itlb = (ex0_fault == 2'd3);            // I-TLB miss marker
-  assign d_acc    = ex0_mem_we ? ACC_W : ACC_R;     // LR translates as a load
+  // LR translates as a load; so does a CBO, but its faults are a store's
+  assign d_acc    = (ex0_mem_we && !ex0_cbo) ? ACC_W : ACC_R;
 
-  logic        dtlb_hit, dt_r, dt_w, dt_x, dt_u, dt_d, d_canon, d_perm_ok;
+  logic        dtlb_hit, dt_r, dt_w, dt_x, dt_u, dt_d, dt_nc, d_canon, d_perm_ok;
   logic [19:0] dtlb_ppn;
   logic [31:0] paddr;
 
+  logic        ptw_fill_nc;
   rv64_tlb #(.ENTRIES(8)) u_dtlb (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -756,13 +764,13 @@ module rv64_core
     .vpn        (mem_va[38:12]),
     .hit        (dtlb_hit),
     .ppn        (dtlb_ppn),
-    .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .d (dt_d),
+    .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .d (dt_d), .nc (dt_nc),
     .fill       (dtlb_fill),
     .fill_vpn   (ptw_fill_vpn),
     .fill_level (ptw_fill_level),
     .fill_ppn   (ptw_fill_ppn),
     .fill_r (ptw_fill_perm[0]), .fill_w (ptw_fill_perm[1]), .fill_x (ptw_fill_perm[2]),
-    .fill_u (ptw_fill_perm[3]), .fill_d (ptw_fill_perm[4])
+    .fill_u (ptw_fill_perm[3]), .fill_d (ptw_fill_perm[4]), .fill_nc (ptw_fill_nc)
   );
 
   assign d_canon   = (mem_va[63:38] == {26{mem_va[38]}});
@@ -801,10 +809,12 @@ module rv64_core
   assign st_misaligned  = ex0_mem_we && !ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);
   // Untranslated loads / stores above the 32-bit physical address space
   assign mem_beyond_pa  = !dtrans && ex0_mem && (mem_va[63:PA_W] != '0);
-  // Atomics: naturally aligned, in cacheable RAM only (physical address)
+  // Atomics: naturally aligned, in cacheable RAM only (physical address). CBOs:
+  // any address in RAM, however the page is mapped
   assign amo_is_lr      = (ex0_inst[31:27] == 5'b00010);
-  assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);
-  assign amo_uncached   = ex0_amo && (!paddr[31] || paddr[31:28] == 4'hF);
+  assign amo_misaligned = ex0_amo && !ex0_cbo && misaligned(ex0_funct3[1:0], mem_va[2:0]);
+  assign amo_uncached   = ex0_amo && (!paddr[31] || paddr[31:28] == 4'hF ||
+                                      (dtrans && dt_nc && !ex0_cbo));
   assign mem_misaligned = amo_misaligned || ld_misaligned || st_misaligned;
 
   // The exceptions that don't depend on a memory address (all there are, except
@@ -857,7 +867,7 @@ module rv64_core
   // dropped, with everything behind it, and handled from these registers with EX
   // empty: a trap in the next cycle, or a page-table walk.
   logic              exc_q, walk_q;                // take the trap / start the walk
-  logic              x_fetch, x_store;             // instruction fetch / store or AMO
+  logic              x_fetch, x_store, x_cbo;      // instruction fetch / store, AMO or CBO
   logic [63:0]       x_pc, x_tval;
   logic [4:0]        x_code;
   logic [CK_IW-1:0]  x_ck;
@@ -906,6 +916,7 @@ module rv64_core
       chk_q   <= 1'b0;
       x_fetch <= 1'b0;
       x_store <= 1'b0;
+      x_cbo   <= 1'b0;
       x_pc    <= 64'b0;
       x_tval  <= 64'b0;
       x_code  <= 5'd0;
@@ -918,6 +929,7 @@ module rv64_core
       if (ex0_valid) begin
         x_fetch <= ex0_itlb;
         x_store <= ex0_mem_we;
+        x_cbo   <= ex0_cbo;
         x_pc    <= ex0_pc;
         x_tval  <= ex0_itlb ? ex0_ftval : exc_tval;
         x_code  <= exc_code;
@@ -1018,7 +1030,7 @@ module rv64_core
   // turns them into implicit nets there)
   logic [4:0] ptw_fill_rwxud;
   logic [1:0] ptw_acc, ptw_priv;
-  assign ptw_acc  = x_fetch ? ACC_X : x_store ? ACC_W : ACC_R;
+  assign ptw_acc  = x_fetch ? ACC_X : (x_store && !x_cbo) ? ACC_W : ACC_R;
   assign ptw_priv = x_fetch ? priv : d_priv;
   rv64_ptw u_ptw (
     .clk        (clk),
@@ -1030,6 +1042,7 @@ module rv64_core
     .sum        (sum),
     .mxr        (mxr),
     .satp_ppn   (satp_ppn),
+    .pbmte      (pbmte),
     .busy       (ptw_busy),
     .mem_req    (ptw_mem_req),
     .mem_addr   (ptw_mem_addr),
@@ -1042,7 +1055,7 @@ module rv64_core
     .fill_level (ptw_fill_level),
     .fill_ppn   (ptw_fill_ppn),
     .fill_r (ptw_fill_rwxud[0]), .fill_w (ptw_fill_rwxud[1]), .fill_x (ptw_fill_rwxud[2]),
-    .fill_u (ptw_fill_rwxud[3]), .fill_d (ptw_fill_rwxud[4])
+    .fill_u (ptw_fill_rwxud[3]), .fill_d (ptw_fill_rwxud[4]), .fill_nc (ptw_fill_nc)
   );
   assign ptw_fill_perm = ptw_fill_rwxud;
   assign ptw_mem_ack   = ptw_mem_req && !mem_stall;
@@ -1114,6 +1127,10 @@ module rv64_core
     .tw_o            (tw),
     .tsr_o           (tsr),
     .sv39_o          (sv39),
+    .pbmte_o         (pbmte),
+    .cbo_inval_ok    (cbo_inval_ok),
+    .cbo_cf_ok       (cbo_cf_ok),
+    .cbo_inval_flush (cbo_inval_flush),
     .satp_ppn_o      (satp_ppn)
   );
 
@@ -1202,6 +1219,7 @@ module rv64_core
       m1a_word <= 1'b0;   m1a_ptw <= 1'b0;
       m1a_result <= 64'b0; m1a_store_data <= 64'b0; m1a_mul_a <= 64'b0;
       m1a_pc <= 64'b0; m1a_amo_op <= 5'b0; m1a_raw <= NOP;
+      m1a_cbo <= 2'b0; m1a_fence <= 1'b0; m1a_nc <= 1'b0;
       m1b_valid <= 1'b0; m1b_reg_we <= 1'b0; m1b_rd <= 5'd0; m1b_result <= 64'b0;
       m1b_pc <= 64'b0;
       m1a_fp <= 1'b0; m1a_fi <= 1'b0; m1a_fld <= 1'b0; m1a_fd <= 1'b0; m1a_fid <= 5'd0;
@@ -1226,6 +1244,9 @@ module rv64_core
       m1a_mul_a      <= ex0_rs1_val;
       m1a_pc         <= ex0_pc;
       m1a_amo_op     <= ex0_inst[31:27];
+      m1a_cbo        <= !ex0_cbo ? 2'b00 : {ex0_inst[21:20] != 2'd0 || cbo_inval_flush, ex0_inst[21:20] != 2'd1};
+      m1a_fence      <= commit0 && ex0_fence;
+      m1a_nc         <= dtrans && dt_nc;
       m1a_raw        <= ex0_raw;
       m1b_valid      <= commit1;
       m1b_reg_we     <= commit1 && ex1_reg_we;
@@ -1306,7 +1327,10 @@ module rv64_core
     .m1_wdata     (st_wdata),
     .m1_be        (st_be),
     .m1_flush     (m1a_valid && m1a_fencei),
+    .m1_nc        (m1a_nc && !m1a_ptw),
+    .m1_fence     (m1a_valid && m1a_fence),
     .m1_amo       (m1a_amo),
+    .m1_cbo       (m1a_cbo),
     .m1_amo_op    (m1a_amo_op),
     .m1_amo_d     (m1a_funct3[0]),
     .lk_retry     (lk_retry),

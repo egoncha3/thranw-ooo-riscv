@@ -36,7 +36,9 @@ module rv64_decoder
   output logic        wfi,
   output logic        sfence,    // SFENCE.VMA
   output logic        fencei,    // FENCE.I: flush and refetch
-  output logic        amo,       // LR / SC / AMO*.W/.D (mem_re = 1; mem_we unless LR)
+  output logic        amo,       // LR / SC / AMO*.W/.D (mem_re = 1; mem_we unless LR); CBO too
+  output logic        cbo,       // CBO.INVAL / CLEAN / FLUSH (inst[21:20]): amo and mem_we
+  output logic        fence,     // FENCE that later loads must wait for
   output logic        uses_rs1,
   output logic        uses_rs2,
   // Floating point (FPU = 1). FLW and FLD are loads (mem_re), FSW and FSD stores
@@ -95,6 +97,8 @@ module rv64_decoder
     sfence   = 1'b0;
     fencei   = 1'b0;
     amo      = 1'b0;
+    cbo      = 1'b0;
+    fence    = 1'b0;
     uses_rs1 = 1'b0;
     uses_rs2 = 1'b0;
     illegal  = 1'b0;
@@ -374,10 +378,21 @@ module rv64_decoder
       end
 
       OP_MISC_MEM: begin
-        // FENCE  : single in-order hart -> NOP.
+        // FENCE  : later loads (succ has I or R) wait until all older accesses are
+        //          done. Nothing to do if only stores follow: accesses that a
+        //          device can see (uncached ones, CBOs) wait for everything
+        //          older by themselves.
         // FENCE.I: refetch everything younger (self-modifying code).
-        if (funct3 == 3'b001)      fencei  = 1'b1;
-        else if (funct3 != 3'b000) illegal = 1'b1;
+        // CBO.*  : on the block of rs1, through the atomics' path.
+        if (funct3 == 3'b000)      fence   = (inst[27:24] != 4'd0) && (inst[23] || inst[21]);
+        else if (funct3 == 3'b001) fencei  = 1'b1;
+        else if (funct3 == 3'b010 && inst[11:7] == 5'd0 && inst[31:22] == 10'd0 && inst[21:20] != 2'd3) begin
+          cbo      = 1'b1;
+          amo      = 1'b1;
+          mem_we   = 1'b1;
+          imm_fmt  = IMM_Z;
+          uses_rs1 = 1'b1;
+        end else illegal = 1'b1;
       end
 
       OP_SYSTEM: begin

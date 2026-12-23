@@ -24,10 +24,11 @@
 			device_type = "cpu";
 			reg = <0>;
 			compatible = "riscv";
-			riscv,isa = "rv64imac_zicntr_zicsr_zifencei_zba_zbb_zbs";
+			riscv,isa = "rv64imac_zicbom_zicntr_zicsr_zifencei_zba_zbb_zbs_svpbmt";
 			riscv,isa-base = "rv64i";
-			riscv,isa-extensions = "i", "m", "a", "c", "zicntr", "zicsr", "zifencei",
-					       "zba", "zbb", "zbs";
+			riscv,isa-extensions = "i", "m", "a", "c", "zicbom", "zicntr", "zicsr", "zifencei",
+					       "zba", "zbb", "zbs", "svpbmt";
+			riscv,cbom-block-size = <32>;
 			mmu-type = "riscv,sv39";
 			status = "okay";
 
@@ -74,6 +75,13 @@
 			interrupts = <1>;
 			clock-frequency = <10000000>;
 			current-speed = <115200>;
+		};
+
+		/* copies memory behind the caches (linux/copytest.c) */
+		copy@f0002000 {
+			compatible = "rv64-pipeline,sim-copy";
+			reg = <0x0 0xf0002000 0x0 0x20>;
+			dma-noncoherent;
 		};
 
 		/* writing 1 to TOHOST ends the simulation */

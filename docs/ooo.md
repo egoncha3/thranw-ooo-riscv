@@ -111,9 +111,12 @@ go somewhere else, and is run again if that was wrong.
 - **Misses** wait in the load-miss queue and write back when their doubleword
   arrives, in any order. Later loads and everything else carry on.
 - **Stores** go to the D$ after commit, in order, from the store queue.
-- **Atomics and uncached accesses** execute when they are the oldest
+- **`FENCE`** (before loads) sits in the issue queue like an atomic, so younger loads wait for it,
+  and is done once it is the oldest instruction: then the older loads have their data.
+- **Atomics, `cbo.*` and uncached accesses** execute when they are the oldest
   instruction and the committed stores have drained. They hold the memory port
-  meanwhile. Wrong-path device accesses can't happen.
+  meanwhile. Wrong-path device accesses can't happen. Fetch does run down wrong
+  paths: it reads only RAM, anything else is an access fault.
 
 ## Commit, traps, serialising instructions
 
@@ -166,7 +169,7 @@ still under way must not write anything later:
 - **`random_order` programs:** loads, stores and atomics to a few overlapping
   doublewords, with addresses and data that arrive late from multiplies, divides
   or other loads.
-- `tests/core/test_ooo.py`: timing, 12 kinds of wrong path behind a slow
+- `tests/core/test_ooo.py`: timing, 14 kinds of wrong path behind a slow
   branch, a full load-miss queue, memory order (overlaps, dependents of a wrong
   value, faults out of order, atomics, devices, TLB misses).
 - **Sweeps** (`test_core.py`, both cores) for one-cycle windows that random

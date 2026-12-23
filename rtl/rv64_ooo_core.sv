@@ -267,7 +267,8 @@ module rv64_ooo_core
   logic [1:0][1:0]  d_src_a;
   logic [1:0]       d_src_b, d_reg_we, d_mem_re, d_mem_we, d_branch, d_jal, d_jalr, d_muldiv;
   logic [1:0]       d_word, d_csr, d_ecall, d_ebreak, d_mret, d_sret, d_wfi, d_sfence, d_fencei;
-  logic [1:0]       d_amo, d_u1, d_u2, d_illegal, d_link;
+  logic [1:0]       d_amo, d_cbo, d_fence, d_u1, d_u2, d_illegal, d_link;
+  logic             pbmte, cbo_inval_ok, cbo_cf_ok, cbo_inval_flush;
   logic [1:0][63:0] d_imm;
   logic [1:0]       d_cf, d_st, d_sys, d_rdwe;
   logic [1:0][1:0]  d_cls;
@@ -292,7 +293,8 @@ module rv64_ooo_core
       .mem_we (d_mem_we[g]), .branch (d_branch[g]), .jal (d_jal[g]), .jalr (d_jalr[g]),
       .muldiv (d_muldiv[g]), .word (d_word[g]), .csr (d_csr[g]), .ecall (d_ecall[g]),
       .ebreak (d_ebreak[g]), .mret (d_mret[g]), .sret (d_sret[g]), .wfi (d_wfi[g]),
-      .sfence (d_sfence[g]), .fencei (d_fencei[g]), .amo (d_amo[g]), .uses_rs1 (d_u1[g]),
+      .sfence (d_sfence[g]), .fencei (d_fencei[g]), .amo (d_amo[g]), .cbo (d_cbo[g]), .fence (d_fence[g]),
+      .uses_rs1 (d_u1[g]),
       .uses_rs2 (d_u2[g]), .pipe1_ok (pipe1), .illegal (d_ill[g])
     );
     rv64_imm_gen u_imm (.inst (q_inst[g]), .fmt (fmt), .imm (d_imm[g]));
@@ -307,12 +309,14 @@ module rv64_ooo_core
     // at dispatch is what they are when this instruction commits
     assign d_fbad[g]    = ((d_fp[g] || d_fwe[g] || d_fuse[g][1]) && fs_off) ||
                           (d_frm[g] && q_inst[g][14:12] == 3'd7 && frm[2] && frm[1:0] != 2'b00);
-    assign d_illegal[g] = d_ill[g] || d_fbad[g];
+    // (the same goes for the CSRs that allow CBOs)
+    assign d_illegal[g] = d_ill[g] || d_fbad[g] ||
+                          (d_cbo[g] && !(q_inst[g][21:20] == 2'd0 ? cbo_inval_ok : cbo_cf_ok));
     assign d_box[g]     = d_fwe[g] && d_mem_re[g] && !q_inst[g][12];        // FLW
     assign d_cf[g]   = d_branch[g] || d_jal[g] || d_jalr[g];
     assign d_st[g]   = d_mem_we[g] && !d_amo[g] && !d_fbad[g];                  // takes a store-queue entry
     assign d_rdwe[g] = ((d_reg_we[g] && (d_rd[g] != 5'd0)) || d_fwe[g]) && !d_fbad[g];
-    assign d_cls[g]  = (d_mem_re[g] || d_mem_we[g]) ? 2'd2 : (d_cf[g] || d_muldiv[g] || d_fp[g]) ? 2'd1 : 2'd0;
+    assign d_cls[g]  = (d_mem_re[g] || d_mem_we[g] || d_fence[g]) ? 2'd2 : (d_cf[g] || d_muldiv[g] || d_fp[g]) ? 2'd1 : 2'd0;
   end
   assign d_sys[0] = d_csr[0] || d_ecall[0] || d_ebreak[0] || d_mret[0] || d_sret[0] || d_wfi[0] ||
                     d_sfence[0] || d_fencei[0] || d_illegal[0] || q_refetch0 || (q_fault0 != 2'd0);
@@ -489,14 +493,15 @@ module rv64_ooo_core
   // Issue side
   logic [31:0]      pl_imm  [ROB];                // sign-extended on use
   logic [63:0]      pl_ptgt [ROB];
-  logic [28:0]      pl_ctl  [ROB];
+  logic [31:0]      pl_ctl  [ROB];
   logic [SW+KW:0]   pl_pos  [ROB];                // {store-queue tail, rename checkpoint}
   logic [9:0]       pl_arch [ROB];                // {rs1, rd}: branch training hints
   logic [ROB-1:0]      pl_div, pl_mul, pl_fdiv;     // port 0 may have to wait
   logic [ROB-1:0]      pl_box;                      // FLW
   logic [8:0]       pl_fp   [ROB];                // {fp, fdiv, fsqrt, double, op}
 
-  logic [1:0][28:0] d_ctl;
+  logic [1:0][31:0] d_ctl;
+  logic [1:0][1:0]  d_cbop;                       // CBO: {write back, invalidate}
   logic [1:0][SW:0] d_sqpos;
   assign d_sqpos[0] = sq_tail;
   assign d_sqpos[1] = sq_tail + (SW+1)'(d_st[0]);
@@ -510,8 +515,9 @@ module rv64_ooo_core
     assign d_arch[g]  = {q_inst[g][19:15], d_rd[g]};
     assign d_isdiv[g] = d_muldiv[g] && q_inst[g][14];
     assign d_fpc[g]   = {d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fop[g]};
-    // {amo_op, amo, we, funct3, word, div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
-    assign d_ctl[g] = {q_inst[g][31:27], d_amo[g], d_mem_we[g], q_inst[g][14:12], d_word[g],
+    assign d_cbop[g]  = !d_cbo[g] ? 2'b00 : {q_inst[g][21:20] != 2'd0 || cbo_inval_flush, q_inst[g][21:20] != 2'd1};
+    // {cbo, fence, amo_op, amo or fence, we, funct3, word, div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
+    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g],
                        d_muldiv[g] &&  q_inst[g][14], d_muldiv[g] && !q_inst[g][14], d_link[g],
                        d_jalr[g], d_jal[g], d_branch[g], q_pt[g], d_src_b[g], d_src_a[g], d_aluop[g]};
   end
@@ -562,7 +568,7 @@ module rv64_ooo_core
           rb_rp[d_rob[s]]   <= 1'b0;
           rb_we[d_rob[s]]   <= d_rdwe[s];
           rb_st[d_rob[s]]   <= d_st[s] && !d_sys[s];
-          rb_amo[d_rob[s]]  <= d_amo[s];
+          rb_amo[d_rob[s]]  <= d_amo[s] || d_fence[s];
           rb_sys[d_rob[s]]  <= d_sys[s];
           rb_fa[d_rob[s]]   <= q_pt[s] && !d_cf[s] && !d_sys[s];
           rb_c[d_rob[s]]    <= q_c[s];
@@ -607,7 +613,7 @@ module rv64_ooo_core
     .d_rob     (d_rob),
     .d_cls     (d_cls),
     .d_st      (d_st),
-    .d_amo     (d_amo),
+    .d_amo     (d_amo | d_fence),
     .d_wait    (d_wait),
     .d_s1      (d_s1),
     .d_s2      (d_s2),
@@ -648,7 +654,7 @@ module rv64_ooo_core
     .flush     (flush)
   );
 
-  logic [2:0][28:0] i_ctl;
+  logic [2:0][31:0] i_ctl;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [2:0][63:0] i_imm, i_pc;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -701,7 +707,7 @@ module rv64_ooo_core
   logic [4:0]  x0_fop;
   logic [63:0] x0_r3, x0_op3;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [28:0] c0;
+  logic [31:0] c0;
   /* verilator lint_on UNUSEDSIGNAL */
   assign c0 = i_ctl[0];
 
@@ -944,7 +950,7 @@ module rv64_ooo_core
   logic [63:0]            dw_data;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [SW+KW:0]         i_pos, s_pos;
-  logic [28:0]            s_ctl;
+  logic [31:0]            s_ctl;
   /* verilator lint_on UNUSEDSIGNAL */
   assign i_pos = pl_pos[i_rob[2]];
   assign s_pos = pl_pos[i_rob[3]];
@@ -965,6 +971,7 @@ module rv64_ooo_core
     .sum          (sum),
     .mxr          (mxr),
     .satp_ppn     (satp_ppn),
+    .pbmte        (pbmte),
     .tlb_flush    (tlb_flush),
     .sq_alloc     ({1'b0, fire[0] && d_st[0]} + {1'b0, fire[1] && d_st[1]}),
     .d_fire       (fire),
@@ -986,6 +993,8 @@ module rv64_ooo_core
     .i_we         (i_ctl[2][22]),
     .i_amo        (i_ctl[2][23]),
     .i_amo_op     (i_ctl[2][28:24]),
+    .i_cbo        (i_ctl[2][31:30]),
+    .i_fence      (i_ctl[2][29]),
     .i_sq         (i_pos[SW+KW:KW]),
     .old_v        (old_v),
     .old_rob      (old_rob),
@@ -1384,6 +1393,10 @@ module rv64_ooo_core
     .tw_o            (tw),
     .tsr_o           (tsr),
     .sv39_o          (sv39),
+    .pbmte_o         (pbmte),
+    .cbo_inval_ok    (cbo_inval_ok),
+    .cbo_cf_ok       (cbo_cf_ok),
+    .cbo_inval_flush (cbo_inval_flush),
     .satp_ppn_o      (satp_ppn)
   );
 

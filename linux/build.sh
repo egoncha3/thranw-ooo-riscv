@@ -35,6 +35,10 @@ if [ "${1:-all}" = all ]; then
         (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb" "$out/kb/.config" "$here/kernel.config" > /dev/null)
         $k olddefconfig
     fi
+    # (our test driver for a device that bypasses the caches)
+    misc=$out/src/linux/drivers/misc
+    cmp -s "$here/copytest.c" "$misc/copytest.c" || cp "$here/copytest.c" "$misc/"
+    grep -q copytest "$misc/Makefile" || echo 'obj-$(CONFIG_RISCV_ISA_ZICBOM) += copytest.o' >> "$misc/Makefile"
     $k -j"$jobs" Image
 
     # --- firmware (the device tree is built in)
