@@ -84,7 +84,7 @@ module rv64_fdivsqrt
     sp_flags  = 5'b0;
     if (an || bn || invalid) begin
       sp_result = dbl ? NAN_D : NAN_S;
-      sp_flags  = {sn || (invalid && !an && !bn), 4'b0};
+      sp_flags  = {sn || invalid, 4'b0};
     end else begin
       // zero for 0/x, x/inf and sqrt(0), else infinity
       sp_result = dbl ? {sign, {11{!(az || bi)}}, 52'b0}

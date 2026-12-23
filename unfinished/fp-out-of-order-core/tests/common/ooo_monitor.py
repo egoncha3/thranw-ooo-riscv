@@ -149,7 +149,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["load-miss queue full"] += not i(lsu.lq_room)
         seen["TLB flush during a squashed walk"] += i(c.tlb_flush) and i(lsu.pt_busy)
 
-        if fp:
+        if fp is not None:
             fs_v, fs_rob = i(fp.fs_v), fields(i(fp.fs_rob), len(c.h0.value), 5)
             in_pipe = [r for k, r in enumerate(fs_rob) if fs_v >> k & 1]
             want_mul = i(iq.v) & i(iq.ready)
@@ -232,7 +232,7 @@ async def monitor(dut, seen: Counter) -> None:
                 if e[1]:
                     rat[e[2]] = e[3]
         else:
-            rds, news, olds = (fields(i(h), w, 2) for h, w in ((c.d_ard, 6 if fp else 5), (c.d_new, pw), (c.d_old, pw)))
+            rds, news, olds = (fields(i(h), w, 2) for h, w in ((c.d_ard, 6 if n_arch == 64 else 5), (c.d_new, pw), (c.d_old, pw)))
             we, st, cf, sy = i(c.d_rdwe), i(c.d_st), i(c.d_cf), i(c.d_sys)
             tail = i(c.rob_tail)
             for s in range(2):

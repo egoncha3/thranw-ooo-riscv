@@ -10,6 +10,7 @@
 #   make synth      FPGA resources and clock estimate, both cores (fpga/synth.py)
 #   make linux      build Linux, firmware and a root file system (linux/README.md)
 #   make linux-boot boot it on CORE
+#   make ubuntu     Ubuntu 24.04 instead of BusyBox; make ubuntu-boot
 #
 # Options:  CORE=inorder|ooo   SIM=verilator|icarus   JOBS=N   WAVES=1   N_RANDOM=100
 #           N_RANDOM_IRQ=50   MEM_MAXLAT=15 (random memory latency, default 6)
@@ -38,7 +39,7 @@ FPGA_RTL = $(filter-out rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_s
            fpga/rv64_axi_bram.sv fpga/rv64_fpga_top.sv
 
 .PHONY: all test unit core compliance riscv-tests arch-test bench mutation lint synth suites clean \
-        linux linux-boot print-rtl
+        linux linux-boot ubuntu ubuntu-boot print-rtl
 
 all: test
 
@@ -91,6 +92,16 @@ linux-boot:
 	linux/sim.sh $(CORE) > $(LINUX_BUILD)/sim_$(CORE).log
 	$(LINUX_BUILD)/sim_$(CORE)/Vrv64_soc +hex=$(LINUX_BUILD)/image.hex \
 	    +type='cat /proc/cpuinfo\nps\nmd5sum /bin/busybox\npoweroff -f\n'
+
+ubuntu:
+	JOBS=$(JOBS) linux/ubuntu.sh
+
+ubuntu-boot:
+	test -e $(LINUX_BUILD)/ubuntu/image.hex || $(MAKE) ubuntu
+	RAM_ADDR_WIDTH=26 LINUX_BUILD=$(LINUX_BUILD)/ubuntu linux/sim.sh $(CORE) > $(LINUX_BUILD)/ubuntu/sim_$(CORE).log
+	$(LINUX_BUILD)/ubuntu/sim_$(CORE)/Vrv64_soc +hex=$(LINUX_BUILD)/ubuntu/image.hex \
+	    +type='cat /etc/os-release\ndpkg -l | grep -c ^ii\nperl -e "print 4*atan2(1,1), chr(10)"\n'\
+	'perl -e "syscall(142, 0xfee1dead, 672274793, 0x4321fedc, 0)"\n'
 
 print-rtl:
 	@echo $(RTL)

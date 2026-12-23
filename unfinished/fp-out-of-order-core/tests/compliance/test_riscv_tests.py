@@ -55,15 +55,17 @@ def _params():
 def test_riscv_tests(suite, name):
     tid = f"{suite}-{name}"
     work = WORK / tid
+    # Upstream's csr.S fails on purpose on a core with F when it is built without
+    fp = tid == "rv64mi-csr" and fpu.core_has_fpu()
     elf = toolchain.compile_asm(
         RISCV_TESTS / "isa" / suite / f"{name}.S", work / f"{tid}.elf",
         includes=[RISCV_TESTS / "env" / "p", RISCV_TESTS / "isa" / "macros" / "scalar"],
-        march=MARCH)
+        march=fpu.MARCH if fp else MARCH)
     image = toolchain.elf_to_image(elf)
     hex_file = toolchain.image_to_hex(image, work / f"{tid}.hex")
 
     # Sanity: the reference model must pass the same binary
-    iss = RV64(image).run()
+    iss = RV64(image, fpu=fp).run()
     assert iss.tohost == 1, f"reference ISS failed {tid}: tohost={iss.tohost}"
 
     res = sim.run_program(tid, hex_file, work, expect_tohost=1, commit_log=True)

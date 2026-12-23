@@ -35,7 +35,7 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
-make mutation          # inject 307 realistic bugs, check every one is caught
+make mutation          # inject 320 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -71,8 +71,8 @@ instruction is compared with the reference ISS (see Verification).
 |---|---:|---|
 | Unit (ALU incl. W/B forms, LVT regfile, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive, branch predictor vs model) | 9 | pass |
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings, expansion) | 2 | pass |
-| Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 44 | pass |
-| Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk) | 16 | pass |
+| Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
+| Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
 | Interrupt programs | 3 | pass |
 | Swept corner cases: an interrupt in every cycle around a wrongly predicted jump (6 kinds) and around atomic / device accesses (2); a branch resolving in every cycle of a wrong-path page walk (3) | 11 | pass |
 | Random programs vs reference ISS (incl. cache misses, AMOs, LR/SC, explicit RVC) | 40 | pass |
@@ -81,7 +81,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory stress: random loads, stores and atomics of every size to 8 lines of two cache sets, on fast and slow memories | 18 | pass |
 | Memory order: random loads, stores and atomics to overlapping locations, with late addresses and data | 18 | pass |
 | Memory corner cases (every one must occur), hit under miss, store miss | 3 | pass |
-| Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch) | 20 | pass |
+| Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch, instruction page walks) | 21 | pass |
 | Cache checks | 4 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
 | Out-of-order core only: timing, 12 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 31 | pass |
@@ -90,10 +90,10 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `p` env: `rv64ui` `rv64um` `rv64ua` `rv64uc` `rv64mi` `rv64si` `rv64uzba` `rv64uzbb` `rv64uzbs` | 149 (+3 skipped) | pass |
 | riscv-tests `v` env (Sv39, demand paging): the 7 user suites | 127 (+1 skipped) | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
-| Mutation check | 307/307 bugs caught (99 in the out-of-order modules) | |
+| Mutation check | 320/320 bugs caught (99 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
-  out-of-order core, and the other way round (23 tests there, 31 here).
+  out-of-order core, and the other way round (24 tests there, 31 here).
 - **Memory latency:** correctness tests run with a random 0–6 cycle wait
   before every AXI handshake (seeded per test); some add a fixed 10-40.
 - **Configurations:** the out-of-order core also passes random, paged,
@@ -593,7 +593,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 307 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 320 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in

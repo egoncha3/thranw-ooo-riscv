@@ -64,13 +64,17 @@ def near(rng, d, exp):
 
 
 def at_limit(rng, op, d):
-    """MUL, FMA or CVT_F.S whose result is next to the smallest normal or the
-    largest finite number, on either side: 1.11..1x * 2^e times a bit over 1."""
+    """An operation whose result is next to a limit, on either side. MUL, FMA and
+    CVT_F.S: the smallest normal or the largest finite number, 1.11..1x * 2^e
+    times a bit over 1. ADD, SUB: the largest finite number and half a unit more."""
     f, x = FMT[d]
     top, bias = (1 << x) - 1, (1 << (x - 1)) - 1
     frac = (1 << f) - 1 - (rng.getrandbits(3) if rng.random() < .7 else 1 << rng.randrange(f - 1))
     exp = rng.choice((0, 0, 1, top - 1))
     sign = rng.getrandbits(1)
+    if op in ("ADD", "SUB"):
+        b = fields(d, sign ^ (op == "SUB"), top - 1 - rng.choice((0, 1, f, f + 1, f + 2)), rng.getrandbits(1))
+        return fields(d, sign, top - 1, frac), b, rng.getrandbits(64)
     if op == "CVT_F":                               # D -> S: 29 more fraction bits
         return fields(1, sign, exp - bias + 1023, frac << 29 | rng.getrandbits(29)), 0, 0
     eb = rng.choice((bias, rng.randrange(max(1, exp + bias - top + 2), min(top, exp + bias))))
@@ -78,11 +82,23 @@ def at_limit(rng, op, d):
     return a, b, fields(d, rng.getrandbits(1), 0, rng.getrandbits(1))
 
 
+def thin(rng):
+    """FMA.D with few bits set: a subnormal factor puts the last place of the
+    result low, and only the last bit of c is left over below it."""
+    shift = rng.randrange(100, 170)                 # places from the top of a * b's window
+    eb = rng.randrange(968 + shift, 2047)
+    a = fields(1, rng.getrandbits(1), 0, 1 << rng.randrange(52))
+    b = fields(1, rng.getrandbits(1), eb, rng.choice((0, 0, 1 << rng.randrange(52))))
+    return a, b, fields(1, rng.getrandbits(1), eb - 966 - shift, 1 << rng.randrange(20))
+
+
 def random_operands(rng, op, d):
     f, x = FMT[d]
     top, bias = (1 << x) - 1, (1 << (x - 1)) - 1
-    if rng.random() < .15 and (op == "MUL" or op in FMA or (op == "CVT_F" and not d)):
+    if rng.random() < .15 and (op in ("ADD", "SUB", "MUL", *FMA) or (op == "CVT_F" and not d)):
         return at_limit(rng, op, d)
+    if op in FMA and d and rng.random() < .3:
+        return thin(rng)
     if op in FROM_INT:
         v = rng.getrandbits(64) >> rng.randrange(64)
         return rng.choice((v, ~v & M64, (1 << rng.randrange(64)) + rng.randint(-2, 2) & M64)), rng.getrandbits(64), 0
@@ -228,7 +244,7 @@ class Divider:
         dut = self.dut
         tag = self.rng.getrandbits(8)
         if sqrt:                                     # must not matter
-            b = self.rng.choice(corners(d))
+            b = self.rng.choice((self.rng.choice(corners(d)), fields(d, 1, (1 << FMT[d][1]) - 1, 1)))   # sNaN
         assert not int(dut.busy.value)
         await self.start(sqrt, d, rm, a, b, tag)
         res, flags = ref_sqrt(d, rm, a) if sqrt else ref_div(d, rm, a, b)
@@ -266,7 +282,7 @@ async def fdivsqrt_results(dut):
     todo = []
     for d in (0, 1):
         cs = corners(d)
-        todo += [(1, d, a, 0) for a in cs for _ in range(2)]
+        todo += [(1, d, a, 0) for a in cs for _ in range(6)]
         todo += [(0, d, a, b) for a in cs for b in rng.sample(cs, 10)]
         bias = (1 << (FMT[d][1] - 1)) - 1
         for _ in range(N_FPU // 40):

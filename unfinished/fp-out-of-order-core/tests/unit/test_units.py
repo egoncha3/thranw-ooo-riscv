@@ -15,6 +15,7 @@ import sim  # noqa: E402
 UNITS = [                                   # (toplevel, module, test filter)
     ("rv64_alu", "tb_alu", None),
     ("rv64_regfile", "tb_regfile", None),
+    ("rv64_ooo_prf", "tb_ooo_prf", None),
     ("rv64_decode_tb", "tb_decode", None),
     ("rv64_lsu", "tb_lsu", None),
     ("rv64_branch_unit", "tb_branch", None),

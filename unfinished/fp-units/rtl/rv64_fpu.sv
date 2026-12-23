@@ -388,10 +388,15 @@ module rv64_fpu
   assign sum0 = x + y;
   assign sum1 = x + y + 166'd1;
 
-  logic         c_larger, cancel;                // (or equal); exactly equal
+  logic         c_larger;                        // (or equal)
+  logic [167:0] differ;                          // all ones: exactly equal
+  logic [5:0]   cancel;                          // finished in the next stage
   logic [163:0] mag;
   assign c_larger = s2_sub && sum0[165];
-  assign cancel   = s2_sub && ((x ^ y) == {166{1'b1}});
+  assign differ   = {2'b11, x ^ y};
+  for (genvar k = 0; k < 6; k++) begin : g_cancel
+    assign cancel[k] = s2_sub && (differ[28*k +: 28] == 28'hFFF_FFFF);
+  end
   assign mag      = !s2_sub  ? sum0[163:0] : c_larger ? ~sum0[163:0] : sum1[163:0];
 
   // The highest lead[i] = 1 is where the leading 1 of the sum is, or one place
@@ -436,6 +441,7 @@ module rv64_fpu
   logic [7:0]   s3_room;
   logic         s3_room_big;
   logic [12:0]  s3_top_exp;
+  logic [5:0]   s3_cancel;
   logic         s3_sign, s3_f2i, s3_f2i_bad;
 
   always_ff @(posedge clk) begin
@@ -449,8 +455,8 @@ module rv64_fpu
     s3_room      <= s2_room;
     s3_room_big  <= s2_room_big;
     s3_top_exp   <= s2_top_exp;
-    s3_sign      <= s2_f2i ? s2_f2i_neg :
-                    cancel ? (s2_rm == RM_RDN) : c_larger ? s2_c_sign : s2_p_sign;
+    s3_sign      <= s2_f2i ? s2_f2i_neg : c_larger ? s2_c_sign : s2_p_sign;
+    s3_cancel    <= cancel;
     s3_f2i       <= s2_f2i;
     s3_f2i_bad   <= s2_f2i_bad;
     s3_ity       <= s2_ity;
@@ -489,13 +495,15 @@ module rv64_fpu
   assign n3        = once_more ? n2[162:98] : n2[163:99];
 
   logic [12:0] e_pred, e_less, e_norm;
+  // e_less is e_pred - 1, written so that no tool makes one adder out of the two:
+  // once_more comes late and should only select
   assign e_pred = s3_top_exp - {5'b0, grp, pos};
-  assign e_less = s3_top_exp + ~{5'b0, grp, pos};          // one less
+  assign e_less = ~({5'b0, grp, pos} - s3_top_exp);
   assign e_norm = once_more ? e_less : e_pred;
 
   logic [64:0]  s4_sig;                          // the integer and its guard bit,
   logic         s4_low_a;                        // or 53 bits and what is below;
-  logic [3:0]   s4_low_b;                        // anything lower still
+  logic [2:0]   s4_low_b;                        // anything lower still
   logic [12:0]  s4_exp;
   logic         s4_sign, s4_f2i, s4_f2i_bad;
 
@@ -505,9 +513,9 @@ module rv64_fpu
     s4_dbl       <= s3_dbl;
     s4_sig       <= n3[163:99];
     s4_low_a     <= (n1[82:0] != 83'b0);         // below bit 99 after any shift
-    s4_low_b     <= {n2[98] && !once_more, n2[97:92] != 6'b0, n2[91:86] != 6'b0, n2[85:82] != 4'b0};
+    s4_low_b     <= {n2[98:93] != 6'b0, n2[92:87] != 6'b0, n2[86:82] != 5'b0};
     s4_exp       <= n3[163] ? e_norm : 13'd0;
-    s4_sign      <= s3_sign;
+    s4_sign      <= (s3_cancel == 6'h3F) ? (s3_rm == RM_RDN) : s3_sign;
     s4_f2i       <= s3_f2i;
     s4_f2i_bad   <= s3_f2i_bad;
     s4_ity       <= s3_ity;
@@ -519,7 +527,7 @@ module rv64_fpu
   // ======================================================== 5: round and pack
   logic        low, fp_of, fp_uf, fp_nx;
   logic [63:0] fp_res;
-  assign low = s4_low_a || (s4_low_b != 4'b0);
+  assign low = s4_low_a || (s4_low_b != 3'b0);
   rv64_fpu_round u_round (
     .dbl(s4_dbl), .rm(s4_rm), .sign(s4_sign), .exp(s4_exp),
     .sig(s4_sig[64:12]), .guard(s4_sig[11]), .next(s4_sig[10]),
@@ -528,23 +536,23 @@ module rv64_fpu
 
   // To integer: -(i + inc) = ~i + !inc, so one adder rounds and negates
   logic        i_nx, i_inc, i_ok, i_zero;
-  logic [63:0] i_mag, i_sat, i_res;
-  logic [64:0] i_sum;
+  logic [63:0] i_mag, i_sat, i_res, i_sum;
   assign i_mag = s4_sig[64:1];
   assign i_nx  = s4_sig[0] || low;
   assign i_inc = (s4_rm == RM_RNE && s4_sig[0] && (low || i_mag[0])) ||
                  (s4_rm == RM_RMM && s4_sig[0]) ||
                  (s4_rm == RM_RDN && s4_sign && i_nx) || (s4_rm == RM_RUP && !s4_sign && i_nx);
-  assign i_sum = {s4_sign, i_mag ^ {64{s4_sign}}} + {64'b0, i_inc ^ s4_sign};
+  assign i_sum = (i_mag ^ {64{s4_sign}}) + {63'b0, i_inc ^ s4_sign};
 
-  // In range? The sum is exact in 65 bits. ity: 0 W, 1 WU, 2 L, 3 LU.
+  // In range? No carry is lost: from 2^53 up there is no fraction to round.
+  // ity: 0 W, 1 WU, 2 L, 3 LU.
   assign i_zero = (i_mag == 64'b0) && !i_inc;
   always_comb begin
     if (s4_sign)
-      i_ok = i_zero || (!s4_ity[0] && i_sum[64:63] == 2'b11 &&
+      i_ok = i_zero || (!s4_ity[0] && i_sum[63] &&
                         (s4_ity[1] || i_sum[62:31] == 32'hFFFF_FFFF));
     else
-      i_ok = !i_sum[64] && (s4_ity[0] || !i_sum[63]) &&
+      i_ok = (s4_ity[0] || !i_sum[63]) &&
              (s4_ity[1] || (i_sum[63:32] == 32'b0 && (s4_ity[0] || !i_sum[31])));
     // Out of range: the nearest representable value, W and WU sign-extended
     if (s4_ity[0])      i_sat = {64{!s4_sign}};
@@ -552,7 +560,7 @@ module rv64_fpu
     else                i_sat = {{33{s4_sign}}, {31{!s4_sign}}};
   end
   assign i_res = (s4_f2i_bad || !i_ok) ? i_sat :
-                 s4_ity[1]             ? i_sum[63:0] : {{32{i_sum[31]}}, i_sum[31:0]};
+                 s4_ity[1]             ? i_sum : {{32{i_sum[31]}}, i_sum[31:0]};
 
   always_ff @(posedge clk) begin
     out_tag <= s4_tag;

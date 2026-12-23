@@ -30,20 +30,20 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 637 | 35 (31 OOO-only, 4 known) |
-| Out-of-order | 645 | 27 (23 in-order-only, 4 known) |
+| In-order | 642 | 35 (31 OOO-only, 4 known) |
+| Out-of-order | 649 | 28 (24 in-order-only, 4 known) |
 
-From full runs. After them, one line of `rv64_fetch` was rewritten for Icarus and one
-directed test extended; a 105-test subset per core then gave identical cycles.
+From full runs of 637 and 645, plus the 5 and 4 tests that surviving mutants led to
+afterwards (the in-order core's own tests were all run again with them).
 
 If the build fails with `clearEvalNeeded is not a member of VerilatedVpi`, an old
 Verilator comes first on `PATH`.
 
 ## Where things stand
 
-- Both cores pass everything. 307 injected bugs, 307 caught. The 108 in
-  `rv64_core`, `_fetch`, `_bpu`, `_tlb`, `_dmem` and `_icache` were run after the clock
-  speed work, the others before the `rv64_fetch` rewrite.
+- Both cores pass everything. 320 injected bugs, all caught. The 98 in `rv64_core`,
+  `_forward_unit` and `_csr` were run after the redirect became registered, the others
+  before.
 - Last feature finished: speculative loads in the OOO core. Since then: `rv64_fetch`
   keeps PC and target once per fetch group (16,441 -> 2,006 LUTs, same cycles).
 - Speed (cycles) and test tables: README. Where the OOO core loses time:

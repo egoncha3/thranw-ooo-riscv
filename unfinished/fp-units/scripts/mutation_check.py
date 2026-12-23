@@ -1395,8 +1395,8 @@ MUTATIONS = {
     ),
     "fpu_zero_sum_sign": (
         "rv64_fpu.sv",
-        "cancel ? (s2_rm == RM_RDN) :",
-        "cancel ? 1'b0 :",
+        "? (s3_rm == RM_RDN) : s3_sign;",
+        "? 1'b0 : s3_sign;",
     ),
     "fpu_int_word_zero_ext": (
         "rv64_fpu.sv",
@@ -1605,18 +1605,33 @@ MUTATIONS = {
     ),
     "fpu_low_bits_b": (
         "rv64_fpu.sv",
-        "n2[91:86] != 6'b0,",
+        "n2[92:87] != 6'b0,",
         "1'b0,",
-    ),
-    "fpu_low_bit_kept_twice": (
-        "rv64_fpu.sv",
-        "{n2[98] && !once_more,",
-        "{n2[98],",
     ),
     "fpu_low_bit_lost": (
         "rv64_fpu.sv",
-        "{n2[98] && !once_more,",
-        "{1'b0,",
+        "{n2[98:93] != 6'b0,",
+        "{n2[97:93] != 5'b0,",
+    ),
+    "fpu_f2i_negate": (
+        "rv64_fpu.sv",
+        "+ {63'b0, i_inc ^ s4_sign};",
+        "+ {63'b0, i_inc || s4_sign};",
+    ),
+    "fpu_f2i_max_l": (
+        "rv64_fpu.sv",
+        "i_ok = (s4_ity[0] || !i_sum[63]) &&",
+        "i_ok =",
+    ),
+    "fpu_f2i_min_l": (
+        "rv64_fpu.sv",
+        "(!s4_ity[0] && i_sum[63] &&",
+        "(!s4_ity[0] &&",
+    ),
+    "fpu_f2i_wu_zero_ext": (
+        "rv64_fpu.sv",
+        "s4_ity[1]             ? i_sum : {{32{i_sum[31]}}",
+        "s4_ity[1]             ? i_sum : {{32{i_sum[31] && !s4_ity[0]}}",
     ),
     "fpu_f2i_round_even": (
         "rv64_fpu.sv",
@@ -1628,11 +1643,6 @@ MUTATIONS = {
         "(s4_rm == RM_RDN && s4_sign && i_nx)",
         "(s4_rm == RM_RDN && s4_sign && s4_sig[0])",
     ),
-    "fpu_f2i_negate": (
-        "rv64_fpu.sv",
-        "+ {64'b0, i_inc ^ s4_sign};",
-        "+ {64'b0, i_inc || s4_sign};",
-    ),
     "fpu_f2i_min_w": (
         "rv64_fpu.sv",
         "i_sum[62:31] == 32'hFFFF_FFFF",
@@ -1642,16 +1652,6 @@ MUTATIONS = {
         "rv64_fpu.sv",
         "i_sum[63:32] == 32'b0 && (s4_ity[0] || !i_sum[31])",
         "i_sum[63:32] == 32'b0",
-    ),
-    "fpu_f2i_max_l": (
-        "rv64_fpu.sv",
-        "!i_sum[64] && (s4_ity[0] || !i_sum[63]) &&",
-        "!i_sum[64] &&",
-    ),
-    "fpu_f2i_carry_lu": (
-        "rv64_fpu.sv",
-        "i_ok = !i_sum[64] && (",
-        "i_ok = (",
     ),
     "fpu_f2i_minus_zero": (
         "rv64_fpu.sv",
@@ -1672,11 +1672,6 @@ MUTATIONS = {
         "rv64_fpu.sv",
         "(s4_f2i_bad || !i_ok) ? 5'b10000 :",
         "(s4_f2i_bad || !i_ok) ? {4'b1000, i_nx} :",
-    ),
-    "fpu_f2i_wu_zero_ext": (
-        "rv64_fpu.sv",
-        "s4_ity[1]             ? i_sum[63:0] : {{32{i_sum[31]}}",
-        "s4_ity[1]             ? i_sum[63:0] : {{32{i_sum[31] && !s4_ity[0]}}",
     ),
     "fpu_rm_too_late": (
         "rv64_fpu.sv",
@@ -1722,11 +1717,6 @@ MUTATIONS = {
         "rv64_fdivsqrt.sv",
         "{1'b0, bz && !ai, 3'b0};",
         "{1'b0, bz, 3'b0};",
-    ),
-    "fds_nan_and_invalid": (
-        "rv64_fdivsqrt.sv",
-        "sn || (invalid && !an && !bn)",
-        "sn || invalid",
     ),
     "fds_zero_by_x": (
         "rv64_fdivsqrt.sv",

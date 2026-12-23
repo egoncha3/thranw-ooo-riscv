@@ -41,6 +41,13 @@ run() { if [ "$(id -u)" = 0 ]; then "$@"; else fakeroot -i "$u/owners" -s "$u/ow
 run tar xzf "$u/$tar" -C "$root" --exclude='./dev/*' --exclude='dev/*'
 run install -m 755 "$here/ubuntu-init" "$root/etc/rv64-init"
 run mke2fs -q -t ext2 -b 4096 -L ubuntu -d "$root" "$u/disk.img" 160M
+# Links to absolute paths: some systems' tar doesn't create them (they would point into the
+# host), so whatever is missing is made inside the image, where they belong
+tar tvzf "$u/$tar" | sed -nE 's/^l.* [0-9]{2}:[0-9]{2} (\.\/)?(.*) -> (\/.*)$/\2 \3/p' | while read -r name target; do
+    [ -L "$root/$name" ] || printf 'rm /%s\nsymlink /%s %s\n' "$name" "$name" "$target"
+done > "$u/links.cmd"
+debugfs -w -f "$u/links.cmd" "$u/disk.img" > "$u/links.log" 2>&1
+e2fsck -fn "$u/disk.img" > /dev/null
 
 # --- device tree: F and D, more RAM, the disk
 sed -e "s/linux,initrd-.*//" -e 's/bootargs = ".*"/bootargs = "earlycon=sbi console=ttyS0 lpj=50000 root=\/dev\/pmem0 rw init=\/etc\/rv64-init"/' \

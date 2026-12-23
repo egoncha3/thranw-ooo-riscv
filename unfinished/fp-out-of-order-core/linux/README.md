@@ -1,7 +1,10 @@
 # Linux on the simulated SoC
 
-Boots Linux 6.6 to a BusyBox shell on either core, in simulation. No floating point,
-64 MiB of RAM, the console on the UART.
+Two systems, on either core, in simulation, with the console on the UART:
+- **BusyBox**: Linux 6.6 with a small root file system built here, without floating point, in
+  64 MiB of RAM. The quick one.
+- **Ubuntu 24.04**: the same kernel version with Ubuntu's own base system (`bash`, `perl`, `dpkg`,
+  `apt`, ...), as published for rv64gc. Needs a core with F and D.
 
 ```
 make linux                        # fetch and build kernel, firmware, root file system
@@ -24,7 +27,30 @@ A boot is about 60 million cycles to the prompt. The whole run below, on one CPU
 states. The two don't execute the same number of instructions: timer interrupts fall
 differently.) Much of the boot is the kernel setting up its random numbers (BLAKE2s, ChaCha).
 
+## Ubuntu
+
+```
+make linux                        # once: the sources and the cross compiler are used here too
+make ubuntu                       # fetch Ubuntu's base system, build kernel, firmware and disk
+make ubuntu-boot                  # CORE=ooo for the out-of-order core
+```
+
+- `ubuntu.sh` downloads `ubuntu-base-24.04.5-base-riscv64.tar.gz` from cdimage.ubuntu.com, checks its
+  SHA-256 and turns it into an ext2 disk image of 160 MB. Nothing in it is rebuilt.
+- The simulated machine has 512 MiB of RAM. Linux uses the lower half; the disk sits in the upper
+  half as persistent memory (`/dev/pmem0`, used in place), so nothing has to be unpacked at boot. It
+  is writable, but forgets everything at the end.
+- There are no services: the base system has no `systemd`. The first process is `ubuntu-init`,
+  which mounts `/proc` and friends and starts `bash`.
+- To the prompt it takes 5.6 simulated seconds (56 million cycles). A session with `ls`, `perl`
+  (floating point), `dpkg -l`, `apt --version` and `sha256sum` of `bash`: 320 million cycles on the
+  in-order core.
+
 ## What runs
+
+This is the BusyBox system. Ubuntu differs in the device tree (F and D, more RAM, the disk), the
+kernel's configuration (`kernel-ubuntu.config` on top) and the root file system.
+
 
 | Address | What | File |
 |---|---|---|
@@ -34,6 +60,7 @@ differently.) Much of the boot is the kernel setting up its random numbers (BLAK
 | `0x8240_0000` | root file system (initramfs): BusyBox 1.36.1, static, with musl 1.2.4 | `init`, `applets` |
 | `0x0200_0000` | CLINT: timer and software interrupt, used by OpenSBI | `rtl/rv64_clint.sv` |
 | `0xF000_1000` | UART, 16550 register set, 8 bytes per register | `rtl/rv64_uart.sv` |
+| `0xF400_0000` | PLIC: UART interrupts to supervisor mode | `rtl/rv64_plic.sv` |
 | `0xF000_0000` | TOHOST: `poweroff` writes 1 here, which ends the simulation | |
 
 - `build.sh` builds it all, `build.sh image` only packs `image.hex` again (after a change
@@ -45,8 +72,7 @@ differently.) Much of the boot is the kernel setting up its random numbers (BLAK
 
 ## Not there yet
 
-- **Interrupt controller.** Linux polls the UART from its timer, 100 times a second. That needs
-  no interrupt, but the 16-byte receive FIFO overflows if more arrives in between.
-- **Floating point.** The C library and BusyBox are built without. Ready-made distributions
-  need F and D.
-- Storage, network, more than about 1.75 GB of address space for RAM.
+- Storage and network. A device that writes to memory itself also needs caches that notice it and
+  a `FENCE` that does something.
+- More than about 1.75 GB of address space for RAM.
+- `systemd` and services: untried. The kernel here is a small one (`tinyconfig` plus what is listed).

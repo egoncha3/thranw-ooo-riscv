@@ -6,6 +6,7 @@ mount -t sysfs sys /sys
 mount -t tmpfs tmp /tmp
 mount -t tmpfs run /run
 hostname rv64
+echo 'set enable-bracketed-paste off' > /run/inputrc; export INPUTRC=/run/inputrc
 cd /root
 . /etc/os-release
 echo; echo "Welcome to $PRETTY_NAME on rv64-pipeline"

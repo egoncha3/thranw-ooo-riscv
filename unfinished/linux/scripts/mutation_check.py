@@ -251,8 +251,52 @@ MUTATIONS = {
         "else if (1'b0)          {bp_rec_after, bp_rec_ck} = hck;"),
     "ooo_prf_no_write_through": (
         'rv64_ooo_prf.sv',
-        "if (we[w] && wa[w] == ix) v = wd[w];",
-        "if (1'b0) v = wd[w];"),
+        "assign rd[r] = hit ? wd[port]",
+        "assign rd[r] = 1'b0 ? wd[port]"),
+    "ooo_prf_write_through_wrong_port": (
+        'rv64_ooo_prf.sv',
+        "          port = BW'(w);",
+        "          port = '0;"),
+    "ooo_prf_write_through_any_write": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] == ix && ix != '0) begin",
+        "if (we[w] && ix != '0) begin"),
+    "ooo_prf_write_through_ignores_we": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] == ix && ix != '0) begin",
+        "if (wa[w] == ix && ix != '0) begin"),
+    "ooo_prf_p0_written_through": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] == ix && ix != '0) begin",
+        "if (we[w] && wa[w] == ix) begin"),
+    "ooo_prf_p0_stored": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] != '0) bank",
+        "if (we[w]) bank"),
+    "ooo_prf_lvt_stuck": (
+        'rv64_ooo_prf.sv',
+        "lvt[i] <= BW'(w);",
+        "lvt[i] <= '0;"),
+    "ooo_prf_lvt_ignores_port3": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] == PW'(i)) lvt",
+        "if (we[w] && w != 3 && wa[w] == PW'(i)) lvt"),
+    "ooo_prf_lvt_port0_does_not_take_back": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] == PW'(i)) lvt",
+        "if (we[w] && w != 0 && wa[w] == PW'(i)) lvt"),
+    "ooo_prf_lvt_ignores_we": (
+        'rv64_ooo_prf.sv',
+        "if (we[w] && wa[w] == PW'(i)) lvt",
+        "if (wa[w] == PW'(i)) lvt"),
+    "ooo_prf_reads_wrong_bank": (
+        'rv64_ooo_prf.sv',
+        "held[64*live +: 64]",
+        "held[64*(live ^ BW'(1)) +: 64]"),
+    "ooo_prf_bank_of_other_read_port": (
+        'rv64_ooo_prf.sv',
+        "assign held = q[64*NW*r +: 64*NW];",
+        "assign held = q[64*NW*(r ^ 1) +: 64*NW];"),
     "ooo_load_passes_atomic": (
         'rv64_ooo_iq.sv',
         '(!amo_v || age[g] < amo_age)',
@@ -1309,6 +1353,71 @@ MUTATIONS = {
     "itt_learns_direct_calls": (
         "rv64_bpu.sv",
         "&& !(is_link_rd && upd_rd == upd_rs1);", ";"),
+    # ------------------------------------------------ devices and their interrupts
+    "uart_overrun_overwrites": (
+        "rv64_uart.sv",
+        "if (rx_push && !rx_full) rx_mem[",
+        "if (rx_push) rx_mem["),
+    "uart_full_fifo_wraps": (
+        "rv64_uart.sv",
+        "&& !dlab && !tx_full;",
+        "&& !dlab;"),
+    "uart_overrun_not_cleared": (
+        "rv64_uart.sv",
+        "else if (re && addr == 3'd5)      overrun <= 1'b0;",
+        ""),
+    "uart_divisor_write_sends": (
+        "rv64_uart.sv",
+        "assign tx_push  = we && (addr == 3'd0) && !dlab &&",
+        "assign tx_push  = we && (addr == 3'd0) &&"),
+    "uart_iir_read_keeps_irq": (
+        "rv64_uart.sv",
+        "else if (re && addr == 3'd2 && iir[3:0] == 4'b0010) thre_irq <= 1'b0;",
+        ""),
+    "uart_enable_raises_nothing": (
+        "rv64_uart.sv",
+        " || (ier_we && wdata[1] && !ier[1] && tx_empty))",
+        ")"),
+    "uart_loop_leaks": (
+        "rv64_uart.sv",
+        "assign tx_valid = !tx_empty && !loop;",
+        "assign tx_valid = !tx_empty;"),
+    "plic_threshold_inclusive": (
+        "rv64_plic.sv",
+        "irq_s <= best_prio[1] > threshold[1];",
+        "irq_s <= best_prio[1] >= threshold[1];"),
+    "plic_ties_to_highest": (
+        "rv64_plic.sv",
+        "&& prio[i] > best_prio[c]) begin",
+        "&& prio[i] >= best_prio[c] && prio[i] != 3'd0) begin"),
+    "plic_served_source_pends": (
+        "rv64_plic.sv",
+        "if (src[i] && !serving[i]) pending",
+        "if (src[i]) pending"),
+    "plic_claim_keeps_pending": (
+        "rv64_plic.sv",
+        "          pending[i] <= 1'b0;\n",
+        ""),
+    "plic_completes_for_other_context": (
+        "rv64_plic.sv",
+        "== 32'(i) && en_cx[i]) serving",
+        "== 32'(i)) serving"),
+    "plic_threshold_read_claims": (
+        "rv64_plic.sv",
+        "assign claim    = re && is_ctx && be[7];",
+        "assign claim    = re && is_ctx;"),
+    "device_read_always_8_bytes": (
+        "rv64_biu.sv",
+        "(pick != ID_U || u_be == 8'hFF)      ? 3'd3 :",
+        "1'b1 ? 3'd3 :"),
+    "csr_seip_pin_latched": (
+        "rv64_csr.sv",
+        "rdata[9] && !(addr == 12'h344 && !seip),",
+        "rdata[9],"),
+    "csr_seip_pin_ignored": (
+        "rv64_csr.sv",
+        "seip || irq_external_s, 1'b0,",
+        "seip, 1'b0,"),
     # ----------------------------------------------------------------- caches
     "dcache_store_not_dirty": (
         'rv64_dcache.sv',
@@ -1386,9 +1495,14 @@ def is_ooo(name: str) -> bool:
 def tests_for(name: str) -> list[str]:
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
-        return sorted((t for t in TESTS if "tests/core/" in t), key=rank)
+        core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)
+        own = [t for t in TESTS if "test_unit[rv64_ooo_prf]" in t]
+        return own + core if MUTATIONS[name][0] == "rv64_ooo_prf.sv" else core
     if MUTATIONS[name][0] == "rv64_bpu.sv" or name.startswith("bp_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _PREDICTOR))
+    if name.startswith(("uart_", "plic_", "device_", "csr_seip")):
+        return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_unit[rv64_uart]", "test_unit[rv64_plic]",
+                                                                    "test_uart", "test_plic")))
     if MUTATIONS[name][0] in ("rv64_dcache.sv", "rv64_dmem.sv", "rv64_biu.sv") or name.startswith("late_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _MEMORY))
     return TESTS

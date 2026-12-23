@@ -22,7 +22,8 @@ One entry per committed instruction, oldest first (program_tb.log_commits):
 
 The first seven are what both cores log today. The last one, and rd >= 32,
 belong to the floating point (check_commits(.., fpu=True)): a proposal for
-the RTL to follow. On rv64_soc's trace ports that is, per retire lane:
+the RTL to follow. On rv64_soc's trace ports that is, for each retire lane
+(lane 1: retire_rd1, retire_fflags1):
 
   retire_rd       6 bits, bit 5 set for an f register (retire_we as today;
                   f0 is an ordinary register, so rd = 32 with retire_we = 1)
