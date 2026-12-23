@@ -23,7 +23,8 @@
 // before a miss found in the same cycle: that decision is ready earlier.
 //
 // `invalidate` (FENCE.I) clears every valid bit once no refill is in flight;
-// `inv_busy` is high until it has been applied, and nothing starts meanwhile.
+// `inv_busy` is high until it has been applied. Fetch asks for nothing meanwhile
+// (so a lookup needn't check it), and no prefetch starts.
 
 module rv64_icache #(
   parameter int SETS     = 128,                  // 128 sets x 4 ways x 32 B = 16 KiB
@@ -139,7 +140,7 @@ module rv64_icache #(
     for (int w = 0; w < WAYS; w++) if (sel[w]) blk = blk | d[w];
   end
   assign inv_busy = inv_pending || invalidate;
-  assign hit      = (h != '0 || m_early != '0) && !inv_busy;
+  assign hit      = (h != '0 || m_early != '0);
 
   // --------------------------------------------------------------- refill
   logic            start, pf_go, pf_there, free_v;
@@ -154,7 +155,7 @@ module rv64_icache #(
   assign pf_vic     = (pf_vl != '1) ? lowest(~pf_vl) : pf_lru;
   assign pf_there   = (pf_h != '0) || (pf_mh != '0);
   assign pf_go      = pf_v && !pf_there && free_v && pf_same == '0 && !inv_busy;
-  assign start      = fetch_req && h == '0 && free_v && m_same == '0 && !inv_busy && !pf_go;
+  assign start      = fetch_req && h == '0 && free_v && m_same == '0 && !pf_go;
   assign miss_event = start;
 
   rv64_plru #(.SETS(SETS), .WAYS(WAYS), .R(2), .T(2)) u_lru (

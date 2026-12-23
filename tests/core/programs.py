@@ -1035,7 +1035,9 @@ def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None) -> str:
         if rng.random() < 0.06:
             b = rng.choice(hot)
             reg = 1 + b % 8
-            visits.append(rng.choice(["patch", "patch", "evict"]))
+            how = rng.choice(["patch", "patch", "evict"])
+            # "evict" needs the old code in the I$ and shows a mistake only at once
+            visits += [how] if how == "patch" else [f"blk{b}", how, f"blk{b}"]
             patches.append(f"blk{b}, {0x13 | reg << 7 | reg << 15 | rng.randrange(2048) << 20:#x}")    # addi
     body = "".join(f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 9)) + f"""
     .balign 8
@@ -1056,8 +1058,9 @@ patch:                               # x13: where to, what
     sw   x15, 0(x14)
     fence.i
 {step}
-evict:                               # the same, but the new code has left the D$: FENCE.I
-    ld   x14, 0(x13)                 # is done soon, perhaps before a refill of the I$
+evict:                               # the same, but the new code has left the D$, and the D$
+    ld   x14, 0(x13)                 # is idle: FENCE.I is done sooner than the refill of the
+                                     # I$ that is under way
     ld   x15, 8(x13)
     addi x13, x13, 16
     sw   x15, 0(x14)
@@ -1065,7 +1068,7 @@ evict:                               # the same, but the new code has left the D
     srli x14, x14, 57
     slli x14, x14, 5
     add  x14, x14, x18
-""" + "    ld   x15, 0(x14)\n    add  x14, x14, x17\n" * 7 + "    j    1f\n    .balign 32\n1:\n" + "    nop\n" * 15 + f"""
+""" + "    ld   x15, 0(x14)\n    add  x14, x14, x17\n" * 7 + "    and  x15, x15, x0\n    beqz x15, 1f\n    .balign 32\n1:\n" + "    nop\n" * 15 + f"""
     fence.i
 {step}
     .balign 32

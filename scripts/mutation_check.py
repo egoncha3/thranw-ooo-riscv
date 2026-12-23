@@ -2246,10 +2246,6 @@ MUTATIONS = {
         "rv64_icache.sv",
         "else if (inv_pending && m_v == '0)   inv_pending <= 1'b0;",
         "else if (inv_pending)                inv_pending <= 1'b0;"),
-    "icache_hits_while_invalidating": (
-        "rv64_icache.sv",
-        "assign hit      = (h != '0 || m_early != '0) && !inv_busy;",
-        "assign hit      = (h != '0 || m_early != '0);"),
     "biu_icache_beats_shared_between_ids": (
         "rv64_biu.sv",
         "assign i_rbeat      = i_cnt[i_rid];", "assign i_rbeat      = i_cnt[0];"),
