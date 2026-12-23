@@ -111,7 +111,9 @@ go somewhere else, and is run again if that was wrong.
 - **Misses** wait in the load-miss queue and write back when their doubleword
   arrives, in any order. Later loads and everything else carry on.
 - **Stores** go to the D$ after commit, in order, from the store queue.
-- **Atomics and uncached accesses** execute when they are the oldest
+- **`FENCE`** (before loads) sits in the issue queue like an atomic, so younger loads wait for it,
+  and is done once it is the oldest instruction: then the older loads have their data.
+- **Atomics, `cbo.*` and uncached accesses** execute when they are the oldest
   instruction and the committed stores have drained. They hold the memory port
   meanwhile. Wrong-path device accesses can't happen.
 

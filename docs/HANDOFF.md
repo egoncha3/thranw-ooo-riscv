@@ -68,8 +68,8 @@ Verilator comes first on `PATH`.
    jump on a wrong path of the OOO core (machine mode, a register with garbage in it) could read a
    device register, a received character say. Never seen; Linux maps devices as not executable. Before a
    board: fault every fetch outside RAM, in `rv64_fetch` and `iss.py`, with a test.
-4. **Devices that write to memory**: caches that notice (or software flushes) and a `FENCE` that
-   does something. Needed for fast storage and network.
+4. **Storage and network.** The core has what a device that accesses memory itself needs (README,
+   "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.
 5. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
@@ -90,7 +90,10 @@ Verilator comes first on `PATH`.
 ## Decisions to keep, unless there's a reason
 
 - The in-order core stays in the project and stays the default.
-- `FENCE` is a no-op: one hart, no other bus master. DMA would change that.
+- Caches don't watch the bus: software cleans and invalidates (Zicbom), as Linux does by itself.
+  Hardware that watches it would pay off with a second core.
+- `FENCE` only holds back later loads. A second core would need more: stores leave the store
+  buffer or queue whenever they can.
 - Misaligned accesses trap; A/D bits are set by software; no PMP entries.
 - OOO: CSR and system instructions run alone. A load that read too early is fetched
   again once it is the oldest instruction, not repaired in place.
