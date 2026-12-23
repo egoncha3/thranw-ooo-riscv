@@ -23,13 +23,14 @@ module rv64_tlb
   output logic        hit,
   output logic [19:0] ppn,          // of the 4 KiB page holding the address
   output logic        r, w, x, u, d,
+  output logic        nc,           // not cached (page-based memory type)
 
   // fill (from the walker)
   input  logic        fill,
   input  logic [26:0] fill_vpn,
   input  logic [1:0]  fill_level,   // 0: 4 KiB, 1: 2 MiB, 2: 1 GiB
   input  logic [19:0] fill_ppn,
-  input  logic        fill_r, fill_w, fill_x, fill_u, fill_d
+  input  logic        fill_r, fill_w, fill_x, fill_u, fill_d, fill_nc
 );
 
   localparam int IW = $clog2(ENTRIES);
@@ -42,6 +43,7 @@ module rv64_tlb
   logic [ENTRIES*2-1:0]  e_level;
   logic [ENTRIES*20-1:0] e_ppn;
   logic [ENTRIES*5-1:0]  e_perm;          // {d, u, x, w, r} per entry
+  logic [ENTRIES-1:0]    e_nc;
   logic [IW-1:0]         next;
 
   // ---- lookup: one-hot match, AND-OR result --------------------------------
@@ -80,6 +82,7 @@ module rv64_tlb
   assign hit = (match != '0);
   assign ppn = ppn_or;
   assign {d, u, x, w, r} = perm_or;
+  assign nc  = ((match & e_nc) != '0);
 
   // ---- fill / flush ---------------------------------------------------------
   always_ff @(posedge clk or negedge rst_n) begin
@@ -103,6 +106,7 @@ module rv64_tlb
           e_level[i*2 +: 2] <= fill_level;
           e_ppn[i*20 +: 20] <= fill_ppn;
           e_perm[i*5 +: 5]  <= {fill_d, fill_u, fill_x, fill_w, fill_r};
+          e_nc[i]           <= fill_nc;
         end
     end
   end

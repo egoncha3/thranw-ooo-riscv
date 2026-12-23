@@ -26,6 +26,7 @@ module rv64_ptw
   input  logic        sum,
   input  logic        mxr,
   input  logic [43:0] satp_ppn,
+  input  logic        pbmte,         // bits 62:61 are the memory type (else reserved)
   output logic        busy,
 
   // PTE reads through the D$
@@ -42,7 +43,8 @@ module rv64_ptw
   output logic [26:0] fill_vpn,
   output logic [1:0]  fill_level,
   output logic [19:0] fill_ppn,
-  output logic        fill_r, fill_w, fill_x, fill_u, fill_d
+  output logic        fill_r, fill_w, fill_x, fill_u, fill_d,
+  output logic        fill_nc        // memory type NC or IO: not cached
 );
 
   localparam logic [1:0] S_IDLE = 2'd0, S_REQ = 2'd1, S_WAIT = 2'd2;
@@ -77,7 +79,10 @@ module rv64_ptw
   assign p_ppn = mem_rdata[53:10];
 
   logic bad, pointer, ptr_fault, next_af, leaf_pf, leaf_misaligned, leaf_af;
-  assign bad       = (mem_rdata[63:54] != 10'b0) || !p_v || (!p_r && p_w);
+  logic [1:0] p_mt;
+  assign p_mt      = mem_rdata[62:61];
+  assign bad       = mem_rdata[63] || (mem_rdata[60:54] != 7'b0) || !p_v || (!p_r && p_w) ||
+                     (p_mt == 2'd3) || (p_mt != 2'd0 && (!pbmte || pointer));
   assign pointer   = !p_r && !p_x;
   assign ptr_fault = (level == 2'd0) || p_d || p_a || p_u;
   // next table outside cacheable RAM (0x8000_0000..0xEFFF_FFFF)
@@ -102,6 +107,7 @@ module rv64_ptw
       fault <= 2'd0;
       fill_vpn <= 27'b0;  fill_level <= 2'd0;  fill_ppn <= 20'b0;
       {fill_r, fill_w, fill_x, fill_u, fill_d} <= 5'b0;
+      fill_nc <= 1'b0;
     end else begin
       done <= 1'b0;
       case (state)
@@ -142,6 +148,7 @@ module rv64_ptw
             fill_level <= level;
             fill_ppn   <= p_ppn[19:0];
             {fill_r, fill_w, fill_x, fill_u, fill_d} <= {p_r, p_w, p_x, p_u, p_d};
+            fill_nc    <= (p_mt != 2'd0);
           end
         end
         default: state <= S_IDLE;

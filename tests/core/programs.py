@@ -218,6 +218,11 @@ def epilogue(fp: bool = False) -> str:
     return EPILOGUE.replace(end, FP_DUMP.lstrip("\n") + end) if fp else EPILOGUE
 
 
+def cbo(op: int, reg: str) -> str:
+    """CBO.INVAL (0), CLEAN (1), FLUSH (2) on the cache line at (reg)."""
+    return f".insn i 0x0F, 2, x0, {reg}, {op}            # cbo.{('inval', 'clean', 'flush')[op]}"
+
+
 def big_offset(rng: random.Random, size: int) -> int:
     """Into the big array: anywhere, or in one of a few sets with more lines than ways."""
     if rng.random() < 0.3:
@@ -280,7 +285,13 @@ ALIAS_KINDS = [            # (name, PTE flag bits, PPN offset from 0x80000, extr
     ("other_u",    PTE_V | PTE_R | PTE_W | PTE_A | PTE_D, 0, 0),  # U bit flipped
     ("other_u_x",  PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D, 0, 0),  # ... executable
     ("beyond_pa",  PTE_V | PTE_R | PTE_W | PTE_A | PTE_D, 0x1_0000_0000 >> 12, 0),
+    # memory types (Svpbmt): valid with menvcfg.PBMTE only, which is 0 unless a program asks
+    ("nc",         PTE_V | PTE_R | PTE_W | PTE_A | PTE_D, 0, 1 << 61),
+    ("io",         PTE_V | PTE_R | PTE_W | PTE_A | PTE_D, 0, 2 << 61),
+    ("mt3",        PTE_V | PTE_R | PTE_W | PTE_A | PTE_D, 0, 3 << 61),      # reserved
+    ("ptr_nc",     PTE_V, 0, 1 << 61),                                      # non-leaf with a type
 ]
+MENV_PBMTE, ENV_CBCFE, ENV_FLUSH, ENV_INVAL = 1 << 62, 0x40, 0x10, 0x30      # menvcfg / senvcfg
 ALIAS = {name: i for i, (name, *_rest) in enumerate(ALIAS_KINDS)}
 
 
@@ -289,7 +300,8 @@ def alias_va(kind: str) -> int:
     return ALIAS_VA + ALIAS[kind] * 0x20_0000
 
 
-def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: int = 0) -> str:
+def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: int = 0,
+                menvcfg: int = 0, senvcfg: int = 0) -> str:
     """M-mode prologue fragment: page tables, satp, then MRET into `mode`
     at paged_body. Uses x5..x10 (the body initialises them afterwards)."""
     u = PTE_U if mode == "U" else 0
@@ -339,10 +351,10 @@ def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: i
     asm += "    la   x6, pt_alias\n"
     for i, (name, flags, ppn_off, high) in enumerate(ALIAS_KINDS):
         if flags & PTE_V and not flags & (PTE_R | PTE_X) and not flags & PTE_W:
-            # non-leaf with A: a page fault. It points at pt_l0, whose entries
-            # are valid leaves (4k), so ignoring the A bit would translate.
+            # non-leaf with A or a memory type: a page fault. It points at pt_l0,
+            # whose entries are valid leaves (4k), so ignoring that would translate.
             asm += (f"    la   x8, pt_l0\n    srli x7, x8, 12\n    slli x7, x7, 10\n"
-                    f"    ori  x7, x7, {flags:#x}\n")
+                    f"    ori  x7, x7, {flags:#x}\n    li   x9, {high:#x}\n    or   x7, x7, x9\n")
         else:
             fl = flags | (u if not name.startswith("other_u") else (PTE_U ^ u)) if flags else 0
             pte = (((ram_ppn + ppn_off) << 10) | fl | high) if flags else 0
@@ -360,6 +372,10 @@ def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: i
     csrw medeleg, x5
     li   x5, {mideleg:#x}
     csrw mideleg, x5
+    li   x5, {menvcfg:#x}
+    csrw menvcfg, x5
+    li   x5, {senvcfg:#x}
+    csrw senvcfg, x5
     csrwi mcounteren, 7
     csrwi scounteren, 7
     li   x5, 0x1800
@@ -635,10 +651,11 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
              "jal", "jalr", "loop", "muldiv", "div_edge", "csr", "trap",
              "fence_i", "sw_irq", "far_load", "far_store",
              "b_r", "b_unary", "b_imm", "amo", "lrsc", "amo_trap", "rvc_mix",
-             "alu_w", "b_w", "muldivw", "alias", "fetch_pf", "sfence", "sstatus_bits"] + (list(FP_KINDS) if fp else []),
+             "alu_w", "b_w", "muldivw", "alias", "fetch_pf", "sfence", "sstatus_bits", "cbo", "fence"]
+            + (list(FP_KINDS) if fp else []),
             weights=[20, 14, 5, 3, 12, 9, 10, 3, 3, 2, 10, 1, 4, 3, 1,
                      2 if irq and irq.get("software") else 0, 5, 5, 8, 4, 4, 5, 3 * atomics, atomics, 4,
-                     10, 5, 5] + ([8, 2, 2, 2] if paged else [0, 0, 0, 0]) +
+                     10, 5, 5] + ([8, 2, 2, 2] if paged else [0, 0, 0, 0]) + [0 if portable else 2, 2] +
             (list(FP_KINDS.values()) if fp else []))[0]
         fwd = lambda: f"L{min(length, i + rng.randint(1, 4))}"  # noqa: E731
 
@@ -784,6 +801,13 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
             ]))
         elif kind == "fence_i":
             items.append("fence.i")
+        elif kind == "fence":
+            items.append(rng.choice(["fence", "fence r, r", "fence w, r", "fence rw, w", "fence.tso", "fence i, ir"]))
+        elif kind == "cbo":
+            # CLEAN and FLUSH change nothing that a program sees. INVAL would, in M mode
+            near = f"addi x28, x31, {rng.randrange(BUF_WORDS * 4)}"
+            far = f"li x28, {big_offset(rng, 1)}\n    add x28, x28, x19"
+            items.append(f"{rng.choice([near, far])}\n    {cbo(rng.choice([0, 1, 2] if paged else [1, 2]), 'x28')}")
         elif kind == "far_load":
             # anywhere in the 16 KiB array: cache misses / evictions
             m, size = rng.choice([("ld", 8), ("lw", 4), ("lwu", 4), ("lh", 2), ("lbu", 1)])
@@ -1081,3 +1105,98 @@ visits:
 """ + "".join(f"    .dword {v}\n" for v in visits + ["9f"]) + "patches:\n" + \
         "".join(f"    .dword {p}\n" for p in patches) + code + "    .balign 8\n9:\n    .option pop\n"
     return wrap(body, rng, paged=paged)
+
+
+def random_device(seed: int, length: int = 160, paged: dict | None = None) -> str:
+    """Buffers shared with a device that copies memory behind the caches, with the
+    protocol that software has to follow, and nothing more: CLEAN before the device reads,
+    INVAL or FLUSH before it writes, FENCE after waiting for it, FLUSH before a buffer is
+    used through an uncached page. Seven buffers of four lines, all in the same cache sets.
+    Loads and stores of every size go on around it. paged: with uncached pages (Svpbmt)."""
+    rng = random.Random(seed)
+    base = [21, 22, 23, 24, 18, 17, 16]                       # x20: the big array, page-aligned
+    regs = [f"x{i}" for i in range(1, 9)]
+    r = lambda: rng.choice(regs)  # noqa: E731
+    loads = [("ld", 8), ("lw", 4), ("lwu", 4), ("lh", 2), ("lhu", 2), ("lb", 1), ("lbu", 1)]
+    stores = [("sd", 8), ("sw", 4), ("sh", 2), ("sb", 1)]
+    nc = alias_va("nc") - 0x8000_0000
+    out = [f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 9)]
+    out.append(f"    li   x9, {WAY - 1}\n    add  x20, x19, x9\n    not  x10, x9\n    and  x20, x20, x10\n"
+               f"    addi x9, x9, 1\n    mv   x{base[0]}, x20\n" +
+               "".join(f"    add  x{b}, x{a}, x9\n" for a, b in zip(base, base[1:])) +
+               f"    li   x13, 0xF0002000\n    li   x15, {nc:#x}\n")
+    dirty = [False] * 7                                       # lines may differ from memory
+    uncached = [False] * 7
+
+    def lines(b: int, op) -> None:
+        for ln in rng.sample(range(4), 4):
+            out.append(f"    addi x12, x{base[b]}, {32 * ln + rng.randrange(32)}\n    {cbo(op() if callable(op) else op, 'x12')}\n")
+
+    def access(b: int, load: bool | None = None, atomic: bool = True) -> None:
+        load = rng.random() < 0.55 if load is None else load
+        m, n = rng.choice(loads if load else stores)
+        off, reg = rng.randrange(0, 128, n), f"x{base[b]}"
+        if uncached[b]:
+            out.append(f"    add  x14, {reg}, x15\n")
+            reg = "x14"
+        elif atomic and not load and rng.random() < 0.15:
+            m, n = rng.choice([("amoadd.d", 8), ("amoxor.w", 4), ("amoswap.d", 8)])
+            out.append(f"    addi x12, {reg}, {off & -n}\n    {m} {r()}, {r()}, (x12)\n")
+            dirty[b] = True
+            return
+        dirty[b] = dirty[b] or not load and not uncached[b]
+        out.append(f"    {m} {r()}, {off}({reg})\n")
+
+    for _ in range(length):
+        kind = rng.choices(["access", "copy", "cbo", "type", "alu", "fence"], [60, 10, 8, 8 if paged else 0, 10, 4])[0]
+        if kind == "access":
+            access(rng.randrange(7))
+        elif kind == "alu":
+            out.append(f"    {rng.choice(['add', 'xor', 'mul', 'sub'])} {r()}, {r()}, {r()}\n")
+        elif kind == "fence":
+            out.append(f"    {rng.choice(['fence', 'fence r, rw', 'fence rw, w', 'fence.tso'])}\n")
+        elif kind == "cbo":                                   # allowed at any time
+            b = rng.randrange(7)
+            out.append(f"    addi x12, x{base[b]}, {rng.randrange(128)}\n    {cbo(rng.choice([1, 2]), 'x12')}\n")
+        elif kind == "type":
+            b = rng.randrange(7)
+            if not uncached[b]:                               # nothing may stay in the cache
+                lines(b, 2)
+                dirty[b], uncached[b] = False, True
+            else:
+                out.append("    fence\n")
+                if rng.random() < 0.5:
+                    lines(b, lambda: rng.choice([0, 2]))
+                uncached[b] = False
+        else:
+            src, dst = rng.sample(range(7), 2)
+            if not uncached[src] and dirty[src]:
+                lines(src, lambda: rng.choice([1, 2]))
+                dirty[src] = False
+            if not uncached[dst]:                             # (what is in it gets overwritten: INVAL will do)
+                lines(dst, lambda: rng.choice([0, 0, 2]))
+                dirty[dst] = False
+            parts = [f"    sd   x{base[src]}, 0(x13)\n", f"    sd   x{base[dst]}, 8(x13)\n"]
+            rng.shuffle(parts)
+            if rng.random() < 0.5:
+                parts.insert(0, "    fence w, o\n")
+            out.extend(parts + ["    li   x12, 16\n    sd   x12, 16(x13)\n"])
+            for _ in range(rng.randint(0, 6)):                # meanwhile: the other buffers; reading the source
+                b = rng.randrange(7)
+                if b not in (src, dst):
+                    access(b)
+                elif b == src and not uncached[b]:
+                    access(b, load=True)
+            out.append(f"    ld   {r()}, 24(x13)\n    {rng.choice(['fence', 'fence i, r', 'fence ir, ir'])}\n")
+            if rng.random() < 0.4 and not uncached[dst]:
+                lines(dst, lambda: rng.choice([0, 2]))
+            for _ in range(rng.randint(0, 4)):                # the new data, at once
+                access(dst, load=True)
+    out.append("    fence\n")
+    for b in range(7):
+        if uncached[b]:
+            lines(b, 2)
+    if paged:
+        paged = {"menvcfg": MENV_PBMTE | ENV_CBCFE | rng.choice([ENV_FLUSH, ENV_INVAL]),
+                 "senvcfg": ENV_CBCFE | rng.choice([ENV_FLUSH, ENV_INVAL]), **paged}
+    return wrap("".join(out), rng, paged=paged)

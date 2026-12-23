@@ -188,6 +188,9 @@ module rv64_fetch
   logic        itlb_hit, it_r, it_w, it_x, it_u, it_d;
   logic [19:0] itlb_ppn;
 
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic it_nc;                                    // (the I$ caches such pages all the same: FENCE.I)
+  /* verilator lint_on UNUSEDSIGNAL */
   rv64_tlb #(.ENTRIES(8)) u_itlb (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -195,13 +198,13 @@ module rv64_fetch
     .vpn        (pc[38:12]),
     .hit        (itlb_hit),
     .ppn        (itlb_ppn),
-    .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d),
+    .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d), .nc (it_nc),
     .fill       (itlb_fill),
     .fill_vpn   (itlb_fill_vpn),
     .fill_level (itlb_fill_level),
     .fill_ppn   (itlb_fill_ppn),
     .fill_r (itlb_fill_perm[0]), .fill_w (itlb_fill_perm[1]), .fill_x (itlb_fill_perm[2]),
-    .fill_u (itlb_fill_perm[3]), .fill_d (itlb_fill_perm[4])
+    .fill_u (itlb_fill_perm[3]), .fill_d (itlb_fill_perm[4]), .fill_nc (1'b0)
   );
 
   logic        canonical, it_ok;

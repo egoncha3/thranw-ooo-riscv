@@ -159,7 +159,7 @@ module rv64_fpga_top #(
     .s_arready (s_arready[1]), .s_rid (s_rid[1]), .s_rdata (s_rdata[1]), .s_rresp (s_rresp[1]),
     .s_rlast (s_rlast[1]), .s_rvalid (s_rvalid[1]), .s_rready (s_rready[1]),
     .reg_addr (c_addr), .reg_we (c_we), .reg_re (c_re), .reg_wdata (c_wdata), .reg_be (c_be),
-    .reg_rdata (c_rdata)
+    .reg_wait (1'b0), .reg_rdata (c_rdata)
   );
 
   rv64_clint u_clint (
@@ -185,7 +185,7 @@ module rv64_fpga_top #(
     .s_arready (s_arready[2]), .s_rid (s_rid[2]), .s_rdata (s_rdata[2]), .s_rresp (s_rresp[2]),
     .s_rlast (s_rlast[2]), .s_rvalid (s_rvalid[2]), .s_rready (s_rready[2]),
     .reg_addr (l_addr), .reg_we (l_we), .reg_re (l_re), .reg_wdata (l_wdata), .reg_be (l_be),
-    .reg_rdata ({56'b0, led})
+    .reg_wait (1'b0), .reg_rdata ({56'b0, led})
   );
 
   always_ff @(posedge clk or negedge rst_n_i) begin

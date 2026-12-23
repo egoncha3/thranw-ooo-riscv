@@ -17,7 +17,10 @@
 // Atomics, uncached accesses and FENCE.I run alone: they wait in M2 until
 // the store buffer and the LMQ are empty, and hold the pipe until done. So
 // device accesses stay in program order with all earlier memory accesses.
-// FENCE needs nothing beyond that on a single hart.
+// So do CBOs, and all accesses to pages that are not cached (m1_nc). FENCE
+// (before loads) waits in M2 until the LMQ is empty: the loads behind it then
+// read memory later than the ones before it. (Not in M1: a load that missed
+// only gives its result once it has left M2.)
 
 module rv64_dmem #(
   parameter int SB_DEPTH = 8,                    // power of two
@@ -39,7 +42,10 @@ module rv64_dmem #(
   input  logic [63:0]   m1_wdata,                // already in byte lanes
   input  logic [7:0]    m1_be,                   // bytes accessed (loads too)
   input  logic          m1_flush,                // FENCE.I
+  input  logic          m1_fence,                // FENCE that later loads wait for
+  input  logic          m1_nc,                   // RAM, but not through the cache
   input  logic          m1_amo,
+  input  logic [1:0]    m1_cbo,                  // (with m1_amo) {write back, invalidate}
   input  logic [4:0]    m1_amo_op,
   input  logic          m1_amo_d,
   output logic          lk_retry,                // the load looking up now is in M2, not M1
@@ -94,21 +100,23 @@ module rv64_dmem #(
 
   // ---------------------------------------------------- classify the M1 access
   logic m1_cacheable, m1_sp, m1_ld, m1_st;
-  assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF);
+  assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF) && !m1_nc;
   assign m1_sp = m1_flush || (m1_req && (m1_amo || !m1_cacheable));
   assign m1_ld = m1_req && !m1_flush && !m1_sp && !m1_we;
   assign m1_st = m1_req && !m1_flush && !m1_sp &&  m1_we;
 
   // ------------------------------------------------------------ M2 registers
   logic            m2_retry;                     // load: look up again
-  logic            m2_sp, m2_sp_done, m2_flush, m2_we, m2_amo, m2_amo_d;
+  logic            m2_sp, m2_sp_done, m2_flush, m2_we, m2_amo, m2_amo_d, m2_fence;
   logic [4:0]      m2_amo_op;
+  logic [1:0]      m2_cbo;
   logic [31:0]     m2_addr;
   logic [63:0]     m2_wdata;
   logic [7:0]      m2_be;
 
   logic sb_full;
-  assign stall = m2_retry || (m2_sp && !m2_sp_done) || (m1_st && sb_full);
+  logic [LMQ-1:0] q_v;                           // load-miss queue entries in use
+  assign stall = m2_retry || (m2_sp && !m2_sp_done) || (m1_st && sb_full) || (m2_fence && q_v != '0);
 
   // ============================================================ store buffer
   logic [SB_DEPTH-1:0][28:0] sb_addr;            // [31:3]
@@ -205,7 +213,7 @@ module rv64_dmem #(
   assign lk_retry     = m2_retry;
 
   // ========================================================= load-miss queue
-  logic [LMQ-1:0]           q_v, q_got;
+  logic [LMQ-1:0]           q_got;
   logic [LMQ-1:0][MW-1:0]   q_mshr;
   logic [LMQ-1:0][1:0]      q_beat;
   logic [LMQ-1:0][7:0]      q_mask;
@@ -276,10 +284,12 @@ module rv64_dmem #(
       m2_lid       <= '0;
       m2_sp        <= 1'b0;
       m2_sp_done   <= 1'b0;
+      m2_fence     <= 1'b0;
       m2_flush     <= 1'b0;
       m2_we        <= 1'b0;
       m2_amo       <= 1'b0;
       m2_amo_op    <= 5'b0;
+      m2_cbo       <= 2'b0;
       m2_amo_d     <= 1'b0;
       m2_addr      <= 32'b0;
       m2_wdata     <= 64'b0;
@@ -291,10 +301,12 @@ module rv64_dmem #(
       if (!stall) begin
         m2_sp        <= m1_sp;
         m2_sp_done   <= 1'b0;
+        m2_fence     <= m1_fence;
         m2_flush     <= m1_flush;
         m2_we        <= m1_we;
         m2_amo       <= m1_amo;
         m2_amo_op    <= m1_amo_op;
+        m2_cbo       <= m1_amo ? m1_cbo : 2'b0;
         m2_amo_d     <= m1_amo_d;
         m2_addr      <= m1_addr;
         m2_wdata     <= m1_wdata;
@@ -343,6 +355,7 @@ module rv64_dmem #(
     .sp_req     (sp_req),
     .sp_flush   (m2_flush),
     .sp_amo     (m2_amo),
+    .sp_cbo     (m2_cbo),
     .sp_we      (m2_we),
     .sp_addr    (m2_addr),
     .sp_wdata   (m2_wdata),

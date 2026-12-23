@@ -50,7 +50,16 @@ module rv64_axi_mem_sim #(
   output logic [1:0]  s_rresp,
   output logic        s_rlast,
   output logic        s_rvalid,
-  input  logic        s_rready
+  input  logic        s_rready,
+
+  // A device that copies dma_n doublewords, some time after dma_go
+  input  logic        dma_go,
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic [31:0] dma_src,
+  input  logic [31:0] dma_dst,
+  /* verilator lint_on UNUSEDSIGNAL */
+  input  logic [15:0] dma_n,
+  output logic        dma_busy
 );
 
   localparam int DEPTH = 1 << ADDR_WIDTH;
@@ -190,6 +199,10 @@ module rv64_axi_mem_sim #(
   assign s_bresp   = 2'b00;
 
   int wsel;
+  logic [ADDR_WIDTH-1:0] c_from, c_to;             // the device
+  logic [15:0]           c_left;
+  logic [4:0]            c_wait;
+  assign dma_busy = (c_left != 16'd0);
   /* verilator lint_off BLKSEQ */
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -199,12 +212,23 @@ module rv64_axi_mem_sim #(
       aw_full <= 1'b0;
       b_full  <= 1'b0;
       d_num = 3'd0;  c_num = 3'd0;  d_beat = 2'd0;
+      c_left <= 16'd0;  c_wait <= 5'd0;  c_from <= '0;  c_to <= '0;
       for (int i = 0; i < NW; i++) begin
         a_v[i] = 1'b0; a_idx[i] = '0; b_v[i] = 1'b0; b_wait[i] = 12'd0;
       end
     end else begin
       // xorshift32; the first cycle after reset loads the seed (never 0)
       lfsr <= (lfsr == 32'b0) ? (seed ^ 32'h9E37_79B9) : lfsr_next;
+
+      if (dma_go) begin
+        c_left <= dma_n;  c_wait <= 5'd20;
+        c_from <= dma_src[ADDR_WIDTH+2:3];  c_to <= dma_dst[ADDR_WIDTH+2:3];
+      end else if (c_wait != 5'd0) begin
+        c_wait <= c_wait - 5'd1;
+      end else if (c_left != 16'd0) begin
+        mem[c_to] <= mem[c_from];
+        c_from <= c_from + 1'b1;  c_to <= c_to + 1'b1;  c_left <= c_left - 16'd1;
+      end
 
       if (aw_wait != 0) aw_wait <= aw_wait - 12'd1;
       if (w_wait != 0)  w_wait  <= w_wait - 12'd1;
