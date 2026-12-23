@@ -12,7 +12,9 @@
 //                        come by on the fill bus, tagged with ld_mshr
 //              neither : no room now (or ld_miss_ok = 0); look up again
 //   store  : a committed store. st_ack = written this cycle. A store that
-//            misses starts a refill and simply stays until it hits.
+//            misses starts a refill and simply stays until it hits. While
+//            it waits, every other cycle looks up one of the stores behind
+//            it (`pf`), to start the refill that one will need.
 //   fill   : every refill beat, as it arrives (for loads that wait)
 //   special: atomics, uncached accesses and the FENCE.I flush, one at a time.
 //            They start once every miss and write-back has finished; the user
@@ -65,6 +67,11 @@ module rv64_dcache #(
   input  logic [63:0]   st_data,                 // in byte lanes
   input  logic [7:0]    st_be,
   output logic          st_ack,
+  input  logic          pf_req,                  // a later store ...
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic [31:0]   pf_addr,
+  /* verilator lint_on UNUSEDSIGNAL */
+  output logic          pf_done,                 // ... whose line is here or on its way
 
   // Refill beats
   output logic          fill_valid,
@@ -157,10 +164,11 @@ module rv64_dcache #(
   logic [26:0]   p0_line, p1_line;
   logic          p1_req, p0_wbh, p1_wbh;          // (wbh: in the write-back queue)
   assign p0_line = ld_addr[31:5];
-  assign p1_line = (state == S_IDLE) ? st_addr[31:5] : sp_addr[31:5];
+  logic          pf_turn;                         // port 1 looks up `pf`, not the store
+  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_turn ? pf_addr[31:5] : st_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
   assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
-  assign p1_req  = (st_req && state == S_IDLE) || (state == S_LOOK);
+  assign p1_req  = ((pf_turn ? pf_req : st_req) && state == S_IDLE) || (state == S_LOOK);
 
   // Per way: tag, valid and dirty bit at each port's set
   logic [WAYS-1:0][TW-1:0] p0_t, p1_t;
@@ -348,11 +356,12 @@ module rv64_dcache #(
 
   // =============================================================== stores
   logic st_hit, st_clash;
-  assign st_hit   = st_req && (state == S_IDLE) && p1_h != '0;
+  assign st_hit   = st_req && !pf_turn && (state == S_IDLE) && p1_h != '0;
   // the bank is taking a refill beat, or a load miss is evicting this line
   assign st_clash = (fill_valid && fill_beat == st_addr[4:3]) ||
                     (go0 && go_idx == p1_idx && (go_way & p1_h) != '0);
   assign st_ack   = st_hit && !st_clash;
+  assign pf_done  = pf_turn && pf_req && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
 
   assign w_st   = st_ack || amo_write;
   assign w_way  = amo_write ? amo_way : p1_h;
@@ -451,6 +460,7 @@ module rv64_dcache #(
       wb_tail    <= '0;
       wb_todo    <= '0;
       unc_sent   <= 1'b0;
+      pf_turn    <= 1'b0;
       f_set      <= '0;
       amo_way    <= '0;
       amo_dw     <= 64'b0;
@@ -460,6 +470,9 @@ module rv64_dcache #(
       sp_wrote   <= 1'b0;
       sp_new     <= 64'b0;
     end else begin
+      // The store's line is on its way, no beat of it yet: time for a later store
+      pf_turn <= (state == S_IDLE) && !pf_turn && st_req && p1_mm && !fill_valid && pf_req;
+
       // ---- write-back queue
       if (wb_push) begin
         for (int i = 0; i < WBS; i++) if (wb_tail == WW'(i)) wb_line[i] <= wb_new;

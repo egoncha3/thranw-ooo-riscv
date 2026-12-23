@@ -65,6 +65,7 @@ module rv64_core
   parameter logic        FPU         = 1'b0,      // F and D extensions
   parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
   parameter int          DC_KB       = 16,
+  parameter int          DC_MSHRS    = 4,         // D$ misses in flight
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
   parameter int          BP_CKPTS    = 16         // branch predictor checkpoints (2^n, >= 4)
@@ -1262,9 +1263,10 @@ module rv64_core
 
   assign m1a_store_data_q = m1a_store_data;
 
-  logic [1:0]        dl_req, dl_sent;
-  logic [1:0][31:0]  dl_addr;
-  logic              dl_rvalid, dl_rid, du_req, du_rvalid, dw_req, dw_burst, dw_sent, dw_ack;
+  logic [DC_MSHRS-1:0]         dl_req, dl_sent;
+  logic [DC_MSHRS-1:0][31:0]   dl_addr;
+  logic [$clog2(DC_MSHRS)-1:0] dl_rid;
+  logic              dl_rvalid, du_req, du_rvalid, dw_req, dw_burst, dw_sent, dw_ack;
   logic [1:0]        dl_rbeat, dw_beat, m2_lid, late_lid;
   logic [31:0]       du_addr, dw_addr;
   logic [7:0]        dw_strb, du_be;
@@ -1295,7 +1297,7 @@ module rv64_core
     else if (m2_late) lq_over[m2_lid] <= m2_over && !m2a_fld;
   end
 
-  rv64_dmem #(.ID_W(13), .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS)) u_dmem (
+  rv64_dmem #(.ID_W(13), .MSHRS(DC_MSHRS), .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS)) u_dmem (
     .clk          (clk),
     .rst_n        (rst_n),
     .m1_req       ((m1a_valid && (m1a_mem_re || m1a_mem_we)) || m1a_ptw),
@@ -1585,7 +1587,7 @@ module rv64_core
   // ===========================================================================
   // Bus interface unit
   // ===========================================================================
-  rv64_biu #(.IMSHRS(IC_MSHRS)) u_biu (
+  rv64_biu #(.MSHRS(DC_MSHRS), .IMSHRS(IC_MSHRS)) u_biu (
     .clk (clk), .rst_n (rst_n),
     .d_req (dl_req), .d_addr (dl_addr), .d_sent (dl_sent),
     .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),

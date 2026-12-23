@@ -32,7 +32,9 @@ async def monitor(dut, seen: Counter) -> None:
         seen["late load overwritten"] += i(m.m2_late) and i(core.m2a_valid) and i(core.m2_over)
         seen["store buffer full"] += i(m.m1_st) and i(m.sb_full)
         seen["store waits for the bank"] += i(c.st_hit) and i(c.st_clash)
-        seen["two misses in flight"] += i(c.m_v) == 3
+        seen["two misses in flight"] += bin(i(c.m_v)).count("1") >= 2
+        seen["refill for a later store"] += i(c.pf_turn) and i(c.go1)
+        seen["later store's line already there or on its way"] += i(c.pf_done) and not i(c.go1)
         seen["store starts a miss"] += i(c.go1) and i(c.state) == 0
         seen["atomic starts a miss"] += i(c.go1) and i(c.state) != 0
         seen["dirty victim"] += i(c.go) and i(c.go_dirty)
