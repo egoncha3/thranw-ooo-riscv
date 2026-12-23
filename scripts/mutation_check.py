@@ -511,9 +511,9 @@ MUTATIONS = {
         '.ld_miss_ok (lmq_free_v && !covered),',
         '.ld_miss_ok (!covered),'),
     "late_load_overwrites_younger": (
-        'rv64_core.sv',
-        "assign lk_wrd  = lk_over ? 5'd0 : lk_rd;",
-        'assign lk_wrd  = lk_rd;'),
+        "rv64_core.sv",
+        "lq_over[m2_lid] <= m2_over;",
+        "lq_over[m2_lid] <= 1'b0;"),
     "late_source_not_waited_for": (
         'rv64_core.sv',
         'assign ex_opwait = (ex0_valid && (pend[ex0_rs1] || pend[ex0_rs2] ||',
@@ -596,9 +596,9 @@ MUTATIONS = {
         'assign q_ck1      = g_ck[gb];',
         'assign q_ck1      = g_ck[ga];'),
     "bp_lane1_recovers_as_lane0": (
-        'rv64_core.sv',
-        'assign bp_rec_ck    = bp_from1 ? ex1_ck    : ex0_ck;',
-        'assign bp_rec_ck    = ex0_ck;'),
+        "rv64_core.sv",
+        "bp_from1 ? ex1_ck    : ex0_ck;",
+        "ex0_ck;"),
     "bp_trap_applies_outcome": (
         'rv64_core.sv',
         'assign bp_rec_apply = mispredict0 && bp_upd_valid;',
@@ -669,17 +669,13 @@ MUTATIONS = {
         'assign d_canon   = (mem_va[63:38] == {26{mem_va[38]}});',
         "assign d_canon   = 1'b1;"),
     "dtlb_hit_perm_not_checked": (
-        'rv64_core.sv',
-        'if (!d_canon || (dtlb_hit && !d_perm_ok) ||',
-        "if (!d_canon || (dtlb_hit && 1'b0) ||"),
+        "rv64_core.sv",
+        "(dtlb_hit && !d_perm_ok))",
+        "(dtlb_hit && 1'b0))"),
     "itlb_hit_perm_not_checked": (
         'rv64_fetch.sv',
         "else if (!it_ok)    f_fault = 2'd2;",
         "else if (1'b0)      f_fault = 2'd2;"),
-    "irq_during_walk": (
-        'rv64_core.sv',
-        'irq_pending && !div_active && !ptw_busy;',
-        'irq_pending && !div_active;'),
     "sret_always_to_s": (
         'rv64_csr.sv',
         "priv    <= {1'b0, st_spp};",
@@ -820,8 +816,8 @@ MUTATIONS = {
         "assign v0 = lvt[ra0] ? bank1[ra0] : bank0[ra0];", "assign v0 = bank0[ra0];"),
     "hold_without_operand_capture": (
         "rv64_core.sv",
-        "      ex0_rs1_data <= ex0_rs1_val;\n      ex0_rs2_data <= ex0_rs2_val;\n      ex1_rs1_data <= ex1_rs1_val;",
-        "      ex1_rs1_data <= ex1_rs1_val;"),
+        "      ex0_rs1_data <= ex0_rs1_keep;\n",
+        ""),
     "store_data_not_forwarded": (
         "rv64_core.sv",
         "m1a_store_data <= ex0_rs2_val;", "m1a_store_data <= ex0_rs2_data;"),
@@ -843,9 +839,9 @@ MUTATIONS = {
         "rv64_core.sv",
         "q_valid1 && b_pipe1 && !b_raw_on_a", "q_valid1 && !b_raw_on_a"),
     "div_no_stall": (
-        'rv64_core.sv',
-        '(ex0_div && !div_ready)',
-        "(1'b0)"),
+        "rv64_core.sv",
+        "assign div_wait = ex0_div && !div_ready;",
+        "assign div_wait = 1'b0;"),
     "dcache_miss_no_stall": (
         'rv64_dmem.sv',
         'assign stall = m2_retry || (m2_sp && !m2_sp_done)',
@@ -860,10 +856,12 @@ MUTATIONS = {
         "assign commit1        = ex1_valid && commit0;"),
     "lane1_mispredict_ignored": (
         "rv64_core.sv",
-        "assign mispredict1    = go && !ex0_refetch && !ex0_itlb && ex1_valid && ex1_pt && !lane0_redirect;", "assign mispredict1    = 1'b0;"),
+        "assign mispredict1    = go && !ex0_refetch && ex1_valid && ex1_pt && !lane0_redirect;",
+        "assign mispredict1    = 1'b0;"),
     "instret_counts_lane0_only": (
         "rv64_core.sv",
-        ".instret_inc     ({1'b0, commit0} + {1'b0, commit1}),", ".instret_inc     ({1'b0, commit0}),"),
+        "({commit1, commit0 && !commit1}),",
+        "({1'b0, commit0}),"),
     # --------------------------------------------------------- fetch / RVC
     "fetch_overfills_buffer": (
         "rv64_fetch.sv",
@@ -904,9 +902,9 @@ MUTATIONS = {
         "assign ex0_seq      = ex0_pc + (ex0_c ? 64'd2 : 64'd4);",
         "assign ex0_seq      = ex0_pc + 64'd4;"),
     "refetch_executes": (
-        'rv64_core.sv',
-        'assign commit0        = ex_adv && ex0_valid && !ex_busy && !trap_take && !ex0_refetch &&',
-        'assign commit0        = ex_adv && ex0_valid && !ex_busy && !trap_take &&'),
+        "rv64_core.sv",
+        "!x_fail && !ex0_refetch;",
+        "!x_fail;"),
     "rvc_lw_offset_wrong": (
         "rv64_rvc_expand.sv",
         "assign uimm_lw     = {5'b0, c[5], c[12:10], c[6], 2'b00};",
@@ -933,7 +931,8 @@ MUTATIONS = {
     # ------------------------------------------------------------- control
     "no_branch_flush": (
         "rv64_core.sv",
-        "assign ex_redirect = lane0_redirect || mispredict1;", "assign ex_redirect = 1'b0;"),
+        "assign ex_redirect = lane0_redirect || mispredict1 ||",
+        "assign ex_redirect = 1'b0 ||"),
     "jalr_keeps_lsb": (
         'rv64_core.sv',
         "(mem_va & ~64'd1)",
@@ -1071,7 +1070,8 @@ MUTATIONS = {
         "      m1a_valid      <= commit0;", "      m1a_valid      <= ex0_valid && !ex_busy;"),
     "mepc_off_by_four": (
         "rv64_core.sv",
-        ".trap_pc         (ex0_pc),", ".trap_pc         (ex0_pc + 32'd4),"),
+        "trap_pc    = exc_q ? x_pc : ex0_pc;",
+        "trap_pc    = exc_q ? x_pc + 64'd4 : ex0_pc;"),
     "csr_src_not_forwarded": (
         'rv64_core.sv',
         "{59'b0, ex0_inst[19:15]} : ex0_rs1_val;",
@@ -1080,13 +1080,13 @@ MUTATIONS = {
         "rv64_core.sv",
         "|| (ex0_inst[19:15] != 5'd0);", "|| 1'b1;"),
     "instret_counts_traps": (
-        'rv64_core.sv',
-        'assign commit0        = ex_adv && ex0_valid && !ex_busy && !trap_take && !ex0_refetch &&',
-        'assign commit0        = ex_adv && ex0_valid && !ex_busy && !ex0_refetch &&'),
+        "rv64_core.sv",
+        "assign commit0        = ex_adv && ex0_valid && !irq_take &&",
+        "assign commit0        = ex_adv && ex0_valid &&"),
     "minstret_write_drops_lane1": (
-        'rv64_csr.sv',
-        "12'hB02: minstret <= wdata + (inhibit_ir ? 64'd0 : 64'(instret_inc - 2'd1));",
-        "12'hB02: minstret <= wdata;"),
+        "rv64_csr.sv",
+        "(!inhibit_ir && instret_inc[1]) ? wdata_p1 : wdata;",
+        "wdata;"),
     "mret_keeps_mie": (
         'rv64_csr.sv',
         'st_mie  <= st_mpie;',
@@ -1114,19 +1114,89 @@ MUTATIONS = {
     # An exception is taken a cycle after it was found; a load or store that
     # redirects waits until its own checks have passed
     "exc_commits_before_trap": (
-        "rv64_core.sv", "|| exc_early);", ");"),
-    "exc_flag_not_cleared": (
-        "rv64_core.sv", "exc_q <= 1'b0;                               //", "exc_q <= exc_q;                              //"),
+        "rv64_core.sv",
+        "!x_fail && !ex0_refetch;",
+        "!x_walk && !ex0_refetch;"),
     "ldst_stale_prediction_missed": (
-        "rv64_core.sv", "assign chk_need = ex0_pt || (ex1_valid && ex1_pt);", "assign chk_need = 1'b0;"),
+        "rv64_core.sv",
+        "&& !chk_q && (ex0_pt || (ex1_valid && ex1_pt));",
+        "&& !chk_q && 1'b0;"),
     "ldst_beside_stale_prediction": (
-        "rv64_core.sv", "assign chk_need = ex0_pt || (ex1_valid && ex1_pt);", "assign chk_need = ex0_pt;"),
+        "rv64_core.sv",
+        "&& !chk_q && (ex0_pt || (ex1_valid && ex1_pt));",
+        "&& !chk_q && ex0_pt;"),
     "ldst_check_kept_for_next": (
-        "rv64_core.sv", "      chk_q <= 1'b0;\n    end else if (ex_adv", "    end else if (ex_adv"),
-    "ldst_check_passes_during_walk": (
-        "rv64_core.sv", "ex0_mem && !exc && !d_wait;", "ex0_mem && !exc;"),
-    "irq_over_exception_keeps_cause": (
-        "rv64_core.sv", "(irq_sel ? irq_cause : exc_cause),  //", "(exc_q ? exc_cause : irq_cause),  //"),
+        "rv64_core.sv",
+        "chk_q  <= ex_adv && ex0_valid && chk_wait;",
+        "chk_q  <= chk_q || (ex_adv && ex0_valid && chk_wait);"),
+    "late_overwritten_stays_pending": (
+        "rv64_core.sv",
+        "if (m2_late && !m2a_ptw && m2_over) ",
+        "if (1'b0) "),
+    "issue_during_walk": (
+        "rv64_core.sv",
+        "!ex_hold && !walking;",
+        "!ex_hold;"),
+    "late_load_data_not_captured": (
+        "rv64_core.sv",
+        "assign ex0_rs1_keep = (snoop && ex0_rs1 != 5'd0 && late_rd == ex0_rs1) ? late_val : ex0_rs1_val;",
+        "assign ex0_rs1_keep = ex0_rs1_val;"),
+    "late_load_data_captured_for_x0": (
+        "rv64_core.sv",
+        "assign ex0_rs1_keep = (snoop && ex0_rs1 != 5'd0 &&",
+        "assign ex0_rs1_keep = (snoop &&"),
+    "operand_from_m2_kept_too_long": (
+        "rv64_core.sv",
+        "ex0_rs1_late <= ex0_rs1_late && mem_stall;",
+        "ex0_rs1_late <= ex0_rs1_late;"),
+    "operand_from_m2_dropped_on_stall": (
+        "rv64_core.sv",
+        "ex0_rs1_late <= ex0_rs1_late && mem_stall;",
+        "ex0_rs1_late <= 1'b0;"),
+    "forward_late_over_younger": (
+        "rv64_forward_unit.sv",
+        "assign late = h_m2a && m2a_late && !h_m1b && !h_m1a && !h_m2b;",
+        "assign late = h_m2a && m2a_late;"),
+    "late_load_not_forwarded_lane1": (
+        "rv64_core.sv",
+        "assign n_wbb_val  = take1 ? late_val : m2b_result;",
+        "assign n_wbb_val  = m2b_result;"),
+    "failed_ldst_no_flush": (
+        "rv64_core.sv",
+        "|| x_fail || x_redirect;",
+        "|| x_redirect;"),
+    "fetch_walk_no_redirect": (
+        "rv64_core.sv",
+        "assign x_redirect = exc_q || (ptw_done && x_fetch);",
+        "assign x_redirect = exc_q;"),
+    "walk_fault_store_as_load": (
+        "rv64_core.sv",
+        "2'b10:   x_code <= x_store ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;",
+        "2'b10:   x_code <= CAUSE_LOAD_PAGE;"),
+    "walk_recovers_wrong_checkpoint": (
+        "rv64_core.sv",
+        "!ex0_valid ? x_ck    : bp_from1",
+        "bp_from1"),
+    "redirect_does_not_empty_ex": (
+        "rv64_core.sv",
+        "assign ex0_valid = ex0_v && !redirect_q;",
+        "assign ex0_valid = ex0_v;"),
+    "dropped_instruction_survives_stall": (
+        "rv64_core.sv",
+        "      ex0_v        <= ex0_valid;\n",
+        ""),
+    "issue_during_redirect": (
+        "rv64_core.sv",
+        "assign issue_a   = pop_a && !redirect_q;",
+        "assign issue_a   = pop_a;"),
+    "ldst_commits_before_walk": (
+        "rv64_core.sv",
+        "!x_fail && !ex0_refetch;",
+        "!x_exc && !ex0_refetch;"),
+    "mcountinhibit_write_drops_lane1": (
+        "rv64_csr.sv",
+        "2'b11:   minstret <= minstret_p2;",
+        "2'b11:   minstret <= minstret_p1;"),
     "fencei_no_flush": (
         "rv64_core.sv",
         "assign fencei_take = go && ex0_fencei;",
@@ -1147,12 +1217,13 @@ MUTATIONS = {
         'assign pending = mip_r & mie_bits;',
         'assign pending = mip_r;'),
     "irq_during_divide": (
-        'rv64_core.sv',
-        'irq_pending && !div_active && !ptw_busy;',
-        'irq_pending && !ptw_busy;'),
+        "rv64_core.sv",
+        "irq_pending && !div_active;",
+        "irq_pending;"),
     "irq_mepc_skips_instruction": (
         "rv64_core.sv",
-        ".trap_pc         (ex0_pc),", ".trap_pc         (irq_take ? ex0_pc + 32'd4 : ex0_pc),"),
+        "trap_pc    = exc_q ? x_pc : ex0_pc;",
+        "trap_pc    = exc_q ? x_pc : ex0_pc + 64'd4;"),
     "irq_priority_swapped": (
         'rv64_csr.sv',
         "if      (m_int[11]) irq_cause = {1'b1, 63'd11};",

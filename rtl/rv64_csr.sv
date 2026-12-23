@@ -2,8 +2,8 @@
 //
 // Accessed from EX, which is the commit point of the pipeline: an
 // instruction in EX either traps there or is guaranteed to complete, so CSR
-// writes, trap entry, MRET and SRET all happen when the instruction leaves
-// EX.
+// writes, MRET, SRET and interrupts happen when the instruction leaves EX. The
+// in-order core enters an exception's trap one cycle later, from saved registers.
 //
 // Implemented CSRs (others are illegal):
 //   Machine:    misa, mvendorid, marchid, mimpid, mhartid, mconfigptr (RO)
@@ -109,6 +109,13 @@ module rv64_csr
   assign mepc_o      = mepc;
   assign sepc_o      = sepc;
   assign minstret_lo = minstret[31:0];
+
+  // How many instructions commit is known late: the sums are ready by then.
+  // (keep: else Yosys turns this back into one adder behind the choice)
+  (* keep *) logic [63:0] minstret_p1, minstret_p2, wdata_p1;
+  assign minstret_p1 = minstret + 64'd1;
+  assign minstret_p2 = minstret + 64'd2;
+  assign wdata_p1    = wdata + 64'd1;
   assign priv_o      = priv;
   assign mpp_o       = st_mpp;
   assign mprv_o      = st_mprv;
@@ -258,7 +265,8 @@ module rv64_csr
     end else begin
       // Free-running counters; an explicit CSR write below takes priority
       if (!inhibit_cy) mcycle   <= mcycle + 64'd1;
-      if (!inhibit_ir)                    minstret <= minstret + 64'(instret_inc);
+      if (!inhibit_ir)                    minstret <= instret_inc[1] ? minstret_p2 :
+                                                      instret_inc[0] ? minstret_p1 : minstret;
       if (!inhibit_h3 && mispredict_inc)  mhpm3    <= mhpm3 + 64'd1;
       if (!inhibit_h4 && icache_miss_inc) mhpm4    <= mhpm4 + 64'd1;
       if (!inhibit_h5 && dcache_miss_inc) mhpm5    <= mhpm5 + 64'd1;
@@ -349,8 +357,11 @@ module rv64_csr
             inhibit_ir <= wdata[2];
             // The writer (lane 0) counts under the old setting, a younger
             // lane-1 instruction in the same cycle under the new one.
-            minstret   <= minstret + (inhibit_ir ? 64'd0 : 64'd1)
-                                   + (wdata[2]   ? 64'd0 : 64'(instret_inc - 2'd1));
+            case ({!inhibit_ir, !wdata[2] && instret_inc[1]})
+              2'b11:   minstret <= minstret_p2;
+              2'b00:   minstret <= minstret;
+              default: minstret <= minstret_p1;
+            endcase
             inhibit_h3 <= wdata[3];
             inhibit_h4 <= wdata[4];
             inhibit_h5 <= wdata[5];
@@ -359,7 +370,7 @@ module rv64_csr
           12'hB00: mcycle   <= wdata;
           // The writing instruction (lane 0) doesn't count itself, but a
           // younger lane-1 instruction committing in the same cycle does.
-          12'hB02: minstret <= wdata + (inhibit_ir ? 64'd0 : 64'(instret_inc - 2'd1));
+          12'hB02: minstret <= (!inhibit_ir && instret_inc[1]) ? wdata_p1 : wdata;
           12'hB03: mhpm3    <= wdata;
           12'hB04: mhpm4    <= wdata;
           12'hB05: mhpm5    <= wdata;

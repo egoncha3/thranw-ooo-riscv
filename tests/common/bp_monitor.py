@@ -88,6 +88,7 @@ async def monitor(dut, seen: Counter) -> None:
     core = dut.g_ino.u_core
     g = Groups(core.u_fetch)
     expect = None
+    recovery = None                                      # (carried out a cycle after EX found it)
 
     def i(h):
         return int(h.value)
@@ -101,6 +102,7 @@ async def monitor(dut, seen: Counter) -> None:
             got = g.state()
             assert got == expect[0], f"{expect[1]}: predictor state {got}, expected {expect[0]}"
             expect = None
+        expect, recovery = recovery, None
         for lane, valid, pc, ck, after in (
                 (0, core.ex0_valid, core.ex0_pc, core.ex0_ck, core.ex0_after),
                 (1, core.ex1_valid, core.ex1_pc, core.ex1_ck, core.ex1_after)):
@@ -108,9 +110,14 @@ async def monitor(dut, seen: Counter) -> None:
                 seen["after"] += g.check(i(pc), i(ck), i(after), f"lane {lane}")
                 seen["instructions"] += 1
         if i(core.ex_redirect):
-            # lane 0 unless only lane 1 redirects
-            one = not i(core.lane0_redirect)
-            ck = i(core.ex1_ck if one else core.ex0_ck)
+            # EX empty: the end of a walk, or a trap found earlier. Otherwise lane 0
+            # unless only lane 1 redirects
+            x = not i(core.ex0_valid)
+            one = not x and not i(core.lane0_redirect) and not i(core.x_fail)
+            pc, ck, after = (core.x_pc, core.x_ck, core.x_after) if x else \
+                (core.ex1_pc, core.ex1_ck, core.ex1_after) if one else \
+                (core.ex0_pc, core.ex0_ck, core.ex0_after)
+            ck = i(ck)
             seen["redirect lane 1" if one else "redirect lane 0"] += 1
             if one and g.groups[ck][2] != g.groups[i(core.ex0_ck)][2]:
                 seen["lane 1 in another group"] += 1
@@ -119,8 +126,8 @@ async def monitor(dut, seen: Counter) -> None:
                 kind = "branch" if i(core.ex0_branch) else "jalr" if i(core.ex0_jalr) else \
                     "jal" if i(core.ex0_jal) else None
                 jump = kind and (kind, i(core.jump_taken), i(core.ex0_rd), i(core.ex0_rs1))
-            expect = (g.recovered(ck, i(core.ex1_after if one else core.ex0_after), jump, seen),
-                      f"recovery at pc={i(core.ex1_pc if one else core.ex0_pc):#x}")
+            recovery = (g.recovered(ck, i(after), jump, seen),
+                        f"recovery at pc={i(pc):#x}")
         pushed = g.push(seen)
         if expect is None:                               # (push never coincides with a redirect)
             expect = pushed

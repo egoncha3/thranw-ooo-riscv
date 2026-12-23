@@ -23,29 +23,41 @@ side by side; results go to `fpga/build/report.md`.
 ## v7, first look
 
 Whole SoC, Yosys 0.72. The clock is nextpnr-ecp5 0.6's after routing (`--router
-router2`), seeds 2 and 3.
+router2`), seeds 2, 3 and 4.
 
 | | In-order | Out-of-order |
 |---|---:|---:|
-| Xilinx LUT | 25,227 | about 97,000 (sum of the modules) |
-| FF | 6,860 | about 23,400 |
+| Xilinx LUT | 25,743 | about 97,000 (sum of the modules) |
+| FF | 7,105 | about 23,400 |
 | DSP48E1 / BRAM | 16 / 16 | same units |
-| ECP5 logic cells (LFE5U-85F) | 50,555 of 83,640 | not measured |
-| ECP5 clock, routed | 19.5 / 19.6 MHz | not measured |
+| ECP5 logic cells (LFE5U-85F) | 53,058 of 83,640 | not measured |
+| ECP5 clock, routed | 22.2 / 20.7 / 21.6 MHz | not measured |
 
 `rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
 target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
 16,441 -> 2,006 LUTs (in-order), with the same cycles. The in-order SoC was 43,070
 LUTs before (80,564 ECP5 cells).
 
-The clock was 11.4 / 10.8 MHz before these changes, which cost practically no cycles
-(benchmarks within 0.1%):
+The clock went up in two steps (seeds 2 and 3 each time). From 11.4 / 10.8 to
+19.5 / 19.6 MHz, for practically no cycles (benchmarks within 0.1%):
 - packed arrays indexed with a variable no longer turn into multipliers (11 of the 12
   in the SoC were that, one in the middle of the critical path)
 - exceptions are taken from a register, a cycle after they are found
 - loads and stores have their own address adder instead of the whole ALU
 - the parcel buffer has 16 entries, so fetch needn't know what ID takes this cycle
 - the redirect no longer gates work that it throws away anyway
+
+Then to 22.2 / 20.7 MHz with one more stage in the redirect. It costs a third bubble
+per mispredict: 2% more cycles over the C kernels, 8% on qsort, nothing on the memory
+kernels.
+- a redirect found in EX is carried out from a register
+- operands are forwarded at the end of ID instead of the start of EX
+- a load or store that fails its address check is dropped and fetched again, instead of
+  stalling EX and ID
+
+What limits it now, all within a few percent of each other: fetch buffer -> align ->
+RVC expand -> decode -> issue in ID; and, in M1, load address -> store buffer match
+(`covered`) -> D$ miss -> `st_clash` -> D$ write enable. About 88% of each path is routing.
 
 Little else has been tuned for an FPGA since v4, and it shows. Where the
 out-of-order core's logic goes (LUTs, Xilinx, by module):

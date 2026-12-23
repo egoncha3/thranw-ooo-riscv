@@ -30,26 +30,26 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 637 | 35 (31 OOO-only, 4 known) |
-| Out-of-order | 645 | 27 (23 in-order-only, 4 known) |
+| In-order | 642 | 35 (31 OOO-only, 4 known) |
+| Out-of-order | 649 | 28 (24 in-order-only, 4 known) |
 
-From full runs. After them, one line of `rv64_fetch` was rewritten for Icarus and one
-directed test extended; a 105-test subset per core then gave identical cycles.
+From full runs of 637 and 645, plus the 5 and 4 tests that surviving mutants led to
+afterwards (the in-order core's own tests were all run again with them).
 
 If the build fails with `clearEvalNeeded is not a member of VerilatedVpi`, an old
 Verilator comes first on `PATH`.
 
 ## Where things stand
 
-- Both cores pass everything. 307 injected bugs, 307 caught. The 108 in
-  `rv64_core`, `_fetch`, `_bpu`, `_tlb`, `_dmem` and `_icache` were run after the clock
-  speed work, the others before the `rv64_fetch` rewrite.
+- Both cores pass everything. 320 injected bugs, all caught. The 98 in `rv64_core`,
+  `_forward_unit` and `_csr` were run after the redirect became registered, the others
+  before.
 - Last feature finished: speculative loads in the OOO core. Since then: `rv64_fetch`
   keeps PC and target once per fetch group (16,441 -> 2,006 LUTs, same cycles).
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- **Weak spot: FPGA.** Little has been tuned for one since v4. In-order SoC 25,227
-  Xilinx LUTs and 19.5 MHz on ECP5 (routed); OOO about 97,000
+- **Weak spot: FPGA.** Little has been tuned for one since v4. In-order SoC 25,743
+  Xilinx LUTs and about 21.5 MHz on ECP5 (routed); OOO about 97,000
   LUTs, clock never measured. Neither has run on a board. Details: `fpga/README.md`.
 - Icarus has only run a subset of v7. `MUL_LATENCY=1` passes the directed,
   random and timing tests.
@@ -61,9 +61,11 @@ Verilator comes first on `PATH`.
 2. **Payload arrays in `rv64_ooo_core`** (part of its 22,000). They have two write
    ports; split them into odd and even ROB entries so each bank has one.
 3. **Clock speed.** The in-order core went from about 11 to about 19.5 MHz without
-   costing cycles. What is left is real work in one cycle: forwarding -> ALU / branch
-   compare -> redirect -> fetch, and forwarding -> address -> D-TLB -> stall -> issue.
-   Next: a pipeline stage (register the redirect: 3 bubbles per mispredict, not 2).
+   costing cycles, then to about 21.5 with a registered redirect (3 bubbles per
+   mispredict, not 2: 2% more cycles). Next, both needed for much more: let a load that
+   misses beside a store hit not decide the store's D$ write in the same cycle
+   (`st_clash`; shared with the OOO core), and split ID into align/expand and
+   decode/issue (another bubble per mispredict, about 2% more cycles again).
    `rv64_ooo_rename`, `rv64_ooo_iq` and `rv64_ooo_lsu` still have the accidental
    multipliers (see Lessons).
    In the OOO core expect select + register read, and decode + rename, to need

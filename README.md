@@ -34,7 +34,7 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
-make mutation          # inject 307 realistic bugs, check every one is caught
+make mutation          # inject 320 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -70,8 +70,8 @@ instruction is compared with the reference ISS (see Verification).
 |---|---:|---|
 | Unit (ALU incl. W/B forms, LVT regfile, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive, branch predictor vs model) | 9 | pass |
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings, expansion) | 2 | pass |
-| Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 44 | pass |
-| Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk) | 16 | pass |
+| Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
+| Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
 | Interrupt programs | 3 | pass |
 | Swept corner cases: an interrupt in every cycle around a wrongly predicted jump (6 kinds) and around atomic / device accesses (2); a branch resolving in every cycle of a wrong-path page walk (3) | 11 | pass |
 | Random programs vs reference ISS (incl. cache misses, AMOs, LR/SC, explicit RVC) | 40 | pass |
@@ -80,7 +80,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory stress: random loads, stores and atomics of every size to 8 lines of two cache sets, on fast and slow memories | 18 | pass |
 | Memory order: random loads, stores and atomics to overlapping locations, with late addresses and data | 18 | pass |
 | Memory corner cases (every one must occur), hit under miss, store miss | 3 | pass |
-| Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch) | 20 | pass |
+| Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch, instruction page walks) | 22 | pass |
 | Cache checks | 4 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
 | Out-of-order core only: timing, 12 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 31 | pass |
@@ -89,10 +89,10 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `p` env: `rv64ui` `rv64um` `rv64ua` `rv64uc` `rv64mi` `rv64si` `rv64uzba` `rv64uzbb` `rv64uzbs` | 149 (+3 skipped) | pass |
 | riscv-tests `v` env (Sv39, demand paging): the 7 user suites | 127 (+1 skipped) | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
-| Mutation check | 307/307 bugs caught (99 in the out-of-order modules) | |
+| Mutation check | 320/320 bugs caught (99 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
-  out-of-order core, and the other way round (23 tests there, 31 here).
+  out-of-order core, and the other way round (24 tests there, 31 here).
 - **Memory latency:** correctness tests run with a random 0–6 cycle wait
   before every AXI handshake (seeded per test); some add a fixed 10-40.
 - **Configurations:** the out-of-order core also passes random, paged,
@@ -124,29 +124,29 @@ zero-wait memory. Cycles:
 
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup |
 |---|---:|---:|---:|---:|---:|
-| matmul 16×16 | 31444 | 1.02 | 17371 | 1.85 | 1.81x |
-| quicksort 512 | 52765 | 1.11 | 48825 | 1.20 | 1.08x |
-| CRC32 2 KiB | 98329 | 1.54 | 90141 | 1.68 | 1.09x |
-| sieve 4096 | 56211 | 1.22 | 38764 | 1.76 | 1.45x |
+| matmul 16×16 | 31735 | 1.01 | 17371 | 1.85 | 1.83x |
+| quicksort 512 | 57121 | 1.03 | 48825 | 1.20 | 1.17x |
+| CRC32 2 KiB | 98334 | 1.54 | 90141 | 1.68 | 1.09x |
+| sieve 4096 | 57099 | 1.20 | 38764 | 1.76 | 1.47x |
 
 Memory kernels (`bench/membench.c`: arrays larger than the D$, 30 cycles
 before each read reaches the bus):
 
 | Kernel | v6 (blocking cache) | In-order | Out-of-order | Speedup |
 |---|---:|---:|---:|---:|
-| triad | 95945 | 38803 | 25863 | 1.50x |
-| copy | 67663 | 25840 | 21202 | 1.22x |
-| stride | 23984 | 11038 | 5933 | 1.86x |
-| chase | 36918 | 34118 | 34968 | 0.98x |
-| update | 70265 | 39956 | 27819 | 1.44x |
-| histogram | - | 35124 | 24855 | 1.41x |
-| scatter | - | 78035 | 77891 | 1.00x |
+| triad | 95945 | 38842 | 25881 | 1.50x |
+| copy | 67663 | 25811 | 21202 | 1.22x |
+| stride | 23984 | 11044 | 5932 | 1.86x |
+| chase | 36918 | 34085 | 34930 | 0.98x |
+| update | 70265 | 39968 | 27818 | 1.44x |
+| histogram | - | 35099 | 24855 | 1.41x |
+| scatter | - | 78000 | 77854 | 1.00x |
 
 - The in-order core gains nothing on cached code from the new memory pipe,
   and loses nothing either; it's 1.1-2.6x faster when loads and stores miss.
 - The out-of-order core gains most where the in-order one stalls on
   load-use, multiply and pairing rules (matmul, sieve). qsort is limited by
-  mispredicted branches, which cost it a cycle more; chase is one long chain
+  mispredicted branches; chase is one long chain
   of dependent misses that nothing can hide. histogram and scatter compute
   store addresses from loaded values: histogram gains from loads that run ahead
   of such stores, scatter is limited by its stores, which all miss.
@@ -216,30 +216,37 @@ before each read reaches the bus):
   - the first isn't a trap/MRET/SRET/SFENCE.VMA/FENCE.I/refetch/fetch fault
 - **Late results:** loads, AMOs and (with `MUL_LATENCY=2`) multiplies produce
   their value in M2. An instruction that needs it waits one cycle in ID while
-  the producer is in EX, then gets it forwarded from M2.
+  the producer is in EX, then picks it up from M2 in EX.
+- ID also waits while a redirect is being carried out and during a page walk.
 
 ### Forwarding and register file
-- All 4 EX operands forward from both lanes of M1, M2 and WB (6 sources,
-  youngest first). M1 lane 0 is skipped for late results.
-- While EX is held (divide or D$ miss), ID/EX keeps capturing forwarded
-  values. A divide only latches its operands once the D$ is not stalling,
-  so a late operand is final when it does.
+- Forwarding is decided in ID, one cycle ahead: all 4 operands come from both
+  lanes of EX, M1 and M2 (6 sources, youngest first) or the register file, and EX
+  starts with them in registers. The one exception is a late result that is in M2
+  just then: a flag set in ID makes EX take it from there.
+- An instruction held in EX (divide or D$ miss) keeps its operands, and captures
+  the data of a missed load when it arrives. A divide only latches its operands
+  once the D$ is not stalling, so a late operand is final when it does.
 - **LVT register file:** one 32×64 bank per write port (4 read ports each)
   plus a live-value table saying which bank has the newest copy. Write-through
   from both ports; port 1 (the younger lane) wins a same-register conflict.
 
 ### Control and precise traps
-- Every prediction is checked in EX, and a wrong one costs 2 bubbles. Traps,
-  MRET, SRET, FENCE.I, SFENCE.VMA, satp writes and refetches redirect from
+- Every prediction is checked in EX, and a wrong one costs 3 bubbles: the redirect
+  goes through a register before it reaches fetch and the predictor, and what
+  entered EX in that cycle is dropped. Traps, MRET, SRET, FENCE.I, SFENCE.VMA,
+  satp writes and refetches redirect the same way from
   lane 0. A taken prediction on a lane-1 instruction redirects and evicts
   that BTB entry.
 - EX is the commit point. Everything past EX completes, so M1/M2 never
   squash. Lane 0 detects all exceptions (including AMO address faults) and
   takes interrupts. Any lane-0 redirect squashes lane 1.
-- An exception is found in one cycle and taken in the next, from a register, so
-  the address checks don't reach the redirect: 3 bubbles instead of 2. Loads and
-  stores normally commit in the cycle they are checked. Only when one also has to
-  redirect (a stale prediction on it, or on lane 1 beside it) does it wait a cycle.
+- An instruction that raises an exception or misses in a TLB is dropped from EX,
+  with everything behind it. The trap (one cycle later) or the page walk works from
+  saved registers, so the address checks don't reach the stall or the trap logic.
+  Loads and stores normally commit in the cycle they are checked. Only when one also
+  has to redirect (a stale prediction on it, or on lane 1 beside it) does it wait a
+  cycle.
 
 ### Predictor state and checkpoints
 - Global history and the return stack are purely speculative: they advance as
@@ -269,7 +276,7 @@ before each read reaches the bus):
   `pc` for the I$ tag compare (the I$ is indexed by the untranslated
   `pc[11:0]`, so it is VIPT). A permission failure or a non-canonical `pc`
   pushes a page-fault parcel; a miss pushes a "walk" parcel.
-- **D-TLB** (in EX, on the ALU address): same structure. EX is the commit
+- **D-TLB** (in EX, with its own address adder): same structure. EX is the commit
   point, so page faults are precise like every other exception, and M1/M2
   and the D$ only see physical addresses.
 - Entries keep R/W/X/U/D and are rechecked on every access (privilege, SUM
@@ -278,8 +285,9 @@ before each read reaches the bus):
 - **Page-table walker** (`rv64_ptw.sv`): runs for a D-TLB miss in EX, or for
   an I-TLB "walk" parcel once it reaches EX. Each PTE read is injected into
   M1 as a doubleword load and its data taken from M2, so it goes through
-  the D$ behind all older stores, which it sees in the store buffer.
-  Interrupts wait for a walk to finish.
+  the D$ behind all older stores, which it sees in the store buffer. EX is empty
+  and ID waits during a walk, so interrupts wait for it to finish. A load or store is
+  fetched again while its walk runs, a fetch miss after it.
 - **Faults:** page fault for a non-canonical address, V = 0, W without R,
   bits 63:54 set (no Svnapot/Svpbmt), a non-leaf with D/A/U set, a
   misaligned superpage, a permission failure, or **A = 0 / D = 0 on a write**
@@ -540,7 +548,7 @@ check:
 - **IPC as slopes:** independent ALU pairs IPC 2, dependent chain 1;
   load-use 3 cycles per pair; MUL throughput 1 per cycle and the dependent
   bubble for the configured `MUL_LATENCY`
-- **branches:** a taken branch/jump on a cold BTB costs exactly 2 bubbles
+- **branches:** a taken branch/jump on a cold BTB costs exactly 3 bubbles
 - **DIV:** `1 + ceil(bits/2)` for seven operand cases
 - **traps:** trap cost bound
 - **predictor:** loop and call/return mispredict bounds; return stack
@@ -564,7 +572,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 307 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 320 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
