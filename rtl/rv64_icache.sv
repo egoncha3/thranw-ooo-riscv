@@ -1,23 +1,36 @@
-// rv64_icache.sv - instruction cache: 4 KiB, 2-way, 32-byte lines, LRU
+// rv64_icache.sv - instruction cache: 16 KiB, 4-way, 32-byte lines, pseudo-LRU,
+//                   MSHRS refills in flight, next-line prefetch
 //
 // Virtually indexed, physically tagged: the set and the 8-byte block within
-// the line come from untranslated address bits (a way is 2 KiB, inside the
-// 4 KiB page offset), the tag compare uses the physical address. Without an
-// MMU, or with translation off, both are the same address.
+// the line come from untranslated address bits (a way is at most 4 KiB, the
+// page offset), the tag compare uses the physical address. Without an MMU,
+// or with translation off, both are the same address.
 //
 // Lookup is combinational and returns one aligned 8-byte fetch block. Each
 // way is a doubleword-wide array (one row per {set, block}), so the arrays
 // map to distributed RAM.
 //
 // On a miss while `fetch_req` is high, the cache refills the line with a
-// 4-beat burst; beats are written as they arrive. A refill always completes
-// (even if fetch was redirected meanwhile); fetch simply looks up again.
+// 4-beat burst; beats are written as they arrive, and a block can be fetched
+// from the next cycle on. A refill always completes (even if fetch was
+// redirected meanwhile); fetch simply looks up again. The victim stays
+// usable until the first beat overwrites it. Two refills are never in the
+// same set, so they can't pick the same way.
+//
+// Prefetch: after every lookup, the cache looks for the PREFETCH lines that
+// follow (in the same page: the next page's address is unknown) and refills
+// what is missing. Registers separate this from the lookup. A prefetch goes
+// before a miss found in the same cycle: that decision is ready earlier.
 //
 // `invalidate` (FENCE.I) clears every valid bit once no refill is in flight;
-// `inv_busy` is high until it has been applied.
+// `inv_busy` is high until it has been applied, and nothing starts meanwhile.
 
 module rv64_icache #(
-  parameter int SETS = 64                       // 64 sets x 2 ways x 32 B = 4 KiB
+  parameter int SETS     = 128,                  // 128 sets x 4 ways x 32 B = 16 KiB
+  parameter int WAYS     = 4,                    // 2 or 4
+  parameter int MSHRS    = 4,                    // refills in flight (2..4)
+  parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)
+  parameter int MW       = $clog2(MSHRS)         // (derived)
 )(
   input  logic         clk,
   input  logic         rst_n,
@@ -32,126 +45,167 @@ module rv64_icache #(
 
   input  logic         invalidate,
   output logic         inv_busy,
-  output logic         miss_event,             // pulses when a refill starts
+  output logic         miss_event,             // a refill starts that fetch waits for
 
-  // BIU client
-  output logic         bus_req,
-  output logic [31:0]  bus_addr,
-  input  logic         bus_rvalid,
-  input  logic [1:0]   bus_rbeat,
-  input  logic [63:0]  bus_rdata,
-  input  logic         bus_ack
+  // BIU client: line reads, one per MSHR
+  output logic [MSHRS-1:0]       bus_req,
+  output logic [MSHRS-1:0][31:0] bus_addr,
+  input  logic [MSHRS-1:0]       bus_sent,     // address accepted
+  input  logic                   bus_rvalid,   // a beat for MSHR bus_rid
+  input  logic [MW-1:0]          bus_rid,
+  input  logic [1:0]             bus_rbeat,
+  input  logic [63:0]            bus_rdata
 );
 
   localparam int IW = $clog2(SETS);
   localparam int TW = 32 - 5 - IW;
-  localparam int RW = IW + 2;                    // row: {set, block in line}
 
-  // ---------------------------------------------------------------- arrays
-  logic [TW-1:0]   tag0 [SETS];
-  logic [TW-1:0]   tag1 [SETS];
-  logic [63:0]     dat0 [4*SETS];
-  logic [63:0]     dat1 [4*SETS];
-  logic [SETS-1:0] valid0, valid1, lru;          // lru = way to replace next
+  function automatic logic [WAYS-1:0] lowest(input logic [WAYS-1:0] x);
+    lowest = x & (~x + 1'b1);
+  endfunction
 
-  initial begin
-    for (int i = 0; i < SETS; i++) begin
-      tag0[i] = '0; tag1[i] = '0;
+  // ---------------------------------------------------------------- state
+  logic [MSHRS-1:0]           m_v, m_sent;
+  logic [MSHRS-1:0][26:0]     m_line;            // address [31:5]
+  logic [MSHRS-1:0][WAYS-1:0] m_way;             // one-hot
+  logic [MSHRS-1:0][3:0]      m_got;             // blocks already written
+  logic                       inv_pending;
+
+  // Prefetch candidate: a line `pf_n` after the one looked up last
+  logic                       pf_v;
+  logic [26:0]                pf_line, pf_base;
+  logic [1:0]                 pf_n;
+
+  // --------------------------------------------------------------- lookup
+  logic [26:0]           line;
+  logic [IW-1:0]         idx, pf_idx, f_idx;
+  logic [26:0]           f_line;                 // the refill whose beat arrives
+  logic [WAYS-1:0]       f_way;
+  logic [WAYS-1:0]       h, v, pf_h, pf_vl, sel;
+  logic [WAYS-1:0][63:0] d;
+  assign line   = paddr[31:5];
+  assign idx    = vidx[IW+4:5];
+  assign pf_idx = pf_line[IW-1:0];
+  assign f_line = m_line[bus_rid];
+  assign f_way  = m_way[bus_rid];
+  assign f_idx  = f_line[IW-1:0];
+
+  for (genvar w = 0; w < WAYS; w++) begin : g_way
+    logic [TW-1:0]   tag [SETS];
+    logic [63:0]     dat [4*SETS];
+    logic [SETS-1:0] valid;
+    initial begin
+      for (int i = 0; i < SETS; i++)     tag[i] = '0;
+      for (int i = 0; i < 4 * SETS; i++) dat[i] = '0;
     end
-    for (int i = 0; i < 4 * SETS; i++) begin
-      dat0[i] = '0; dat1[i] = '0;
-    end
-  end
+    assign v[w]     = valid[idx];
+    assign h[w]     = valid[idx] && (tag[idx] == line[26:IW]);
+    assign d[w]     = dat[{idx, vidx[4:3]}];
+    assign pf_vl[w] = valid[pf_idx];
+    assign pf_h[w]  = valid[pf_idx] && (tag[pf_idx] == pf_line[26:IW]);
 
-  // ---------------------------------------------------------------- lookup
-  logic [IW-1:0] idx;
-  logic [TW-1:0] tag, t0, t1;
-  logic [RW-1:0] row;
-  logic [63:0]   d0, d1;
-  logic          h0, h1;
-
-  assign idx = vidx[IW+4:5];
-  assign row = vidx[IW+4:3];
-  assign tag = paddr[31:IW+5];
-  assign t0  = tag0[idx];
-  assign t1  = tag1[idx];
-  assign d0  = dat0[row];
-  assign d1  = dat1[row];
-  assign h0  = valid0[idx] && (t0 == tag);
-  assign h1  = valid1[idx] && (t1 == tag);
-
-  assign hit = (h0 || h1) && !inv_busy;
-  assign blk = h1 ? d1 : d0;
-
-  // ---------------------------------------------------------------- refill
-  logic          refilling;
-  logic [31:0]   r_addr;
-  logic [IW-1:0] r_idx;
-  logic          r_way;
-  logic          inv_pending;
-  logic [RW-1:0] r_row;
-
-  assign r_idx    = r_addr[IW+4:5];
-  assign r_row    = {r_idx, bus_rbeat};
-  assign bus_req  = refilling;
-  assign bus_addr = r_addr;
-  assign inv_busy = inv_pending || invalidate;
-
-  logic start;
-  assign start      = fetch_req && !(h0 || h1) && !refilling && !inv_busy;
-  assign miss_event = start;
-
-  // Data / tag arrays: no reset (distributed RAM friendly)
-  always_ff @(posedge clk) begin
-    if (refilling && bus_rvalid) begin
-      if (r_way) begin
-        dat1[r_row] <= bus_rdata;
-        tag1[r_idx] <= r_addr[31:IW+5];
-      end else begin
-        dat0[r_row] <= bus_rdata;
-        tag0[r_idx] <= r_addr[31:IW+5];
+    always_ff @(posedge clk) begin               // no reset: distributed RAM
+      if (bus_rvalid && f_way[w]) begin
+        dat[{f_idx, bus_rbeat}] <= bus_rdata;
+        tag[f_idx]              <= f_line[26:IW];
       end
     end
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n)                           valid <= '0;
+      else if (inv_pending && m_v == '0)    valid <= '0;
+      else if (bus_rvalid && f_way[w])      valid[f_idx] <= (bus_rbeat == 2'd3);
+    end
   end
+
+  // Refills in flight: the line looked up, the candidate, and their sets
+  logic [MSHRS-1:0] m_hit, m_early, m_same, pf_mh, pf_same;
+  for (genvar g = 0; g < MSHRS; g++) begin : g_m
+    logic [3:0] got;
+    assign got         = m_got[g];
+    assign m_hit[g]    = m_v[g] && (m_line[g] == line);
+    assign m_early[g]  = m_hit[g] && got[vidx[4:3]];
+    assign m_same[g]   = m_v[g] && (m_line[g][IW-1:0] == idx);
+    assign pf_mh[g]    = m_v[g] && (m_line[g] == pf_line);
+    assign pf_same[g]  = m_v[g] && (m_line[g][IW-1:0] == pf_idx);
+    assign bus_req[g]  = m_v[g] && !m_sent[g];
+    assign bus_addr[g] = {m_line[g], 5'b0};
+  end
+
+  // A line in flight isn't valid, so at most one bit of `sel` is set
+  always_comb begin
+    sel = h;
+    for (int k = 0; k < MSHRS; k++) if (m_hit[k]) sel = sel | m_way[k];
+    blk = 64'b0;
+    for (int w = 0; w < WAYS; w++) if (sel[w]) blk = blk | d[w];
+  end
+  assign inv_busy = inv_pending || invalidate;
+  assign hit      = (h != '0 || m_early != '0) && !inv_busy;
+
+  // --------------------------------------------------------------- refill
+  logic            start, pf_go, pf_there, free_v;
+  logic [MW-1:0]   free_id;
+  logic [WAYS-1:0] lru, pf_lru, vic, pf_vic;
+  always_comb begin
+    free_v = 1'b0;  free_id = '0;
+    for (int k = MSHRS - 1; k >= 0; k--)
+      if (!m_v[k]) begin free_v = 1'b1; free_id = MW'(k); end
+  end
+  assign vic        = (v     != '1) ? lowest(~v)     : lru;
+  assign pf_vic     = (pf_vl != '1) ? lowest(~pf_vl) : pf_lru;
+  assign pf_there   = (pf_h != '0) || (pf_mh != '0);
+  assign pf_go      = pf_v && !pf_there && free_v && pf_same == '0 && !inv_busy;
+  assign start      = fetch_req && h == '0 && free_v && m_same == '0 && !inv_busy && !pf_go;
+  assign miss_event = start;
+
+  rv64_plru #(.SETS(SETS), .WAYS(WAYS), .R(2), .T(2)) u_lru (
+    .clk (clk), .rst_n (rst_n),
+    .r_idx ({pf_idx, idx}), .r_way ({pf_lru, lru}),
+    .t_en  ({fetch_req && hit, bus_rvalid && bus_rbeat == 2'd0}),
+    .t_idx ({idx, f_idx}), .t_way ({sel, f_way})
+  );
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      valid0      <= '0;
-      valid1      <= '0;
-      lru         <= '0;
-      refilling   <= 1'b0;
-      r_addr      <= 32'b0;
-      r_way       <= 1'b0;
+      m_v         <= '0;
+      m_sent      <= '0;
+      m_line      <= '0;
+      m_way       <= '0;
+      m_got       <= '0;
       inv_pending <= 1'b0;
+      pf_v        <= 1'b0;
+      pf_line     <= '0;
+      pf_base     <= '0;
+      pf_n        <= '0;
     end else begin
-      if (invalidate) inv_pending <= 1'b1;
+      if (invalidate)                      inv_pending <= 1'b1;
+      else if (inv_pending && m_v == '0)   inv_pending <= 1'b0;
 
-      // (`start` is late: the address is taken whenever no refill needs it)
-      if (!refilling) begin
-        r_addr <= {paddr[31:5], 5'b0};
-        r_way  <= !valid0[idx] ? 1'b0 : (!valid1[idx] ? 1'b1 : lru[idx]);
-      end
-      if (start) begin
-        refilling <= 1'b1;
-        // the victim way is invalid until its refill completes
-        if (!valid0[idx])      valid0[idx] <= 1'b0;
-        else if (!valid1[idx]) valid1[idx] <= 1'b0;
-        else if (lru[idx])     valid1[idx] <= 1'b0;
-        else                   valid0[idx] <= 1'b0;
-      end else if (refilling && bus_ack) begin
-        refilling <= 1'b0;
-        if (r_way) valid1[r_idx] <= 1'b1;
-        else       valid0[r_idx] <= 1'b1;
-        lru[r_idx] <= !r_way;
-      end else if (fetch_req && (h0 || h1) && !inv_busy) begin
-        lru[idx] <= h0;                          // hit way 0 -> replace way 1 next
+      // (`start` is late: a free entry always takes the address)
+      for (int k = 0; k < MSHRS; k++) begin
+        if (!m_v[k]) begin
+          m_line[k] <= pf_go ? pf_line : line;
+          m_way[k]  <= pf_go ? pf_vic : vic;
+          m_sent[k] <= 1'b0;
+          m_got[k]  <= '0;
+          if ((start || pf_go) && free_id == MW'(k)) m_v[k] <= 1'b1;
+        end else begin
+          if (bus_sent[k]) m_sent[k] <= 1'b1;
+          if (bus_rvalid && bus_rid == MW'(k)) begin
+            m_got[k] <= {bus_rbeat == 2'd3, bus_rbeat >= 2'd2, bus_rbeat >= 2'd1, 1'b1};
+            if (bus_rbeat == 2'd3) m_v[k] <= 1'b0;
+          end
+        end
       end
 
-      // Apply a pending invalidation once no refill is in flight
-      if (inv_pending && !refilling) begin
-        valid0      <= '0;
-        valid1      <= '0;
-        inv_pending <= 1'b0;
+      if (fetch_req && (line != pf_base || pf_n == '0)) begin
+        pf_base <= line;
+        pf_line <= {line[26:7], line[6:0] + 7'd1};
+        pf_v    <= (PREFETCH != 0) && line[6:0] != '1;
+        pf_n    <= 2'd1;
+      end else if (pf_v && (pf_there || pf_go)) begin
+        pf_line <= {pf_line[26:7], pf_line[6:0] + 7'd1};
+        pf_v    <= pf_n != 2'(PREFETCH) && pf_line[6:0] != '1;
+        pf_n    <= pf_n + 2'd1;
       end
     end
   end

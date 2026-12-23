@@ -9,7 +9,7 @@ Expectations come from a JSON file named by the PROGRAM_CASE env var:
     "expect_tohost": 1,            # null = don't check
     "expect_sig":    [..ints..],   # null = don't check
     "result_json":   "path",       # optional: cycles/instret/traps written here
-    "mem_check":     false,        # count memory-pipe corner cases (mem_monitor)
+    "mem_check":     false,        # count corner cases of the I$ and the memory pipe (mem_monitor)
     "bp_check":      false,        # run the predictor checkpoint monitor
                                    # (on the OOO core, either one runs ooo_monitor)
     "commit_log":    false,        # also write every commit (see log_commits)
@@ -37,7 +37,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
-HANG_CYCLES = 20_000                   # longest wait for a commit or trap
+HANG_CYCLES = 60_000      # (a FENCE.I that writes back the whole D$ to a slow memory takes 20,000)
 
 
 def fmt_sig_diff(got: list[int], exp: list[int], limit: int = 10) -> str:
@@ -103,8 +103,11 @@ async def run_program(dut):
         cocotb.start_soon(ooo_monitor.profile(dut, profile))
 
     mem_seen: Counter = Counter()
-    if case.get("mem_check") and not ooo:
-        cocotb.start_soon(mem_monitor.monitor(dut, mem_seen))
+    if case.get("mem_check"):
+        core = (dut.g_ooo if ooo else dut.g_ino).u_core
+        cocotb.start_soon(mem_monitor.icache(dut, core.u_fetch.u_icache, mem_seen))
+        if not ooo:
+            cocotb.start_soon(mem_monitor.monitor(dut, mem_seen))
 
     want_log = bool(case.get("commit_log"))
     commits: list[list[int]] = []

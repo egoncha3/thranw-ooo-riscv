@@ -46,6 +46,8 @@ module rv64_ooo_lsu
   parameter int LMQ   = 8,
   parameter int IQ    = 16,                      // issue-queue entries
   parameter int MSHRS = 4,
+  parameter int DC_SETS = 128,                   // D$: x DC_WAYS x 32 bytes
+  parameter int DC_WAYS = 4,
   parameter int NA    = 32,                      // architectural registers
   parameter int RW    = $clog2(ROB),             // (derived)
   parameter int PW    = $clog2(NA + ROB),
@@ -722,7 +724,7 @@ module rv64_ooo_lsu
   assign tr_data = {sq_data[cx1], sq_data[cx0]};
 
   // =================================================================== D$
-  rv64_dcache #(.MSHRS(MSHRS)) u_dcache (
+  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
     .ld_req     (m1_v && !fw_block),

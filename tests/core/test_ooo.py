@@ -82,15 +82,15 @@ def test_ooo_misses_overlap():
 
 
 _MANY_MISSES = """
-        li   x5, 1024                # distinct values everywhere: 8 KiB
+        li   x5, 256                 # distinct values: 2 KiB
         mv   x7, x19
 1:      add  x8, x7, x5
         sd   x8, 0(x7)
         addi x7, x7, 8
         addi x5, x5, -1
         bnez x5, 1b
-        li   x5, 256                 # read all of it: no dirty lines left, and
-        mv   x7, x19                 # the first half is not in the D$
+        li   x5, 1024                # read the whole array (2x the D$): no dirty lines
+        mv   x7, x19                 # left, and the first half is not in the D$
 1:      ld   x8, 0(x7)
         addi x7, x7, 32
         addi x5, x5, -1

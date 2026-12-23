@@ -158,6 +158,8 @@ def _conversions(rm: int) -> str:
     return "".join(out)
 
 
+_FAR = ["x20", "x21", "x22", "x23", "x24", "x18"]        # bases a cache way apart
+
 DIRECTED = {
     # -------------------------------------------------------------- hazards
     "chain": """
@@ -362,8 +364,9 @@ DIRECTED = {
         fsw     f3, 8(x28)
         flw     f5, 8(x28)          # reads as zero
     """,
-    "far": "".join(f"    fld  f{i}, {(i * 1032) % 2048}(x{20 + i % 4})\n    fsd  f{i}, {(i * 520) % 2048}(x{20 + (i + 1) % 4})\n"
-                   f"    fsw  f{i}, {(i * 260) % 2048}(x{20 + (i + 2) % 4})\n    flw  f{i + 1}, {(i * 1028) % 2048}(x{20 + i % 4})\n"
+    # six lines per cache set, in two sets
+    "far": "".join(f"    fld  f{i}, {i * 40 % 64}({_FAR[i % 6]})\n    fsd  f{i}, {i * 24 % 64}({_FAR[(i + 1) % 6]})\n"
+                   f"    fsw  f{i}, {i * 12 % 64}({_FAR[(i + 2) % 6]})\n    flw  f{i + 1}, {i * 20 % 64}({_FAR[(i + 4) % 6]})\n"
                    for i in range(24)),
     # ---------------------------------------------------------- value sweeps
     "matrix_s": _matrix("s", FP_VALUES["s"]),
@@ -372,8 +375,8 @@ DIRECTED = {
     "muladd_d": _muladd_matrix("d"),
     **{f"convert_rm{rm}": _conversions(rm) for rm in range(5)},
 }
-DIRECTED["far"] = ("    li   x5, 2048\n    mv   x20, x19\n    add  x21, x20, x5\n    add  x22, x21, x5\n    add  x23, x22, x5\n"
-                   + DIRECTED["far"])
+DIRECTED["far"] = (f"    li   x5, {programs.WAY}\n    mv   x20, x19\n"
+                   + "".join(f"    add  {b}, {a}, x5\n" for a, b in zip(_FAR, _FAR[1:])) + DIRECTED["far"])
 
 
 @pytest.mark.parametrize("name", list(DIRECTED))

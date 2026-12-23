@@ -32,6 +32,10 @@ module rv64_ooo_core
   parameter int          ROB         = 32,        // reorder buffer entries (power of two);
                                                   // 32 + ROB physical registers
   parameter logic        FPU         = 1'b0,      // F and D (64 + ROB physical registers)
+  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
+  parameter int          DC_KB       = 16,
+  parameter int          IC_MSHRS    = 4,         // I$ refills in flight
+  parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
   parameter int          IQ          = 16,        // issue queue entries
   parameter int          SQ          = 8,         // store queue (power of two)
   parameter int          LMQ         = 8,         // load-miss queue
@@ -164,8 +168,15 @@ module rv64_ooo_core
   logic [63:0]       bp_kill_pc;
   logic [CK_IW-1:0]  bp_rec_ck, bp_rel_ck;
   logic              icache_inv, icache_inv_busy, icache_miss, dcache_miss;
-  logic              ic_req, ic_ack, ic_rvalid;
-  logic [31:0]       ic_addr;
+  // Caches: a way is at most 4 KiB, the page offset
+  localparam int IC_SETS = (IC_KB == 4) ? 64 : 128, IC_WAYS = IC_KB * 32 / IC_SETS;
+  localparam int DC_SETS = (DC_KB == 4) ? 64 : 128, DC_WAYS = DC_KB * 32 / DC_SETS;
+  localparam int IMW     = $clog2(IC_MSHRS);
+
+  logic [IC_MSHRS-1:0]       ic_req, ic_sent;
+  logic [IC_MSHRS-1:0][31:0] ic_addr;
+  logic              ic_rvalid;
+  logic [IMW-1:0]    ic_rid;
   logic [1:0]        ic_rbeat;
   logic              itlb_fill;
   logic [26:0]       fill_vpn;
@@ -180,7 +191,8 @@ module rv64_ooo_core
   logic [4:0]        x0_rd, x0_rs1;              // architectural (call / return hints)
   logic [CK_IW-1:0]  x0_ck;
 
-  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU)) u_fetch (
+  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
+               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect),
@@ -241,10 +253,11 @@ module rv64_ooo_core
     .icache_miss       (icache_miss),
     .bus_req           (ic_req),
     .bus_addr          (ic_addr),
+    .bus_sent          (ic_sent),
     .bus_rvalid        (ic_rvalid),
+    .bus_rid           (ic_rid),
     .bus_rbeat         (ic_rbeat),
-    .bus_rdata         (bus_rdata),
-    .bus_ack           (ic_ack)
+    .bus_rdata         (bus_rdata)
   );
 
   // ===========================================================================
@@ -937,7 +950,8 @@ module rv64_ooo_core
   assign s_pos = pl_pos[i_rob[3]];
   assign s_ctl = pl_ctl[i_rob[3]];
 
-  rv64_ooo_lsu #(.ROB(ROB), .NA(NA), .IQ(IQ), .SQ(SQ), .LMQ(LMQ), .MSHRS(MSHRS)) u_lsu (
+  rv64_ooo_lsu #(.ROB(ROB), .NA(NA), .IQ(IQ), .SQ(SQ), .LMQ(LMQ), .MSHRS(MSHRS),
+                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS)) u_lsu (
     .clk          (clk),
     .rst_n        (rst_n),
     .rob_head     (h0),
@@ -1407,15 +1421,15 @@ module rv64_ooo_core
   // ===========================================================================
   // Bus interface unit
   // ===========================================================================
-  rv64_biu #(.MSHRS(MSHRS)) u_biu (
+  rv64_biu #(.MSHRS(MSHRS), .IMSHRS(IC_MSHRS)) u_biu (
     .clk (clk), .rst_n (rst_n),
     .d_req (dl_req), .d_addr (dl_addr), .d_sent (dl_sent),
     .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),
     .u_req (du_req), .u_addr (du_addr), .u_be (du_be), .u_rvalid (du_rvalid),
     .w_req (dw_req), .w_burst (dw_burst), .w_addr (dw_addr), .w_strb (dw_strb),
     .w_beat (dw_beat), .w_data (dw_data), .w_ack (dw_ack),
-    .i_req (ic_req), .i_addr (ic_addr),
-    .i_rvalid (ic_rvalid), .i_rbeat (ic_rbeat), .i_ack (ic_ack),
+    .i_req (ic_req), .i_addr (ic_addr), .i_sent (ic_sent),
+    .i_rvalid (ic_rvalid), .i_rid (ic_rid), .i_rbeat (ic_rbeat),
     .r_data (bus_rdata),
     .m_axi_awid (m_axi_awid), .m_axi_awaddr (m_axi_awaddr), .m_axi_awlen (m_axi_awlen),
     .m_axi_awsize (m_axi_awsize), .m_axi_awburst (m_axi_awburst), .m_axi_awcache (m_axi_awcache),

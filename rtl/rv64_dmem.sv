@@ -23,6 +23,8 @@ module rv64_dmem #(
   parameter int SB_DEPTH = 4,                    // power of two
   parameter int LMQ      = 4,                    // loads waiting for a refill
   parameter int MSHRS    = 2,
+  parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
+  parameter int DC_WAYS  = 4,
   parameter int ID_W     = 12,                   // caller's tag for late loads
   parameter int LW       = $clog2(LMQ),          // (derived)
   parameter int MW       = $clog2(MSHRS)         // (derived)
@@ -294,7 +296,7 @@ module rv64_dmem #(
   end
 
   // ================================================================== D$
-  rv64_dcache #(.MSHRS(MSHRS)) u_dcache (
+  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
     .ld_req     (lk),

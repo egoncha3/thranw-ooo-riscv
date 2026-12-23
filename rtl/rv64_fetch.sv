@@ -54,7 +54,12 @@ module rv64_fetch
   parameter logic [63:0] RESET_PC = 64'h8000_0000,
   parameter int          BP_CKPTS = 16,              // predictor checkpoints
   parameter logic        FPU      = 1'b0,            // compressed FP loads / stores
-  parameter int          CK_IW    = $clog2(BP_CKPTS) // (derived)
+  parameter int          IC_SETS  = 128,             // I$: x IC_WAYS x 32 bytes
+  parameter int          IC_WAYS  = 4,
+  parameter int          IC_MSHRS = 4,               // I$ refills in flight
+  parameter int          IC_PF    = 2,               // I$ lines prefetched ahead
+  parameter int          CK_IW    = $clog2(BP_CKPTS), // (derived)
+  parameter int          IMW      = $clog2(IC_MSHRS)
 )(
   input  logic         clk,
   input  logic         rst_n,
@@ -125,12 +130,13 @@ module rv64_fetch
   input  logic         icache_invalidate,
   output logic         icache_inv_busy,
   output logic         icache_miss,
-  output logic         bus_req,
-  output logic [31:0]  bus_addr,
+  output logic [IC_MSHRS-1:0]       bus_req,
+  output logic [IC_MSHRS-1:0][31:0] bus_addr,
+  input  logic [IC_MSHRS-1:0]       bus_sent,
   input  logic         bus_rvalid,
+  input  logic [IMW-1:0] bus_rid,
   input  logic [1:0]   bus_rbeat,
-  input  logic [63:0]  bus_rdata,
-  input  logic         bus_ack
+  input  logic [63:0]  bus_rdata
 );
 
   localparam int PB = 16;                         // parcel buffer entries
@@ -217,7 +223,7 @@ module rv64_fetch
   end
   assign f_paddr = itrans ? {itlb_ppn, pc[11:0]} : pc[31:0];
 
-  rv64_icache u_icache (
+  rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF)) u_icache (
     .clk        (clk),
     .rst_n      (rst_n),
     .vidx       (pc[11:0]),
@@ -230,10 +236,11 @@ module rv64_fetch
     .miss_event (icache_miss),
     .bus_req    (bus_req),
     .bus_addr   (bus_addr),
+    .bus_sent   (bus_sent),
     .bus_rvalid (bus_rvalid),
+    .bus_rid    (bus_rid),
     .bus_rbeat  (bus_rbeat),
-    .bus_rdata  (bus_rdata),
-    .bus_ack    (bus_ack)
+    .bus_rdata  (bus_rdata)
   );
 
   logic [3:0][15:0] p;                            // parcels of the block

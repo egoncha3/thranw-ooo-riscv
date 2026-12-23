@@ -34,19 +34,24 @@ router2`), seeds 2, 3 and 4.
 
 | | In-order | In-order, F and D | Out-of-order | Out-of-order, F and D |
 |---|---:|---:|---:|---:|
-| Xilinx LUT | 27,166 | 34,347 | 63,100 | 76,300 |
-| of a ZU48DR's 425,000 | 6% | 8% | 15% | 18% |
-| LUT-RAM cells (4 LUTs each, mostly) | 823 | 899 | 1,547 | 2,144 |
-| FF | 7,443 | 9,207 | 19,700 | 22,600 |
+| Xilinx LUT | 36,045 | 43,058 | 72,800 | 86,000 |
+| of a ZU48DR's 425,000 | 8% | 10% | 17% | 20% |
+| LUT-RAM cells (4 LUTs each, mostly) | 2,109 | 2,185 | 2,833 | 3,430 |
+| FF | 9,414 | 11,178 | 21,600 | 24,500 |
 | DSP48E1 / BRAM | 16 / 16 | 28 / 16 | 16 / 16 | 28 / 16 |
+| *with 4 KiB caches, no prefetch: LUT* | 27,166 | 34,347 | 63,100 | 76,300 |
+| *LUT-RAM cells* | 823 | 899 | 1,547 | 2,144 |
 
 The in-order columns are the whole SoC, flattened. The out-of-order ones are the sum of
 `--jobs breakdown`, which counts each module once (a second ALU and a few small ones are missing:
 about 4,000 LUTs more).
 
-The clock was last measured before the new predictor and without F and D: 53,058 of 83,640
-ECP5 logic cells and 22.2 / 20.7 / 21.6 MHz for the in-order core. The out-of-order core's was
-never measured.
+**The clock with 16 KiB caches is not known.** The in-order core no longer fits the ECP5-85F (125%
+of its logic cells), and a version with 8 KiB caches fills 91% of it, which nextpnr could place but
+not route. What can be said: the longest logic path before placement did not grow (27.8 ns
+estimated, 28.0 before), so the caches are not on it. The version before, with 4 KiB caches, the new
+predictor and without F and D, routed at 21.5 MHz (seed 2, 63,663 of 83,640 cells); before
+the predictor it was 22.2 / 20.7 / 21.6 MHz. The out-of-order core's clock was never measured.
 
 `rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
 target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
@@ -84,7 +89,8 @@ out-of-order core's logic goes (LUTs, Xilinx, by module):
 | `rv64_ooo_iq` | 7,500 | age comparisons for four ports |
 | `rv64_ooo_prf` | 7,100 + 1,320 LUT-RAM cells | 96 x 64, 10 read and 4 write ports: a bank per write port and a live-value table. It was 33,900 in flip-flops (64 x 64). Without F and D: 3,700 + 768 cells |
 | `rv64_ooo_rename` | 5,400 | two maps of 64 registers, 8 checkpoints. 3,400 without F and D |
-| `rv64_dcache` | 4,600 | |
+| `rv64_dcache` + its `rv64_plru` | 8,700 + 880 LUT-RAM cells, 2,000 | 16 KiB. 4 KiB took 4,600 in all. Block RAM would need another pipeline stage |
+| `rv64_icache` + its `rv64_plru` | 2,800 + 816 LUT-RAM cells, 1,500 | |
 | `rv64_fpu`, `rv64_fdivsqrt` | 4,400 and 1,400 | |
 | `rv64_alu` (each of 2) | 3,500 | |
 

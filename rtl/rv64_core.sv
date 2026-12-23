@@ -63,6 +63,10 @@ module rv64_core
   parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
   parameter int          MUL_LATENCY = 2,         // 1: multiply in EX, 2: in M1
   parameter logic        FPU         = 1'b0,      // F and D extensions
+  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
+  parameter int          DC_KB       = 16,
+  parameter int          IC_MSHRS    = 4,         // I$ refills in flight
+  parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
   parameter int          BP_CKPTS    = 16         // branch predictor checkpoints (2^n, >= 4)
 )(
   input  logic        clk,
@@ -192,9 +196,16 @@ module rv64_core
   logic [63:0]       bp_kill_pc;
   logic              icache_miss, dcache_miss;
 
-  logic         ic_bus_req, ic_bus_ack, ic_bus_rvalid;
-  logic [31:0]  ic_bus_addr;
-  logic [1:0]   ic_bus_rbeat;
+  // Caches: a way is at most 4 KiB, the page offset
+  localparam int IC_SETS = (IC_KB == 4) ? 64 : 128, IC_WAYS = IC_KB * 32 / IC_SETS;
+  localparam int DC_SETS = (DC_KB == 4) ? 64 : 128, DC_WAYS = DC_KB * 32 / DC_SETS;
+  localparam int IMW     = $clog2(IC_MSHRS);
+
+  logic [IC_MSHRS-1:0]       ic_bus_req, ic_bus_sent;
+  logic [IC_MSHRS-1:0][31:0] ic_bus_addr;
+  logic                      ic_bus_rvalid;
+  logic [IMW-1:0]            ic_bus_rid;
+  logic [1:0]                ic_bus_rbeat;
 
   // EX lane-0 fields used for training (declared with ID/EX below)
   logic              ex0_branch, ex0_jal, ex0_jalr, ex0_c;
@@ -215,7 +226,8 @@ module rv64_core
   } bp_msg_t;
   bp_msg_t bq;
 
-  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU)) u_fetch (
+  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
+               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect_q),
@@ -278,10 +290,11 @@ module rv64_core
     .icache_miss       (icache_miss),
     .bus_req           (ic_bus_req),
     .bus_addr          (ic_bus_addr),
+    .bus_sent          (ic_bus_sent),
     .bus_rvalid        (ic_bus_rvalid),
+    .bus_rid           (ic_bus_rid),
     .bus_rbeat         (ic_bus_rbeat),
-    .bus_rdata         (bus_rdata),
-    .bus_ack           (ic_bus_ack)
+    .bus_rdata         (bus_rdata)
   );
 
   // ===========================================================================
@@ -1282,7 +1295,7 @@ module rv64_core
     else if (m2_late) lq_over[m2_lid] <= m2_over && !m2a_fld;
   end
 
-  rv64_dmem #(.ID_W(13)) u_dmem (
+  rv64_dmem #(.ID_W(13), .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS)) u_dmem (
     .clk          (clk),
     .rst_n        (rst_n),
     .m1_req       ((m1a_valid && (m1a_mem_re || m1a_mem_we)) || m1a_ptw),
@@ -1571,15 +1584,15 @@ module rv64_core
   // ===========================================================================
   // Bus interface unit
   // ===========================================================================
-  rv64_biu u_biu (
+  rv64_biu #(.IMSHRS(IC_MSHRS)) u_biu (
     .clk (clk), .rst_n (rst_n),
     .d_req (dl_req), .d_addr (dl_addr), .d_sent (dl_sent),
     .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),
     .u_req (du_req), .u_addr (du_addr), .u_be (du_be), .u_rvalid (du_rvalid),
     .w_req (dw_req), .w_burst (dw_burst), .w_addr (dw_addr), .w_strb (dw_strb),
     .w_beat (dw_beat), .w_data (dw_data), .w_ack (dw_ack),
-    .i_req (ic_bus_req), .i_addr (ic_bus_addr),
-    .i_rvalid (ic_bus_rvalid), .i_rbeat (ic_bus_rbeat), .i_ack (ic_bus_ack),
+    .i_req (ic_bus_req), .i_addr (ic_bus_addr), .i_sent (ic_bus_sent),
+    .i_rvalid (ic_bus_rvalid), .i_rid (ic_bus_rid), .i_rbeat (ic_bus_rbeat),
     .r_data (bus_rdata),
     .m_axi_awid (m_axi_awid), .m_axi_awaddr (m_axi_awaddr), .m_axi_awlen (m_axi_awlen),
     .m_axi_awsize (m_axi_awsize), .m_axi_awburst (m_axi_awburst), .m_axi_awcache (m_axi_awcache),

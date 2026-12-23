@@ -278,7 +278,6 @@
  "ldst_check_kept_for_next": "tests/core/test_core.py::test_paged[stale_prediction_tlb_miss]",
  "fencei_no_flush": "tests/core/test_core.py::test_directed[fence_i_selfmod]",
  "fencei_no_icache_invalidate": "tests/core/test_core.py::test_directed[fence_i_selfmod]",
- "fencei_no_dcache_clean": "tests/core/test_core.py::test_directed[fence_i_selfmod]",
  "irq_ignores_mie": "tests/core/test_core.py::test_directed[csr_warl]",
  "irq_ignores_mie_mask": "tests/core/test_core.py::test_irq_software_and_masking",
  "irq_during_divide": "tests/core/test_core.py::test_irq_external_during_long_ops",

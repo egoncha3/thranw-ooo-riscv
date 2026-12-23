@@ -31,6 +31,8 @@ WORK = sim.BUILD / "core"
 N_RANDOM = int(os.environ.get("N_RANDOM", "40"))
 N_RANDOM_PAGED = int(os.environ.get("N_RANDOM_PAGED", "16"))
 N_MEMORY = int(os.environ.get("N_MEMORY", "18"))
+N_FETCH = int(os.environ.get("N_FETCH", "12"))
+WAY = programs.WAY                       # bytes per cache way
 N_RANDOM_IRQ = int(os.environ.get("N_RANDOM_IRQ", "20"))
 IRQ_BIT = 1 << 63
 M64 = (1 << 64) - 1
@@ -672,63 +674,68 @@ func:   li   x8, 42
     """,
     # --------------------------------------------------------------- caches
     "cache_writeback": """
-        li   x5, 0               # write 16 KiB (4x the D$), then read it back
-        li   x6, 4096
-1:      slli x7, x5, 2
+        li   x5, 0               # write to 32 KiB (2x the D$), then read it back
+        li   x6, 2048
+1:      slli x7, x5, 4
         add  x7, x7, x19
         xor  x8, x5, x6
-        sw   x8, 0(x7)
+        sd   x8, 0(x7)
         addi x5, x5, 1
         bne  x5, x6, 1b
         li   x5, 0
         li   x9, 0
-2:      slli x7, x5, 2
+2:      slli x7, x5, 4
         add  x7, x7, x19
-        lw   x8, 0(x7)
+        ld   x8, 0(x7)
         add  x9, x9, x8
         addi x5, x5, 1
         bne  x5, x6, 2b
     """,
-    # Hit the other way of a set while a line is refilled, then miss in that
-    # set again: the way being refilled is the LRU one, but can't be evicted
+    # A line is on its way into a set. Hit its neighbour way, then one of the
+    # other half: the way being refilled is now the one to replace next. Miss in
+    # that set again: it can't be evicted
     "cache_refill_is_lru": """
-        li   x5, 1024            # distinct values everywhere: 8 KiB, 4 lines per set
-        mv   x7, x19
-1:      add  x8, x7, x5
+        li   x9, 4096
+        li   x10, 3072
+        mv   x7, x19             # distinct values: lines 0..5 of each of 32 sets, in this
+        li   x5, 6               # order. 4 replaces 0, 5 replaces 2 (ways 0 and 2), then
+1:      li   x4, 128             # it is the turn of way 1
+2:      add  x8, x7, x5
         sd   x8, 0(x7)
         addi x7, x7, 8
+        addi x4, x4, -1
+        bnez x4, 2b
+        add  x7, x7, x10
         addi x5, x5, -1
         bnez x5, 1b
-        li   x9, 2048
-        mv   x20, x19
-        li   x5, 64
-2:      add  x21, x20, x9
-        add  x22, x21, x9
-        add  x23, x22, x9
-        ld   x1, 0(x23)
-        add  x1, x1, x1
-        ld   x2, 0(x21)
-        add  x2, x2, x2
+        mv   x20, x19            # line 0
+        li   x5, 32
+3:      add  x23, x20, x9
+        add  x23, x23, x9        # line 2
+        add  x21, x23, x9
+        add  x21, x21, x9        # line 4
+        add  x22, x21, x9        # line 5
+        ld   x3, 0(x20)          # miss: into way 1
+        ld   x6, 8(x21)          # hit in way 0
+        ld   x2, 8(x22)          # hit in way 2
+        ld   x7, 0(x23)          # miss in the same set
         andi x4, x5, 7           # vary the distance
-        ld   x3, 0(x20)          # miss: evicts x23's line
-        ld   x6, 8(x21)          # hit: the line on its way is now the LRU one
-        ld   x7, 0(x22)          # miss in the same set
-3:      ld   x8, 24(x22)
+4:      ld   x8, 24(x23)
         xor  x10, x10, x8
-        sd   x10, 16(x22)
-        ld   x8, 16(x22)
+        sd   x10, 16(x23)
+        ld   x8, 16(x23)
         xor  x10, x10, x8
         addi x4, x4, -1
-        bgtz x4, 3b
+        bgtz x4, 4b
         ld   x8, 24(x20)
         xor  x10, x10, x8
         xor  x10, x10, x3
         xor  x10, x10, x7
-        ld   x8, 8(x22)
+        ld   x8, 8(x23)
         xor  x10, x10, x8
         addi x20, x20, 32
         addi x5, x5, -1
-        bnez x5, 2b
+        bnez x5, 3b
     """,
     "cache_subword_evict": """
         li   x5, 0x11223344      # partial writes to a line, evict it, reload
@@ -736,11 +743,13 @@ func:   li   x8, 42
         sb   x0, 1(x19)
         li   x6, 0xABCD
         sh   x6, 2(x19)
-        li   x7, 2048
-        add  x8, x19, x7
-        lw   x9, 0(x8)           # same set
-        add  x8, x8, x7
-        lw   x9, 0(x8)           # same set: original line evicted (dirty)
+        li   x7, 4096
+        mv   x8, x19
+        li   x4, 7
+1:      add  x8, x8, x7
+        lw   x9, 0(x8)           # 7 more lines of this set: the first one is
+        addi x4, x4, -1          # evicted (dirty)
+        bnez x4, 1b
         lw   x1, 0(x19)          # refetched from memory
         lbu  x2, 3(x19)
         lh   x3, 2(x19)
@@ -1585,7 +1594,7 @@ _SQUASHED_WALKS = {
 def squashed_walk(kind: str) -> str:
     wrong, right = _SQUASHED_WALKS[kind]
     body = f"""
-        li   x5, 12280               # (not a page that x20..x22 are in)
+        li   x5, 28664               # (not a page that the 5 lines below are in)
         add  x5, x19, x5
         li   x6, 0x80000000
         sub  x6, x5, x6
@@ -1601,19 +1610,27 @@ def squashed_walk(kind: str) -> str:
         sd   x9, 0(x9)
         li   x28, {programs.alias_va("invalid"):#x}
         li   x29, 0x2000000
-        li   x9, 2047                # x20..x22: 3 lines in the PTE's cache set
+        li   x9, 4095                # 5 lines in the PTE's cache set
         add  x20, x19, x9
-        not  x9, x9
-        and  x20, x20, x9
-        andi x9, x6, 0x7e0
+        not  x10, x9
+        and  x20, x20, x10
+        srli x9, x9, 5
+        slli x9, x9, 5
+        and  x9, x6, x9
         add  x20, x20, x9
-        li   x9, 2048
+        li   x9, 4096
         add  x21, x20, x9
         add  x22, x21, x9
+        add  x10, x22, x9
+        add  x18, x10, x9
         la   x23, pt_root
         la   x24, pt_l1
         li   x11, 1
     """
+    # Now without walks, and one after the other: evicts P's PTE
+    lines = ["x20", "x21", "x22", "x10", "x18"]
+    evict = "".join(f"ld   x9, 0({a})\n        and  x9, x9, x0\n        add  {b}, {b}, x9\n        "
+                    for a, b in zip(lines, lines[1:] + lines[:1]))
     for k in range(64):
         slow = "divu x14, x14, x11" if k >= 32 else ""
         body += f"""
@@ -1624,8 +1641,9 @@ def squashed_walk(kind: str) -> str:
         ld   x9, 0(x20)
         ld   x9, 0(x21)
         ld   x9, 0(x22)
-        ld   x9, 0(x20)              # now without walks: evicts P's PTE
-        ld   x9, 0(x21)
+        ld   x9, 0(x10)
+        ld   x9, 0(x18)
+        {evict}
         ld   x13, 16(x23)            # but the upper levels are in the D$
         ld   x13, 0(x24)
         and  x9, x9, x0              # the walk and the divide both start
@@ -2487,9 +2505,13 @@ def test_timing_store_miss_does_not_stall():
 
 
 # ----------------------------------------------------------------- caches
+default_caches = pytest.mark.skipif(sim.CACHES_TAG != "", reason="for the default cache sizes")
+
+
+@default_caches
 def test_cache_dcache_capacity():
-    # Read a 4 KiB array (exactly the D$ size) twice: the second pass hits.
-    # Then an 8 KiB array: twice the capacity, every line misses again.
+    # Read a 16 KiB array (exactly the D$ size) twice: the second pass hits.
+    # Then a 32 KiB array: twice the capacity, every line misses again.
     def sweep(nbytes):
         return f"""
         mv   x5, x19
@@ -2500,76 +2522,118 @@ def test_cache_dcache_capacity():
         addi x6, x6, -1
         bnez x6, 1b
         """
-    fits = cycles_of("dc_fits", sweep(4096))
-    over = cycles_of("dc_over", sweep(8192))
+    fits = cycles_of("dc_fits", sweep(16384))
+    over = cycles_of("dc_over", sweep(32768))
     assert fits["dmiss"] == 0, fits              # measured pass is warm
-    assert over["dmiss"] == 8192 // LINE, over      # LRU: each line evicted before reuse
+    assert over["dmiss"] == 32768 // LINE, over     # each line evicted before reuse
 
 
+@default_caches
 def test_cache_dcache_conflicts():
-    # Three lines in the same set (2-way): A, B, A, C, A ... LRU keeps A
-    body = """
-        li   x6, 50
-        li   x10, 2048
-1:      lw   x7, 0(x19)          # A
-        add  x5, x19, x10
-        lw   x7, 0(x5)           # B (same set)
-        lw   x7, 0(x19)          # A
+    # Lines in the same set (4-way). A, B, A, C, A, D, A, E: a miss right after a
+    # use of A replaces something in the other half of the set, so A stays (and
+    # its neighbour with it), and the others go round in two ways
+    def prog(n):
+        others = "".join("""
         add  x5, x5, x10
-        lw   x7, 0(x5)           # C (same set) evicts B, not A
+        lw   x7, 0(x5)
+        lw   x7, 0(x19)          # A
+""" for _ in range(n))
+        return f"""
+        li   x6, 50
+        li   x10, {WAY}
+1:      mv   x5, x19
+        lw   x7, 0(x19)
+        {others}
         addi x6, x6, -1
         bnez x6, 1b
     """
-    res = cycles_of("dc_conflict", body)
-    # Per iteration B and C miss (they evict each other), A always hits
-    assert res["dmiss"] == 2 * 50, res
+    assert cycles_of("dc_ways", prog(3))["dmiss"] == 0           # four lines, four ways
+    res = cycles_of("dc_conflict", prog(4))
+    assert res["dmiss"] == 3 * 50, res
+    # Five lines in turn: every one is replaced before it is used again
+    turn = "".join("        lw   x7, 0(x5)\n        add  x5, x5, x10\n" for _ in range(5))
+    res = cycles_of("dc_turn", f"        li   x6, 50\n        li   x10, {WAY}\n1:      mv   x5, x19\n{turn}"
+                               "        addi x6, x6, -1\n        bnez x6, 1b\n")
+    assert res["dmiss"] == 5 * 50, res
 
 
+@default_caches
 def test_cache_icache_lru():
-    # Three functions 2 KiB apart map to the same I$ set (2 ways). Calling
-    # A, B, A, C: with LRU, A is always kept; B and C evict each other.
-    body = """
-        li   x6, 40
-1:      call 20f
-        call 21f
-        call 20f
-        call 22f
+    # The same with functions a way apart: A, B, A, C, A, D, A, E
+    funcs = "".join(f"""
+        .balign {WAY}
+        .space {WAY // 2}              # move the functions off the main loop's set
+{20 + k}:     addi x{7 + k}, x{7 + k}, 1
+        ret
+""" for k in range(5))
+    body = "        li   x6, 40\n1:\n" + "".join(f"        call 20f\n        call {21 + k}f\n" for k in range(4)) + f"""
         addi x6, x6, -1
         bnez x6, 1b
         j    29f
-        .balign 2048
-        .space 1024              # move the functions off the main loop's set
-20:     addi x7, x7, 1
-        ret
-        .balign 2048
-        .space 1024
-21:     nop
-        addi x8, x8, 1
-        ret
-        .balign 2048
-        .space 1024
-22:     nop
-        nop
-        addi x9, x9, 1
-        ret
+        {funcs}
 29:     nop
     """
     res = cycles_of("ic_lru", body)
-    # B and C miss every call. Their rets share a BTB entry (block-indexed:
-    # same-set functions can't be de-aliased within a 32-byte line), so an
-    # unpredicted ret may fetch one cold wrong-path line once. Broken LRU
-    # would also miss A (4 x 40).
-    assert 2 * 40 <= res["imiss"] <= 2 * 40 + 2, res
+    # C, D and E miss every call. (An unpredicted ret may fetch a cold line of the
+    # wrong path once.) If A were replaced, that would be 4 x 40 more
+    assert 3 * 40 <= res["imiss"] <= 3 * 40 + 4, res
 
 
+@default_caches
 def test_cache_icache_warm():
-    # 1.75 KiB of code: with the counter reads and the prologue it still
-    # never puts three live lines in one set of the 2-way 4 KiB I$
-    loop = "".join(f"    addi x{1 + i % 8}, x{1 + i % 8}, 1\n" for i in range(448))
+    # 12 KiB of code stay in the 16 KiB I$. Cold, only the first line of each
+    # page is a miss: the others have been asked for when fetch gets there
+    n = 12 * 1024 // 4
+    loop = "    .option push\n    .option norvc\n" + \
+        "".join(f"    addi x{1 + i % 8}, x{1 + i % 8}, 1\n" for i in range(n)) + "    .option pop\n"
     res = cycles_of("ic_warm", loop)
     assert res["imiss"] == 0, res
     cold = cycles_of("ic_cold", loop, warm=False)
-    assert cold["imiss"] >= 448 * 4 // LINE, cold
+    assert 3 <= cold["imiss"] <= 5, cold
+
+
+def test_cache_icache_prefetch():
+    # Straight-line code from a slow memory: the next lines are asked for while one
+    # is still on its way, so three lines take little longer than one
+    n = 3 * 1024 // 4
+    code = "    j    1f\n    .balign 4096\n    .option push\n    .option norvc\n1:\n" + "".join(f"    addi x{1 + i % 8}, x{1 + i % 8}, 1\n" for i in range(n)) + "    .option pop\n"
+    res = check_vs_iss("ic_prefetch", programs.wrap(timed(code, warm=False)), ignore_words=UNMODELLED,
+                       mem_maxlat=0, mem_minlat=30)
+    per_line = res["signature"][SIG_X24] / (n * 4 / LINE)
+    print("cycles per line:", per_line)
+    limit = {0: 45, 1: 24}.get(sim.CACHES["IC_PF"], 18)
+    assert per_line < limit, per_line
+
+
+ICACHE_EVENTS = [
+    "miss", "prefetch starts", "fetch from a line being refilled", "fetch waits for a line on its way",
+    "miss waits: no free MSHR", "miss waits: set being refilled", "miss waits: prefetch goes first",
+    "prefetch waits: set being refilled", "next line already there", "last line of a page",
+    "invalidation waits for a refill", "hit in the victim's way before it is overwritten",
+]
+
+
+@pytest.mark.parametrize("seed", range(N_FETCH))
+def test_random_fetch(seed):
+    """Code that keeps evicting itself from the I$ and gets patched, on fast, random and
+    slow memories."""
+    paged = {"mode": "US"[seed % 2], "pages": "4k"} if seed % 3 == 2 else None
+    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged),
+                 mem_minlat=(0, 0, 25, 0)[seed % 4], mem_maxlat=(None, 0, 3, 8)[seed % 4])
+
+
+@default_caches
+def test_icache_corner_cases():
+    """The stress programs do reach every corner case of the I$."""
+    seen = Counter()
+    # (300 cycles: a refill that takes longer than the D$ flush of a FENCE.I)
+    for k, (lat, extra, jumps) in enumerate([(None, 0, 500), (0, 25, 500), (3, 10, 500), (0, 300, 100)]):
+        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps),
+                           mem_check=True, mem_maxlat=lat, mem_minlat=extra)
+        seen.update(res["mem_seen"])
+    missing = {what: seen[what] for what in ICACHE_EVENTS if seen[what] < 3}
+    assert not missing, (missing, seen)
 
 
 def _wrong_path_return_program(use_ret: bool) -> str:

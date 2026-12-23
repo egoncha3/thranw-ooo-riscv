@@ -1,4 +1,4 @@
-// membench.c - memory-heavy kernels: working sets well beyond the 4 KiB D$
+// membench.c - memory-heavy kernels: working sets well beyond the 16 KiB D$
 //
 // Meant for a slow memory (tests/bench runs them with a fixed 30-cycle
 // latency). Same reporting as bench.c: {cycles, instructions, checksum} per
@@ -18,7 +18,8 @@ void *memcpy(void *d, const void *s, unsigned n) {
     uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d;
 }
 
-#define N 2048                                 // 16 KiB per array
+#define N 8192                                 // 64 KiB per array
+#define M 2048                                 // elements a kernel works on (16 KiB)
 // (padding staggers the arrays, so equal indices don't share a cache set)
 static struct { uint64_t a[N], p0[76], b[N], p1[76], c[N]; } m;
 #define a m.a
@@ -27,13 +28,13 @@ static struct { uint64_t a[N], p0[76], b[N], p1[76], c[N]; } m;
 
 // a[i] = b[i] + 3 * c[i]: three streams, misses can overlap
 static uint32_t k_triad(void) {
-    for (int i = 0; i < N; i++) a[i] = b[i] + 3 * c[i];
-    return (uint32_t)(a[17] ^ a[N - 1]);
+    for (int i = 0; i < M; i++) a[i] = b[i] + 3 * c[i];
+    return (uint32_t)(a[17] ^ a[M - 1]);
 }
 
 static uint32_t k_copy(void) {
-    for (int i = 0; i < N; i++) a[i] = b[i];
-    return (uint32_t)a[N / 2];
+    for (int i = M; i < 2 * M; i++) a[i] = b[i];
+    return (uint32_t)a[M + M / 2];
 }
 
 // one load per line, four independent streams with a little work between
@@ -53,7 +54,7 @@ static uint32_t k_chase(void) {
     return (uint32_t)p;
 }
 
-// random read-modify-write of a 16 KiB table
+// random read-modify-write of a 64 KiB table
 static uint32_t k_update(void) {
     uint32_t x = 1;
     for (int i = 0; i < 1024; i++) {
@@ -68,29 +69,28 @@ static uint32_t k_update(void) {
 // the same counter, and going ahead was wrong.
 static uint32_t hist[256];
 static uint32_t k_histogram(void) {
-    for (int i = 0; i < N; i++) hist[(b[i] >> 40) & 255]++;
+    for (int i = 2 * M; i < 3 * M; i++) hist[(b[i] >> 40) & 255]++;
     return hist[3] * 65536 + hist[200];
 }
 
 // a[c[i]] = i, c is a permutation: load an index, store through it
 static uint32_t k_scatter(void) {
-    for (int i = 0; i < N; i++) a[c[i]] = (uint64_t)i;
+    for (int i = 0; i < M; i++) a[c[i]] = (uint64_t)i;
     return (uint32_t)(a[1] ^ a[999]);
 }
 
 typedef uint32_t (*kernel_t)(void);
 
 int main(void) {
-    for (int i = 0; i < N; i++) { b[i] = (uint64_t)i * 0x9E3779B97F4A7C15ull; c[i] = i; }
-    // Sattolo's shuffle: one cycle through the whole table
-    uint32_t x = 99;
-    for (int i = N - 1; i > 0; i--) {
-        x = x * 1664525u + 1013904223u;
-        int j = (int)((x >> 8) % (uint32_t)i);
-        uint64_t t = c[i]; c[i] = c[j]; c[j] = t;
+    // c: a random number generator's next value, one cycle through the whole table
+    for (int i = 0; i < N; i++) {
+        b[i] = (uint64_t)i * 0x9E3779B97F4A7C15ull;
+        c[i] = (1664525u * (uint32_t)i + 1013904223u) & (N - 1);
     }
     kernel_t ks[N_KERNELS] = {k_triad, k_copy, k_stride, k_chase, k_update, k_histogram, k_scatter};
     for (int k = 0; k < N_KERNELS; k++) {
+        // write back the modified lines the last one left, or this one pays for them
+        __asm__ volatile(".option push\n .option arch, +zifencei\n fence.i\n .option pop" ::: "memory");
         uint32_t c0 = rdcycle(), i0 = rdinstret();
         uint32_t h = ks[k]();
         uint32_t c1 = rdcycle(), i1 = rdinstret();

@@ -40,3 +40,32 @@ async def monitor(dut, seen: Counter) -> None:
         seen["operand wait"] += i(core.ex_opwait)
         seen["late write, lane 0"] += i(core.take0)
         seen["late write, lane 1"] += i(core.take1)
+
+
+async def icache(dut, u, seen: Counter) -> None:
+    """The same for the I$ (`u`), on either core."""
+    def i(h):
+        return int(h.value)
+
+    while True:
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if not i(dut.rst_n):
+            continue
+        assert bin(i(u.h)).count("1") <= 1, "a line is in the I$ twice"
+        want = i(u.fetch_req) and not i(u.inv_busy)
+        flying = i(u.m_v)
+        seen["miss"] += i(u.start)
+        seen["prefetch starts"] += i(u.pf_go)
+        seen["fetch from a line being refilled"] += i(u.fetch_req) and i(u.hit) and not i(u.h)
+        seen["fetch waits for a line on its way"] += want and i(u.m_hit) != 0 and not i(u.hit)
+        seen["miss waits: no free MSHR"] += want and not i(u.hit) and not i(u.m_hit) and not i(u.free_v)
+        seen["miss waits: set being refilled"] += want and not i(u.hit) and not i(u.m_hit) and i(u.m_same) != 0
+        seen["miss waits: prefetch goes first"] += want and not i(u.hit) and not i(u.m_hit) and i(u.pf_go)
+        seen["prefetch waits: set being refilled"] += i(u.pf_v) and not i(u.pf_there) and i(u.pf_same) != 0
+        seen["next line already there"] += i(u.pf_v) and i(u.pf_there)
+        seen["last line of a page"] += want and i(u.line) & 127 == 127
+        seen["invalidation waits for a refill"] += i(u.inv_pending) and flying != 0
+        seen["hit in the victim's way before it is overwritten"] += i(u.fetch_req) and i(u.hit) and any(
+            flying >> k & 1 and i(u.m_way) >> k * len(u.h.value) & i(u.h) and not i(u.m_hit) >> k & 1
+            and i(u.m_same) >> k & 1 for k in range(len(u.m_v.value)))

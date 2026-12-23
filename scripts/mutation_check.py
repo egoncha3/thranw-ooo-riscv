@@ -484,7 +484,7 @@ MUTATIONS = {
         'assign ld_byp   = p0_mm && fill_valid &&'),
     "dc_store_hits_evicted_line": (
         'rv64_dcache.sv',
-        '(go0 && go_idx == p1_idx && go_way == p1_h1);',
+        "(go0 && go_idx == p1_idx && (go_way & p1_h) != '0);",
         "1'b0;"),
     "dc_store_loses_bank": (
         'rv64_dcache.sv',
@@ -504,7 +504,7 @@ MUTATIONS = {
         "1'b1 &&"),
     "dc_evicts_way_being_refilled": (
         'rv64_dcache.sv',
-        '!(p0_vw ? p0_pw1 : p0_pw0) &&',
+        "free_v && !p0_mm && (p0_vw & p0_pw) == '0 &&",
         "1'b1 &&"),
     "dc_store_miss_steals_read_port": (
         'rv64_dcache.sv',
@@ -1095,7 +1095,7 @@ MUTATIONS = {
         "            resv_valid <= 1'b0;", "            resv_valid <= resv_valid;"),
     "amo_on_miss_skips_rmw": (
         'rv64_dcache.sv',
-        'S_LOOK: if (p1_h0 || p1_h1) begin',
+        'S_LOOK: if (look_hit) begin',
         "S_LOOK: if (1'b1) begin"),
     "amo_treated_as_store_hit": (
         'rv64_dmem.sv',
@@ -1249,9 +1249,9 @@ MUTATIONS = {
     "fencei_no_icache_invalidate": (
         "rv64_core.sv",
         "assign icache_inv  = fencei_done;", "assign icache_inv  = 1'b0;"),
-    "fencei_no_dcache_clean": (
+    "fencei_cleans_one_line_per_set": (
         "rv64_dcache.sv",
-        "          if (f_dirty) begin", "          if (1'b0) begin"),
+        "          if (p1_d == '0) begin", "          if (1'b1) begin"),
     # -------------------------------------------------------------- interrupts
     "irq_ignores_mie": (
         'rv64_csr.sv',
@@ -2183,32 +2183,76 @@ MUTATIONS = {
     # ----------------------------------------------------------------- caches
     "dcache_store_not_dirty": (
         'rv64_dcache.sv',
-        "        if (p1_h1) dirty1[p1_idx] <= 1'b1;\n        else       dirty0[p1_idx] <= 1'b1;",
-        "        if (p1_h1) dirty1[p1_idx] <= 1'b1;"),
+        "if (st_ack && p1_h[w])       dirty[p1_idx] <= 1'b1;",
+        "if (st_ack && p1_h[w] && w != 2) dirty[p1_idx] <= 1'b1;"),
+    "dcache_atomic_not_dirty": (
+        "rv64_dcache.sv",
+        "if (amo_write && amo_way[w]) dirty[p1_idx] <= 1'b1;", ";"),
+    "dcache_writeback_to_wrong_tag": (
+        "rv64_dcache.sv",
+        "wb_line <= {go0 ? p0_vt : p1_vt, go_idx};", "wb_line <= {p0_vt, go_idx};"),
     "dcache_no_writeback": (
         'rv64_dcache.sv',
         '        if (go_dirty) begin',
         "        if (1'b0) begin"),
     "dcache_victim_always_way0": (
-        'rv64_dcache.sv',
-        'assign p0_vw = !p0_e0 && (p0_e1 || lru[p0_idx]);',
-        "assign p0_vw = 1'b0;"),
+        "rv64_dcache.sv",
+        "assign p0_vw = (p0_e != '0) ? lowest(p0_e) : p0_lru;",
+        "assign p0_vw = WAYS'(1);"),
     "dcache_lru_not_updated": (
-        'rv64_dcache.sv',
-        'if (ld_req && (p0_h0 || p0_h1)) lru[p0_idx] <= p0_h0;',
-        "if (1'b0) lru[p0_idx] <= p0_h0;"),
+        "rv64_dcache.sv",
+        ".t_en  ({go, st_ack || look_hit, ld_req && ld_way != '0}),",
+        ".t_en  ({go, st_ack || look_hit, 1'b0}),"),
+    "plru_points_to_used_half": (
+        "rv64_plru.sv",
+        "if (t_en[t]) top[t_idx[t]] <= t_low[t];", "if (t_en[t]) top[t_idx[t]] <= !t_low[t];"),
+    "plru_low_half_points_to_used_way": (
+        "rv64_plru.sv",
+        "lo[t_idx[t]] <= t_w0[t];", "lo[t_idx[t]] <= !t_w0[t];"),
+    "plru_high_half_points_to_used_way": (
+        "rv64_plru.sv",
+        "hi[t_idx[t]] <= t_w2[t];", "hi[t_idx[t]] <= !t_w2[t];"),
     "dcache_caches_clint": (
         'rv64_dmem.sv',
         "assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF);",
         "assign m1_cacheable = (m1_addr[31:28] != 4'hF);"),
     "icache_lru_not_updated": (
         "rv64_icache.sv",
-        "        lru[idx] <= h0;                          // hit way 0 -> replace way 1 next",
-        "        ;"),
+        ".t_en  ({fetch_req && hit, bus_rvalid && bus_rbeat == 2'd0}),",
+        ".t_en  ({1'b0, bus_rvalid && bus_rbeat == 2'd0}),"),
     "icache_beat_row_swapped": (
-        'rv64_icache.sv',
-        'assign r_row    = {r_idx, bus_rbeat};',
-        "assign r_row    = {r_idx, bus_rbeat ^ 2'd1};"),
+        "rv64_icache.sv",
+        "dat[{f_idx, bus_rbeat}] <= bus_rdata;", "dat[{f_idx, bus_rbeat ^ 2'd1}] <= bus_rdata;"),
+    "icache_hit_before_the_beat": (
+        "rv64_icache.sv",
+        "assign m_early[g]  = m_hit[g] && got[vidx[4:3]];", "assign m_early[g]  = m_hit[g];"),
+    "icache_block_there_too_early": (
+        "rv64_icache.sv",
+        "m_got[k] <= {bus_rbeat == 2'd3, bus_rbeat >= 2'd2, bus_rbeat >= 2'd1, 1'b1};",
+        "m_got[k] <= {bus_rbeat >= 2'd2, bus_rbeat >= 2'd1, 1'b1, 1'b1};"),
+    "icache_line_valid_with_first_beat": (
+        "rv64_icache.sv",
+        "valid[f_idx] <= (bus_rbeat == 2'd3);", "valid[f_idx] <= 1'b1;"),
+    "icache_miss_into_set_being_refilled": (
+        "rv64_icache.sv",
+        "free_v && m_same == '0 &&", "free_v && m_hit == '0 &&"),
+    "icache_prefetch_into_set_being_refilled": (
+        "rv64_icache.sv",
+        "free_v && pf_same == '0 && !inv_busy;", "free_v && !inv_busy;"),
+    "icache_never_prefetches": (
+        "rv64_icache.sv",
+        "assign pf_go      = pf_v &&", "assign pf_go      = 1'b0 &&"),
+    "icache_invalidation_lost_in_refill": (
+        "rv64_icache.sv",
+        "else if (inv_pending && m_v == '0)   inv_pending <= 1'b0;",
+        "else if (inv_pending)                inv_pending <= 1'b0;"),
+    "icache_hits_while_invalidating": (
+        "rv64_icache.sv",
+        "assign hit      = (h != '0 || m_early != '0) && !inv_busy;",
+        "assign hit      = (h != '0 || m_early != '0);"),
+    "biu_icache_beats_shared_between_ids": (
+        "rv64_biu.sv",
+        "assign i_rbeat      = i_cnt[i_rid];", "assign i_rbeat      = i_cnt[0];"),
     "biu_write_strobe_full": (
         'rv64_biu.sv',
         "assign m_axi_wstrb   = w_burst ? 8'hFF : w_strb;",
@@ -2274,7 +2318,9 @@ def tests_for(name: str) -> list[str]:
     if name.startswith(("uart_", "plic_", "device_", "csr_seip")):
         return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_unit[rv64_uart]", "test_unit[rv64_plic]",
                                                                     "test_uart", "test_plic")))
-    if MUTATIONS[name][0] in ("rv64_dcache.sv", "rv64_dmem.sv", "rv64_biu.sv") or name.startswith("late_"):
+    if MUTATIONS[name][0] == "rv64_icache.sv" or name.startswith("biu_icache"):
+        return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_random_fetch", "icache")))
+    if MUTATIONS[name][0] in ("rv64_dcache.sv", "rv64_dmem.sv", "rv64_biu.sv", "rv64_plru.sv") or name.startswith("late_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _MEMORY))
     return TESTS
 
