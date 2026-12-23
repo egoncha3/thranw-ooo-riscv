@@ -188,7 +188,8 @@ Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
 - Cached code nearly saturates the two dispatch slots: queue sizes change
   nothing. More speed there needs a wider machine or better branch prediction.
 - On a slow memory several limits hide each other, each worth about one memory
-  latency per cache line. Removing them in turn gave (cycles, `triad` / `copy`):
+  latency per cache line. Removing them in turn gave (cycles, `triad` / `copy`, with
+  4 KiB caches and the kernels as they were then):
 
 | | triad | copy |
 |---|---:|---:|

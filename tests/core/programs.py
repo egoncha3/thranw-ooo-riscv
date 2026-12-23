@@ -24,7 +24,7 @@ binary, so any architectural difference (registers, memory, CSRs, trap
 behaviour, instruction count) is caught.
 
 Register conventions inside generated programs:
-  x19 base of the 16 KiB `big` array (cache capacity/conflict traffic),
+  x19 base of the 32 KiB `big` array (cache capacity/conflict traffic),
   x25 interrupt count, x26 minstret snapshot, x27 trap accumulator, x28 loop counter,
   x29 jump-target / handler temp, x30 MMIO base, x31 scratch-buffer base.
 Random code only writes x1..x10 (and x0), and f0..f11.
@@ -38,7 +38,8 @@ from pathlib import Path
 import toolchain
 
 BUF_WORDS = 64
-BIG_BYTES = 16384          # 4x the D$: forces evictions and write-backs
+BIG_BYTES = 32768          # 2x the D$, 8 lines per set: forces evictions and write-backs
+WAY = 4096                 # bytes per cache way: lines this far apart share a set (4 ways)
 TIMER_STEP = 400
 
 PROLOGUE = """
@@ -162,13 +163,13 @@ dump:
     addi x31, x31, 4
     addi x29, x29, -1
     bnez x29, 1b
-    li   x29, {BIG_BYTES // 4}     # checksum of the big array
+    li   x29, {BIG_BYTES // 8}     # checksum of the big array
     li   x28, 0
-3:  lw   x26, 0(x19)
+3:  ld   x26, 0(x19)
     add  x28, x28, x26
     slli x26, x28, 1
     xor  x28, x28, x26
-    addi x19, x19, 4
+    addi x19, x19, 8
     addi x29, x29, -1
     bnez x29, 3b
     sw   x28, 8(x30)
@@ -215,6 +216,13 @@ def epilogue(fp: bool = False) -> str:
     end = "    li   x29, 1\n    sw   x29, 0(x30)\n"
     assert EPILOGUE.count(end) == 1
     return EPILOGUE.replace(end, FP_DUMP.lstrip("\n") + end) if fp else EPILOGUE
+
+
+def big_offset(rng: random.Random, size: int) -> int:
+    """Into the big array: anywhere, or in one of a few sets with more lines than ways."""
+    if rng.random() < 0.3:
+        return rng.randrange(0, BIG_BYTES, size)
+    return WAY * rng.randrange(BIG_BYTES // WAY) + rng.randrange(0, 128, size)
 
 
 def data_section(rng: random.Random | None = None, paged: bool = False) -> str:
@@ -549,7 +557,7 @@ def fp_item(rng: random.Random, kind: str, x, paged: dict | None, misaligned: bo
         return f"f{'l' if kind == 'fp_load' else 's'}{t} {r(t)}, {rng.randrange(0, BUF_WORDS * 4, size)}(x31)"
     if kind == "fp_far":                             # misses, evictions; paged: every fault
         t, size = mem()
-        off = rng.randrange(0, BIG_BYTES, size)
+        off = big_offset(rng, size)
         if paged and rng.random() < 0.6:
             off += alias_va(rng.choice(ALIAS_KINDS)[0]) - 0x8000_0000
         return f"li x28, {off}\n    add x28, x28, x19\n    f{rng.choice('ls')}{t} {r(t)}, 0(x28)"
@@ -728,7 +736,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
             m, size = rng.choice([("ld", 8), ("lw", 4), ("lbu", 1), ("sd", 8), ("sw", 4),
                                   ("sb", 1), ("amoadd.w", 4), ("amoswap.d", 8), ("lr.d", 8),
                                   ("sc.w", 4)][:6 if portable else 10])
-            off = rng.randrange(0, BIG_BYTES, size)
+            off = big_offset(rng, size)
             base = (f"li x28, {alias_va(k) - 0x8000_0000 + off}\n    add x28, x28, x19")
             if m.startswith("l") and not m.startswith("lr"):
                 op = f"{m} {rd()}, 0(x28)"
@@ -779,11 +787,11 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
         elif kind == "far_load":
             # anywhere in the 16 KiB array: cache misses / evictions
             m, size = rng.choice([("ld", 8), ("lw", 4), ("lwu", 4), ("lh", 2), ("lbu", 1)])
-            items.append(f"li x28, {rng.randrange(0, BIG_BYTES, size)}\n"
+            items.append(f"li x28, {big_offset(rng, size)}\n"
                          f"    add x28, x28, x19\n    {m} {rd()}, 0(x28)")
         elif kind == "far_store":
             m, size = rng.choice([("sd", 8), ("sw", 4), ("sh", 2), ("sb", 1)])
-            items.append(f"li x28, {rng.randrange(0, BIG_BYTES, size)}\n"
+            items.append(f"li x28, {big_offset(rng, size)}\n"
                          f"    add x28, x28, x19\n    {m} {rs()}, 0(x28)")
         elif kind == "amo":
             # near (scratch buffer, usually a hit) or far (16 KiB array, misses)
@@ -792,7 +800,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
             if rng.random() < 0.6:
                 base = f"addi x28, x31, {rng.randrange(0, BUF_WORDS * 4, al)}"
             else:
-                base = f"li x28, {rng.randrange(0, BIG_BYTES, al)}\n    add x28, x28, x19"
+                base = f"li x28, {big_offset(rng, al)}\n    add x28, x28, x19"
             items.append(f"{base}\n    {m} {rd()}, {rs()}, (x28)")
         elif kind == "lrsc":
             # LR/SC pair: same address (succeeds), another address or none (fails)
@@ -827,18 +835,18 @@ def random_memory(seed: int, length: int = 500) -> str:
     of two cache sets (more lines per set than ways), with dependent uses,
     overwritten load results and bursts of stores."""
     rng = random.Random(seed)
-    lines = [2048 * way + 32 * s for way in range(4) for s in (0, 1)]
+    bases = [20, 21, 22, 23, 24, 18]          # one per way-sized chunk of the big array
+    lines = [WAY * k + 32 * s for k in range(len(bases)) for s in (0, 1)]
     regs = [f"x{i}" for i in range(1, 9)]
     r = lambda: rng.choice(regs)  # noqa: E731
     out = [f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 9)]
-    # x20..x24: bases, one per 2 KiB way-sized chunk of the big array
-    out.append("    li   x9, 2048\n    mv   x20, x19\n" +
-               "".join(f"    add  x{21 + i}, x{20 + i}, x9\n" for i in range(3)))
+    out.append(f"    li   x9, {WAY}\n    mv   x20, x19\n" +
+               "".join(f"    add  x{b}, x{a}, x9\n" for a, b in zip(bases, bases[1:])))
 
     def addr(size: int, line: int | None = None) -> str:
         line = rng.choice(lines) if line is None else line
-        off = (line % 2048) + rng.randrange(0, 32, size)
-        return f"{off}(x{20 + line // 2048})"
+        off = (line % WAY) + rng.randrange(0, 32, size)
+        return f"{off}(x{bases[line // WAY]})"
 
     loads = [("ld", 8), ("lw", 4), ("lwu", 4), ("lh", 2), ("lhu", 2), ("lb", 1), ("lbu", 1)]
     stores = [("sd", 8), ("sw", 4), ("sh", 2), ("sb", 1)]
@@ -874,14 +882,14 @@ def random_memory(seed: int, length: int = 500) -> str:
             off = rng.randrange(0, 32, 8)
             sm, sn = rng.choice(stores)
             lm, n = rng.choice(loads)
-            base = f"x{20 + ln // 2048}"
-            out.append(f"    {sm} {r()}, {ln % 2048 + off + rng.randrange(0, 8, sn)}({base})\n"
-                       f"    {lm} {r()}, {ln % 2048 + off + rng.randrange(0, 8, n)}({base})\n")
+            base = f"x{bases[ln // WAY]}"
+            out.append(f"    {sm} {r()}, {ln % WAY + off + rng.randrange(0, 8, sn)}({base})\n"
+                       f"    {lm} {r()}, {ln % WAY + off + rng.randrange(0, 8, n)}({base})\n")
         elif kind == "atomic":
             m = rng.choice(AMOS)
             n = 8 if m.endswith(".d") else 4
             ln = rng.choice(lines)
-            out.append(f"    addi x28, x{20 + ln // 2048}, {ln % 2048 + rng.randrange(0, 32, n)}\n"
+            out.append(f"    addi x28, x{bases[ln // WAY]}, {ln % WAY + rng.randrange(0, 32, n)}\n"
                        f"    {m} {r()}, {r()}, (x28)\n")
         elif kind == "branch":
             m, n = rng.choice(loads)
@@ -905,25 +913,24 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
     rng = random.Random(seed)
     regs = [f"x{i}" for i in range(1, 9)]
     r = lambda: rng.choice(regs)  # noqa: E731
-    # x20..x23: bases: the array, two lines that share its cache set, and (paged)
-    # the array again through an alias mapping. x24: device register (msip, reads 0)
+    # Bases: the array, four lines that share its cache set, and (paged) the
+    # array again through an alias mapping. x24: device register (msip, reads 0)
+    bases = [20, 21, 22, 23, 26, 9]            # (23: the alias)
     alias = alias_va("rw") - 0x8000_0000 if paged else 0
     out = [f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 9)]
     out.append(f"""    mv   x20, x19
-    li   x9, 2048
+    li   x9, {WAY}
     add  x21, x19, x9
     add  x22, x21, x9
+    add  x26, x22, x9
+    add  x9, x26, x9
     li   x23, {alias:#x}
     add  x23, x23, x19
     li   x24, 0x2000000
     li   x13, -1
     li   x14, 1
     addi x15, x19, 1024              # table of pointers to the bases
-    sd   x20, 0(x15)
-    sd   x21, 8(x15)
-    sd   x22, 16(x15)
-    sd   x23, 24(x15)
-""")
+""" + "".join(f"    sd   x{b}, {8 * k}(x15)\n" for k, b in enumerate(bases)))
     # A few hot doublewords per base
     offs = [0, 8, 24, 32]
     loads = [("ld", 8), ("lw", 4), ("lwu", 4), ("lh", 2), ("lhu", 2), ("lb", 1), ("lbu", 1)]
@@ -933,16 +940,16 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
 
     def base() -> str:
         """A register holding one of the bases, perhaps some cycles from now."""
-        b = rng.choice([0, 0, 0, 1, 2, 3])
+        b = rng.choice([0, 0, 0, 0, 3, 3, 1, 2, 4, 5])
         kind = rng.choices(["now", "mul", "div", "load"], [45, 20, 15, 20])[0]
         if kind == "now":
-            return f"x{20 + b}"
+            return f"x{bases[b]}"
         t = rng.choice(tmp)
         if kind == "mul":
-            out.append(f"    mul  {t}, x{20 + b}, x14\n" + f"    mul  {t}, {t}, x14\n" * rng.randint(0, 3))
+            out.append(f"    mul  {t}, x{bases[b]}, x14\n" + f"    mul  {t}, {t}, x14\n" * rng.randint(0, 3))
         elif kind == "div":
             out.append(f"    li   {t}, {rng.getrandbits(rng.randint(1, 64)) | 1:#x}\n    divu {t}, {t}, {t}\n"
-                       f"    addi {t}, {t}, -1\n    add  {t}, {t}, x{20 + b}\n")
+                       f"    addi {t}, {t}, -1\n    add  {t}, {t}, x{bases[b]}\n")
         else:
             out.append(f"    ld   {t}, {8 * b}(x15)\n")
         return t
@@ -996,3 +1003,81 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
         else:
             out.append("    sfence.vma\n")
     return wrap("".join(out), rng, paged=paged)
+
+
+def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None) -> str:
+    """I-cache stress: short blocks of code at the same places of six pages (more lines per
+    set than ways), visited in random order through a list of addresses. Some run on into the
+    next line, some end with the page. Now and then a block is patched, then FENCE.I."""
+    rng = random.Random(seed)
+    slots = {0: 16, 64: 16, 128: 16, 4096 - 64: 8, 4096 - 32: 8}     # place: instructions that fit
+    step = "    ld   x12, 0(x11)\n    addi x11, x11, 8\n    jr   x12\n"      # on to the next in the list
+    code, n_blk = "", 0
+    for _ in range(6):
+        code += "    .balign 4096\n"
+        at = 0
+        for place, room in slots.items():
+            n = rng.randint(1, room - 3)
+            code += (f"    .space {place - at}\n" if place > at else "") + f"blk{n_blk}:\n"
+            code += f"    addi x{1 + n_blk % 8}, x{1 + n_blk % 8}, {n_blk + 1}\n"            # this one gets patched
+            code += "".join(f"    {rng.choice(['add', 'xor', 'sub'])} x{rng.randint(1, 8)}, x{rng.randint(1, 8)}, "
+                            f"x{rng.randint(1, 8)}\n" for _ in range(n - 1)) + step
+            at = place + 4 * (n + 3)
+            n_blk += 1
+    visits, patches = [], []
+    hot = rng.sample(range(n_blk), 6)
+    for _ in range(jumps):
+        if rng.random() < 0.15:
+            hot = rng.sample(range(n_blk), rng.randint(2, 8))
+        visits.append(f"blk{rng.choice(hot) if rng.random() < 0.7 else rng.randrange(n_blk)}")
+        if rng.random() < 0.03:
+            visits.append("twice")
+        if rng.random() < 0.06:
+            b = rng.choice(hot)
+            reg = 1 + b % 8
+            how = rng.choice(["patch", "patch", "evict"])
+            # "evict" needs the old code in the I$ and shows a mistake only at once
+            visits += [how] if how == "patch" else [f"blk{b}", how, f"blk{b}"]
+            patches.append(f"blk{b}, {0x13 | reg << 7 | reg << 15 | rng.randrange(2048) << 20:#x}")    # addi
+    body = "".join(f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 9)) + f"""
+    .balign 8
+    .option push
+    .option norvc
+    la   x11, visits
+    la   x13, patches
+    li   x17, 4095               # x18: a page of the big array, x17: 4096 (a cache way)
+    add  x18, x19, x17
+    not  x16, x17
+    and  x18, x18, x16
+    addi x17, x17, 1
+{step}
+patch:                               # x13: where to, what
+    ld   x14, 0(x13)
+    ld   x15, 8(x13)
+    addi x13, x13, 16
+    sw   x15, 0(x14)
+    fence.i
+{step}
+evict:                               # the same, but the new code has left the D$, and the D$
+    ld   x14, 0(x13)                 # is idle: FENCE.I is done sooner than the refill of the
+                                     # I$ that is under way
+    ld   x15, 8(x13)
+    addi x13, x13, 16
+    sw   x15, 0(x14)
+    slli x14, x14, 52
+    srli x14, x14, 57
+    slli x14, x14, 5
+    add  x14, x14, x18
+""" + "    ld   x15, 0(x14)\n    add  x14, x14, x17\n" * 7 + "    and  x15, x15, x0\n    beqz x15, 1f\n    .balign 32\n1:\n" + "    nop\n" * 15 + f"""
+    fence.i
+{step}
+    .balign 32
+twice:                               # the second one finds nothing to write back,
+    fence.i                          # but perhaps a refill still on its way
+    fence.i
+{step}
+    .balign 8
+visits:
+""" + "".join(f"    .dword {v}\n" for v in visits + ["9f"]) + "patches:\n" + \
+        "".join(f"    .dword {p}\n" for p in patches) + code + "    .balign 8\n9:\n    .option pop\n"
+    return wrap(body, rng, paged=paged)

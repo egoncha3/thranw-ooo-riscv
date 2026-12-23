@@ -1,5 +1,5 @@
-// rv64_dcache.sv - non-blocking data cache: 4 KiB, 2-way, 32-byte lines, LRU,
-//                   write-back + write-allocate, MSHRS misses in flight
+// rv64_dcache.sv - non-blocking data cache: 16 KiB, 4-way, 32-byte lines,
+//                   pseudo-LRU, write-back + write-allocate, MSHRS misses in flight
 //
 // The cache itself has no pipeline registers for loads and stores: the
 // in-order core's memory pipe (rv64_dmem) and the out-of-order core's
@@ -16,7 +16,8 @@
 //   fill   : every refill beat, as it arrives (for loads that wait)
 //   special: atomics, uncached accesses and the FENCE.I flush, one at a time.
 //            They start once every miss and write-back has finished; the user
-//            drains its stores first and sends no loads meanwhile.
+//            drains its stores first and sends no loads meanwhile. The flush
+//            looks at one set per cycle, and stays while it has a dirty line.
 //
 // Miss handling: the victim way is invalidated when the miss starts, and a
 // dirty victim's line moves to the write-back buffer in the same cycle (the
@@ -34,7 +35,8 @@
 // not affect the reservation.
 
 module rv64_dcache #(
-  parameter int SETS  = 64,                      // 64 sets x 2 ways x 32 B = 4 KiB
+  parameter int SETS  = 128,                     // 128 sets x 4 ways x 32 B = 16 KiB
+  parameter int WAYS  = 4,                       // 2 or 4
   parameter int MSHRS = 2,                       // 2..8
   parameter int MW    = $clog2(MSHRS)            // (derived)
 )(
@@ -111,19 +113,15 @@ module rv64_dcache #(
     for (int b = 0; b < 8; b++) merge[8*b +: 8] = m[b] ? nw[8*b +: 8] : old[8*b +: 8];
   endfunction
 
+  function automatic logic [WAYS-1:0] lowest(input logic [WAYS-1:0] x);
+    lowest = x & (~x + 1'b1);
+  endfunction
+
   // ---------------------------------------------------------------- state
-  logic [TW-1:0]   tag0 [SETS];
-  logic [TW-1:0]   tag1 [SETS];
-  logic [SETS-1:0] valid0, valid1, dirty0, dirty1, lru;   // lru: way to replace next
-
-  initial begin
-    for (int i = 0; i < SETS; i++) begin
-      tag0[i] = '0; tag1[i] = '0;
-    end
-  end
-
+  // (Everything about ways is one-hot. Tags, valid and dirty bits: g_way below)
   // MSHRs
-  logic [MSHRS-1:0]       m_v, m_sent, m_way;
+  logic [MSHRS-1:0]       m_v, m_sent;
+  logic [MSHRS-1:0][WAYS-1:0] m_way;
   logic [MSHRS-1:0][26:0] m_line;                 // address [31:5]
   logic [4*MSHRS-1:0]     m_got;                  // {mshr, doubleword}: already written
   logic [MSHRS-1:0][IW-1:0] m_set;                // (Icarus: no variable index + part-select)
@@ -139,9 +137,9 @@ module rv64_dcache #(
   // Special-operation sequencer
   typedef enum logic [2:0] {S_IDLE, S_FLUSH, S_DRAIN, S_UNC, S_LOOK, S_AMO, S_DONE} state_t;
   (* fsm_encoding = "none" *) state_t state;
-  logic          amo_way;
-  logic [63:0]   amo_dw;
-  logic [IW:0]   f_cnt;                           // flush scan: {set, way}
+  logic [WAYS-1:0] amo_way;
+  logic [63:0]     amo_dw;
+  logic [IW-1:0]   f_set;                         // flush scan
 
   // ============================================================== lookups
   // Port 0: loads. Port 1: stores, atomics and the flush scan.
@@ -151,70 +149,108 @@ module rv64_dcache #(
   assign p0_line = ld_addr[31:5];
   assign p1_line = (state == S_IDLE) ? st_addr[31:5] : sp_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
-  assign p1_idx  = (state == S_FLUSH) ? f_cnt[IW:1] : p1_line[IW-1:0];
+  assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
   assign p1_req  = (st_req && state == S_IDLE) || (state == S_LOOK);
 
-  logic [TW-1:0] p0_t0, p0_t1, p1_t0, p1_t1;
-  assign p0_t0 = tag0[p0_idx];
-  assign p0_t1 = tag1[p0_idx];
-  assign p1_t0 = tag0[p1_idx];
-  assign p1_t1 = tag1[p1_idx];
+  // Per way: tag, valid and dirty bit at each port's set
+  logic [WAYS-1:0][TW-1:0] p0_t, p1_t;
+  logic [WAYS-1:0]         p0_v, p1_v, p0_d, p1_d, p0_h, p1_h;   // (dirty: and valid)
 
-  logic p0_h0, p0_h1, p1_h0, p1_h1;
-  assign p0_h0 = valid0[p0_idx] && (p0_t0 == p0_line[26:IW]);
-  assign p0_h1 = valid1[p0_idx] && (p0_t1 == p0_line[26:IW]);
-  assign p1_h0 = valid0[p1_idx] && (p1_t0 == p1_line[26:IW]);
-  assign p1_h1 = valid1[p1_idx] && (p1_t1 == p1_line[26:IW]);
+  // Set by what follows
+  logic            go, go0, amo_write, fl_wb, fill_last;
+  logic [WAYS-1:0] go_way, fl_way, f_way;
+  logic [26:0]     go_line;
+  logic [IW-1:0]   go_idx;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [26:0]     f_line;                        // (set index used)
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  for (genvar w = 0; w < WAYS; w++) begin : g_way
+    logic [TW-1:0]   tag [SETS];
+    logic [SETS-1:0] valid, dirty;
+    initial for (int i = 0; i < SETS; i++) tag[i] = '0;
+    assign p0_t[w] = tag[p0_idx];
+    assign p1_t[w] = tag[p1_idx];
+    assign p0_v[w] = valid[p0_idx];
+    assign p1_v[w] = valid[p1_idx];
+    assign p0_d[w] = valid[p0_idx] && dirty[p0_idx];
+    assign p1_d[w] = valid[p1_idx] && dirty[p1_idx];
+    assign p0_h[w] = valid[p0_idx] && (tag[p0_idx] == p0_line[26:IW]);
+    assign p1_h[w] = valid[p1_idx] && (tag[p1_idx] == p1_line[26:IW]);
+
+    always_ff @(posedge clk) begin                 // LUT-RAM, no reset
+      if (go && go_way[w]) tag[go_idx] <= go_line[26:IW];
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        valid <= '0;
+        dirty <= '0;
+      end else begin
+        if (st_ack && p1_h[w])       dirty[p1_idx] <= 1'b1;
+        if (amo_write && amo_way[w]) dirty[p1_idx] <= 1'b1;
+        if (fl_wb && fl_way[w])      dirty[f_set]  <= 1'b0;
+        if (fill_last && f_way[w])   valid[f_line[IW-1:0]] <= 1'b1;
+        if (go && go_way[w]) begin
+          valid[go_idx] <= 1'b0;
+          dirty[go_idx] <= 1'b0;
+        end
+      end
+    end
+  end
 
   // MSHRs: match, free one, ways already promised to a refill
-  logic          p0_mm, p1_mm, p0_pw0, p0_pw1, p1_pw0, p1_pw1, free_v;
-  logic [MW-1:0] p0_mid, free_id;
+  logic            p0_mm, p1_mm, free_v;
+  logic [MW-1:0]   p0_mid, free_id;
+  logic [WAYS-1:0] p0_pw, p1_pw, p0_mway;          // p0_mway: of the line being refilled
   always_comb begin
     p0_mm = 1'b0;  p1_mm = 1'b0;  p0_mid = '0;
-    p0_pw0 = 1'b0; p0_pw1 = 1'b0; p1_pw0 = 1'b0; p1_pw1 = 1'b0;
+    p0_pw = '0;    p1_pw = '0;    p0_mway = '0;
     free_v = 1'b0; free_id = '0;
     for (int i = 0; i < MSHRS; i++) begin
       if (m_v[i]) begin
-        if (m_line[i] == p0_line) begin p0_mm = 1'b1; p0_mid = MW'(i); end
+        if (m_line[i] == p0_line) begin p0_mm = 1'b1; p0_mid = MW'(i); p0_mway = m_way[i]; end
         if (m_line[i] == p1_line) p1_mm = 1'b1;
-        if (m_set[i] == p0_idx) begin
-          if (m_way[i]) p0_pw1 = 1'b1; else p0_pw0 = 1'b1;
-        end
-        if (m_set[i] == p1_idx) begin
-          if (m_way[i]) p1_pw1 = 1'b1; else p1_pw0 = 1'b1;
-        end
+        if (m_set[i] == p0_idx) p0_pw = p0_pw | m_way[i];
+        if (m_set[i] == p1_idx) p1_pw = p1_pw | m_way[i];
       end
     end
     for (int i = MSHRS - 1; i >= 0; i--)
       if (!m_v[i]) begin free_v = 1'b1; free_id = MW'(i); end
   end
 
-  // Victims: an empty way, else LRU. If that way is being refilled the miss
-  // waits, rather than evict the line used more recently.
-  logic p0_e0, p0_e1, p1_e0, p1_e1;               // empty (and not promised)
-  logic p0_vw, p1_vw, p0_vd, p1_vd, p0_ok, p1_ok;
-  assign p0_e0 = !valid0[p0_idx] && !p0_pw0;
-  assign p0_e1 = !valid1[p0_idx] && !p0_pw1;
-  assign p1_e0 = !valid0[p1_idx] && !p1_pw0;
-  assign p1_e1 = !valid1[p1_idx] && !p1_pw1;
-  assign p0_vw = !p0_e0 && (p0_e1 || lru[p0_idx]);
-  assign p1_vw = !p1_e0 && (p1_e1 || lru[p1_idx]);
-  assign p0_vd = p0_vw ? (valid1[p0_idx] && dirty1[p0_idx]) : (valid0[p0_idx] && dirty0[p0_idx]);
-  assign p1_vd = p1_vw ? (valid1[p1_idx] && dirty1[p1_idx]) : (valid0[p1_idx] && dirty0[p1_idx]);
+  // Victims: an empty way, else the (pseudo) least recently used one. If that
+  // way is being refilled the miss waits, rather than evict a line used later.
+  logic [WAYS-1:0] p0_e, p1_e, p0_lru, p1_lru, p0_vw, p1_vw, ld_way;
+  logic            p0_vd, p1_vd, p0_ok, p1_ok;
+  assign p0_e  = ~p0_v & ~p0_pw;                    // empty (and not promised)
+  assign p1_e  = ~p1_v & ~p1_pw;
+  assign p0_vw = (p0_e != '0) ? lowest(p0_e) : p0_lru;
+  assign p1_vw = (p1_e != '0) ? lowest(p1_e) : p1_lru;
+  assign p0_vd = (p0_vw & p0_d) != '0;
+  assign p1_vd = (p1_vw & p1_d) != '0;
   // A miss can start: free MSHR and way, room for a dirty victim, and the
   // line itself is not still on its way to memory
-  assign p0_ok = free_v && !p0_mm && !(p0_vw ? p0_pw1 : p0_pw0) && (!p0_vd || !wb_v) &&
+  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_v) &&
                  !(wb_v && wb_line == p0_line);
-  assign p1_ok = free_v && !p1_mm && !(p1_vw ? p1_pw1 : p1_pw0) && (!p1_vd || !wb_v) &&
+  assign p1_ok = free_v && !p1_mm && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_v) &&
                  !(wb_v && wb_line == p1_line);
+
+  // Used: by a load (also one of a line on its way), by a store or atomic, and
+  // a new line as its refill starts
+  logic look_hit;
+  assign look_hit = (state == S_LOOK) && p1_h != '0;
+  rv64_plru #(.SETS(SETS), .WAYS(WAYS), .R(2), .T(3)) u_lru (
+    .clk (clk), .rst_n (rst_n),
+    .r_idx ({p1_idx, p0_idx}), .r_way ({p1_lru, p0_lru}),
+    .t_en  ({go, st_ack || look_hit, ld_req && ld_way != '0}),
+    .t_idx ({go_idx, p1_idx, p0_idx}), .t_way ({go_way, p1_h, ld_way})
+  );
 
   // Starting a miss: loads first. A store miss with a dirty victim needs the
   // data read port, which a load may be using.
-  logic          go0, go1, go, go_way, go_dirty;
-  logic [26:0]   go_line;
-  logic [IW-1:0] go_idx;
-  assign go0 = ld_req && ld_miss_ok && !p0_h0 && !p0_h1 && p0_ok;
-  assign go1 = p1_req && !p1_h0 && !p1_h1 && p1_ok && !go0 && (!p1_vd || !ld_req);
+  logic go1, go_dirty;
+  assign go0 = ld_req && ld_miss_ok && p0_h == '0 && p0_ok;
+  assign go1 = p1_req && p1_h == '0 && p1_ok && !go0 && (!p1_vd || !ld_req);
   assign go       = go0 || go1;
   assign go_way   = go0 ? p0_vw : p1_vw;
   assign go_dirty = go0 ? p0_vd : p1_vd;
@@ -224,70 +260,87 @@ module rv64_dcache #(
 
   // ========================================================== data arrays
   logic [IW-1:0]    r_idx;
-  logic [3:0][63:0] r0, r1;                       // whole line, per way
+  logic [WAYS-1:0][3:0][63:0] rl;                 // whole line, per way
   assign r_idx = ld_req ? p0_idx : p1_idx;
 
   // Write port per bank: a refill beat, else a store or atomic
-  logic             w_st, w_way, f_way;
+  logic             w_st;
+  logic [WAYS-1:0]  w_way;
   logic [IW-1:0]    w_idx;
   logic [1:0]       w_off;
   logic [7:0]       w_be;
   logic [63:0]      w_data, amo_new;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [26:0]      f_line;                       // (set index used)
-  /* verilator lint_on UNUSEDSIGNAL */
   assign f_way  = m_way[fill_mshr];
   assign f_line = m_line[fill_mshr];
 
   for (genvar g = 0; g < 4; g++) begin : g_bank
-    logic [63:0]   dat0 [SETS];
-    logic [63:0]   dat1 [SETS];
     logic          fill_me, st_me;
     logic [IW-1:0] wi;
-    logic [7:0]    we0, we1;
     logic [63:0]   wd;
-    initial for (int i = 0; i < SETS; i++) begin dat0[i] = '0; dat1[i] = '0; end
     assign fill_me = fill_valid && (fill_beat == 2'(g));
     assign st_me   = w_st && (w_off == 2'(g));
     assign wi      = fill_me ? f_line[IW-1:0] : w_idx;
     assign wd      = fill_me ? fill_data : w_data;
-    assign we0     = fill_me ? {8{!f_way}} : (w_be & {8{st_me && !w_way}});
-    assign we1     = fill_me ? {8{f_way}}  : (w_be & {8{st_me &&  w_way}});
-    always_ff @(posedge clk) begin
-      for (int b = 0; b < 8; b++) begin
-        if (we0[b]) dat0[wi][8*b +: 8] <= wd[8*b +: 8];
-        if (we1[b]) dat1[wi][8*b +: 8] <= wd[8*b +: 8];
+    for (genvar w = 0; w < WAYS; w++) begin : g_w
+      logic [63:0] dat [SETS];
+      logic [7:0]  we;
+      initial for (int i = 0; i < SETS; i++) dat[i] = '0;
+      assign we = fill_me ? {8{f_way[w]}} : (w_be & {8{st_me && w_way[w]}});
+      always_ff @(posedge clk) begin
+        for (int b = 0; b < 8; b++) if (we[b]) dat[wi][8*b +: 8] <= wd[8*b +: 8];
       end
+      assign rl[w][g] = dat[r_idx];
     end
-    assign r0[g] = dat0[r_idx];
-    assign r1[g] = dat1[r_idx];
+  end
+
+  // One line for the write-back buffer: the victim's, or the flush scan's
+  logic [WAYS-1:0]  v_way;
+  logic [3:0][63:0] v_data;
+  logic [TW-1:0]    p0_vt, p1_vt;
+  assign v_way = (state == S_FLUSH) ? fl_way : go_way;
+  always_comb begin
+    v_data = '0;  p0_vt = '0;  p1_vt = '0;
+    for (int w = 0; w < WAYS; w++) begin
+      if (v_way[w]) v_data = v_data | rl[w];
+      if (p0_vw[w]) p0_vt  = p0_vt | p0_t[w];
+      if ((state == S_FLUSH) ? fl_way[w] : p1_vw[w]) p1_vt = p1_vt | p1_t[w];
+    end
   end
 
   // ================================================================ loads
   // A doubleword of a line being refilled can be used once it has arrived
   // (from the array), or in the very cycle it arrives (from the bus)
   logic [1:0] ld_off;
-  logic       ld_early, ld_byp, ld_way;
+  logic       ld_early, ld_byp;
+  logic [WAYS-1:0][63:0] rw;                       // the wanted doubleword, per way
+  logic [63:0] rd_way;                             // ... of the way that has it
+  for (genvar w = 0; w < WAYS; w++) begin : g_rw
+    assign rw[w] = rl[w][ld_req ? ld_off : sp_addr[4:3]];
+  end
   assign ld_off   = ld_addr[4:3];
   assign ld_early = p0_mm && m_got[{p0_mid, ld_off}];
   assign ld_byp   = p0_mm && fill_valid && (fill_mshr == p0_mid) && (fill_beat == ld_off);
-  assign ld_way   = p0_mm ? m_way[p0_mid] : p0_h1;
-  assign ld_hit   = ld_req && (p0_h0 || p0_h1 || ld_early || ld_byp);
-  assign ld_data  = ld_byp ? fill_data : ld_way ? r1[ld_off] : r0[ld_off];
+  assign ld_way   = p0_h | p0_mway;                // (a line on its way is not valid)
+  assign ld_hit   = ld_req && (p0_h != '0 || ld_early || ld_byp);
+  always_comb begin
+    rd_way = 64'b0;
+    for (int w = 0; w < WAYS; w++)
+      if (ld_req ? ld_way[w] : p1_h[w]) rd_way = rd_way | rw[w];
+  end
+  assign ld_data  = ld_byp ? fill_data : rd_way;
   assign ld_wait  = ld_req && ld_miss_ok && !ld_hit && (p0_mm || go0);
   assign ld_mshr  = p0_mm ? p0_mid : free_id;
 
   // =============================================================== stores
   logic st_hit, st_clash;
-  assign st_hit   = st_req && (state == S_IDLE) && (p1_h0 || p1_h1);
+  assign st_hit   = st_req && (state == S_IDLE) && p1_h != '0;
   // the bank is taking a refill beat, or a load miss is evicting this line
   assign st_clash = (fill_valid && fill_beat == st_addr[4:3]) ||
-                    (go0 && go_idx == p1_idx && go_way == p1_h1);
+                    (go0 && go_idx == p1_idx && (go_way & p1_h) != '0);
   assign st_ack   = st_hit && !st_clash;
 
-  logic amo_write;
   assign w_st   = st_ack || amo_write;
-  assign w_way  = amo_write ? amo_way : p1_h1;
+  assign w_way  = amo_write ? amo_way : p1_h;
   assign w_idx  = p1_idx;
   assign w_off  = amo_write ? sp_addr[4:3] : st_addr[4:3];
   assign w_be   = amo_write ? 8'hFF        : st_be;
@@ -336,6 +389,7 @@ module rv64_dcache #(
   assign fill_mshr  = rd_id;
   assign fill_beat  = rd_beat;
   assign fill_data  = rd_data;
+  assign fill_last  = fill_valid && (fill_beat == 2'd3);      // beats come in order
 
   assign rd_req = m_v & ~m_sent;
   for (genvar g = 0; g < MSHRS; g++) begin : g_rd
@@ -348,28 +402,15 @@ module rv64_dcache #(
   assign wr_strb  = sp_be;
   assign wr_data  = wb_v ? wb_data[wr_beat] : sp_wdata;
 
-  // Flush scan
-  logic f_dirty;
-  assign f_dirty = f_cnt[0] ? (valid1[f_cnt[IW:1]] && dirty1[f_cnt[IW:1]])
-                            : (valid0[f_cnt[IW:1]] && dirty0[f_cnt[IW:1]]);
+  // Flush scan: the first dirty line of the set
+  assign fl_way = lowest(p1_d);
+  assign fl_wb  = (state == S_FLUSH) && p1_d != '0 && !wb_v;
   assign sp_done = (state == S_DONE);
 
   // ================================================================= state
-  always_ff @(posedge clk) begin                    // tags: LUT-RAM, no reset
-    if (go) begin
-      if (go_way) tag1[go_idx] <= go_line[26:IW];
-      else        tag0[go_idx] <= go_line[26:IW];
-    end
-  end
-
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state      <= S_IDLE;
-      valid0     <= '0;
-      valid1     <= '0;
-      dirty0     <= '0;
-      dirty1     <= '0;
-      lru        <= '0;
       m_v        <= '0;
       m_sent     <= '0;
       m_way      <= '0;
@@ -378,8 +419,8 @@ module rv64_dcache #(
       wb_v       <= 1'b0;
       wb_line    <= '0;
       wb_data    <= '0;
-      f_cnt      <= '0;
-      amo_way    <= 1'b0;
+      f_set      <= '0;
+      amo_way    <= '0;
       amo_dw     <= 64'b0;
       resv_valid <= 1'b0;
       resv_addr  <= '0;
@@ -387,15 +428,6 @@ module rv64_dcache #(
       sp_wrote   <= 1'b0;
       sp_new     <= 64'b0;
     end else begin
-      // ---- hits
-      if (ld_req && (p0_h0 || p0_h1)) lru[p0_idx] <= p0_h0;     // replace the other way next
-      if (ld_req && p0_mm)            lru[p0_idx] <= !m_way[p0_mid];   // (a line on its way)
-      if (st_ack) begin
-        lru[p1_idx] <= p1_h0;
-        if (p1_h1) dirty1[p1_idx] <= 1'b1;
-        else       dirty0[p1_idx] <= 1'b1;
-      end
-
       // ---- write-back done
       if (wb_v && wr_ack) wb_v <= 1'b0;
 
@@ -403,11 +435,7 @@ module rv64_dcache #(
       m_sent <= m_sent | (rd_sent & m_v);
       if (fill_valid) begin
         m_got[{fill_mshr, fill_beat}] <= 1'b1;
-        if (fill_beat == 2'd3) begin                            // beats come in order
-          m_v[fill_mshr] <= 1'b0;
-          if (f_way) valid1[f_line[IW-1:0]] <= 1'b1;
-          else       valid0[f_line[IW-1:0]] <= 1'b1;
-        end
+        if (fill_last) m_v[fill_mshr] <= 1'b0;
       end
 
       // ---- a new miss
@@ -417,13 +445,10 @@ module rv64_dcache #(
         m_got[{free_id, 2'b00} +: 4] <= 4'b0;
         m_way[free_id]  <= go_way;
         m_line[free_id] <= go_line;
-        lru[go_idx]     <= !go_way;                             // as used now
-        if (go_way) begin valid1[go_idx] <= 1'b0; dirty1[go_idx] <= 1'b0; end
-        else        begin valid0[go_idx] <= 1'b0; dirty0[go_idx] <= 1'b0; end
         if (go_dirty) begin
           wb_v    <= 1'b1;
-          wb_line <= go0 ? {(p0_vw ? p0_t1 : p0_t0), go_idx} : {(p1_vw ? p1_t1 : p1_t0), go_idx};
-          wb_data <= go_way ? r1 : r0;
+          wb_line <= {go0 ? p0_vt : p1_vt, go_idx};
+          wb_data <= v_data;
         end
       end
 
@@ -431,22 +456,19 @@ module rv64_dcache #(
       case (state)
         S_IDLE: if (sp_req && m_v == '0 && !wb_v && !go) begin
           sp_wrote <= 1'b0;
-          f_cnt    <= '0;
+          f_set    <= '0;
           state    <= sp_flush ? S_FLUSH : sp_amo ? S_LOOK : S_UNC;
         end
 
-        S_FLUSH: begin                              // one {set, way} per cycle
-          if (f_dirty) begin
-            if (!wb_v) begin
-              wb_v    <= 1'b1;
-              wb_line <= {(f_cnt[0] ? p1_t1 : p1_t0), f_cnt[IW:1]};
-              wb_data <= f_cnt[0] ? r1 : r0;
-              if (f_cnt[0]) dirty1[f_cnt[IW:1]] <= 1'b0;
-              else          dirty0[f_cnt[IW:1]] <= 1'b0;
-            end
-          end else begin
-            f_cnt <= f_cnt + 1'b1;
-            if (f_cnt == '1) state <= S_DRAIN;
+        S_FLUSH: begin                              // one set per cycle
+          if (fl_wb) begin
+            wb_v    <= 1'b1;
+            wb_line <= {p1_vt, f_set};
+            wb_data <= v_data;
+          end
+          if (p1_d == '0) begin
+            f_set <= f_set + 1'b1;
+            if (f_set == '1) state <= S_DRAIN;
           end
         end
 
@@ -457,11 +479,10 @@ module rv64_dcache #(
           if (ur_valid || (sp_we && wr_ack)) state <= S_DONE;
         end
 
-        S_LOOK: if (p1_h0 || p1_h1) begin           // (a miss refills first, via port 1)
-          amo_way     <= p1_h1;
-          amo_dw      <= p1_h1 ? r1[sp_addr[4:3]] : r0[sp_addr[4:3]];
-          lru[p1_idx] <= p1_h0;
-          state       <= S_AMO;
+        S_LOOK: if (look_hit) begin                 // (a miss refills first, via port 1)
+          amo_way <= p1_h;
+          amo_dw  <= rd_way;
+          state   <= S_AMO;
         end
 
         S_AMO: begin
@@ -471,10 +492,6 @@ module rv64_dcache #(
           else                     sp_rdata <= amo_dw;
           sp_wrote <= amo_write;
           sp_new   <= amo_new;
-          if (amo_write) begin
-            if (amo_way) dirty1[p1_idx] <= 1'b1;
-            else         dirty0[p1_idx] <= 1'b1;
-          end
           if (sp_amo_op == AMO_LR) begin
             resv_valid <= 1'b1;
             resv_addr  <= sp_addr[31:2];

@@ -2,8 +2,8 @@
 //
 // Reads: several in flight, one AXI ID per source, each source at most one:
 //   ID 0..MSHRS-1  D$ line refills (one per MSHR)
-//   ID 8           I$ line refill
-//   ID 9           uncached read
+//   ID 8..8+IMSHRS-1  I$ line refills, likewise
+//   ID 15          uncached read
 // Beats may come back interleaved between IDs; a beat counter per ID gives
 // each one its position. Every source can always take its beats, so rready
 // is constant 1. Address priority: uncached, D$, I$; once offered, an
@@ -19,8 +19,10 @@
 // with their strobes.) Error responses are ignored.
 
 module rv64_biu #(
-  parameter int MSHRS = 2,
-  parameter int MW    = $clog2(MSHRS)            // (derived)
+  parameter int MSHRS  = 2,                      // of the D$
+  parameter int IMSHRS = 4,                      // of the I$ (up to 4)
+  parameter int MW     = $clog2(MSHRS),          // (derived)
+  parameter int IMW    = $clog2(IMSHRS)
 )(
   input  logic         clk,
   input  logic         rst_n,
@@ -50,14 +52,13 @@ module rv64_biu #(
   input  logic [63:0]  w_data,
   output logic         w_ack,
 
-  // I$ line read: level request until i_ack (with its last beat)
-  input  logic         i_req,
-  /* verilator lint_off UNUSEDSIGNAL */
-  input  logic [31:0]  i_addr,
-  /* verilator lint_on UNUSEDSIGNAL */
-  output logic         i_rvalid,
-  output logic [1:0]   i_rbeat,
-  output logic         i_ack,
+  // I$ line reads
+  input  logic [IMSHRS-1:0]       i_req,         // level, until i_sent
+  input  logic [IMSHRS-1:0][31:0] i_addr,
+  output logic [IMSHRS-1:0]       i_sent,
+  output logic                    i_rvalid,
+  output logic [IMW-1:0]          i_rid,
+  output logic [1:0]              i_rbeat,
 
   output logic [63:0]  r_data,                   // read data, all sources
 
@@ -101,7 +102,7 @@ module rv64_biu #(
   output logic         m_axi_rready
 );
 
-  localparam logic [3:0] ID_I = 4'd8, ID_U = 4'd9;
+  localparam logic [3:0] ID_I = 4'd8, ID_U = 4'd15;
 
   assign m_axi_awid    = 4'd0;
   assign m_axi_awsize  = 3'd3;
@@ -113,15 +114,16 @@ module rv64_biu #(
   assign m_axi_arprot  = 3'b000;
 
   // ====================================================== read addresses
-  logic       i_sent, u_sent;             // address accepted, data pending
+  logic       u_sent;                     // address accepted, data pending
   logic [3:0] pick, held_id;
   logic       pick_v, held;
   always_comb begin
     pick_v = 1'b1;
     pick   = ID_U;
     if (!(u_req && !u_sent)) begin
-      pick_v = i_req && !i_sent;
-      pick   = ID_I;
+      pick_v = 1'b0;
+      for (int k = IMSHRS - 1; k >= 0; k--)
+        if (i_req[k]) begin pick_v = 1'b1; pick = ID_I | 4'(k); end
       for (int k = MSHRS - 1; k >= 0; k--)
         if (d_req[k]) begin pick_v = 1'b1; pick = 4'(k); end
     end
@@ -137,42 +139,42 @@ module rv64_biu #(
                          (u_half == 4'h3 || u_half == 4'hC)   ? 3'd1 : 3'd0;
   assign m_axi_arlen   = (pick == ID_U) ? 8'd0 : 8'd3;
   assign m_axi_araddr  = (pick == ID_U) ? u_addr :
-                         (pick == ID_I) ? {i_addr[31:5], 5'b0} : d_addr[pick[MW-1:0]];
+                         pick[3]        ? i_addr[pick[IMW-1:0]] : d_addr[pick[MW-1:0]];
 
   for (genvar g = 0; g < MSHRS; g++) begin : g_sent
     assign d_sent[g] = m_axi_arvalid && m_axi_arready && (pick == 4'(g));
   end
+  for (genvar g = 0; g < IMSHRS; g++) begin : g_isent
+    assign i_sent[g] = m_axi_arvalid && m_axi_arready && (pick == (ID_I | 4'(g)));
+  end
 
   // =========================================================== read data
-  logic [MSHRS-1:0][1:0] d_cnt;
-  logic [1:0]            i_cnt;
+  logic [MSHRS-1:0][1:0]  d_cnt;
+  logic [IMSHRS-1:0][1:0] i_cnt;
   assign m_axi_rready = 1'b1;
   assign r_data       = m_axi_rdata;
   assign d_rvalid     = m_axi_rvalid && !m_axi_rid[3];
   assign d_rid        = m_axi_rid[MW-1:0];
   assign d_rbeat      = d_cnt[d_rid];
-  assign i_rvalid     = m_axi_rvalid && (m_axi_rid == ID_I);
-  assign i_rbeat      = i_cnt;
-  assign i_ack        = i_rvalid && (i_cnt == 2'd3);
+  assign i_rvalid     = m_axi_rvalid && m_axi_rid[3] && (m_axi_rid != ID_U);
+  assign i_rid        = m_axi_rid[IMW-1:0];
+  assign i_rbeat      = i_cnt[i_rid];
   assign u_rvalid     = m_axi_rvalid && (m_axi_rid == ID_U);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       held    <= 1'b0;
       held_id <= 4'd0;
-      i_sent  <= 1'b0;
       u_sent  <= 1'b0;
       d_cnt   <= '0;
-      i_cnt   <= 2'd0;
+      i_cnt   <= '0;
     end else begin
       held    <= m_axi_arvalid && !m_axi_arready;
       held_id <= pick;
-      if (i_ack)                                                   i_sent <= 1'b0;
-      else if (m_axi_arvalid && m_axi_arready && pick == ID_I)     i_sent <= 1'b1;
       if (u_rvalid)                                                u_sent <= 1'b0;
       else if (m_axi_arvalid && m_axi_arready && pick == ID_U)     u_sent <= 1'b1;
       if (d_rvalid) d_cnt[d_rid] <= d_cnt[d_rid] + 2'd1;           // wraps after a line
-      if (i_rvalid) i_cnt        <= i_cnt + 2'd1;
+      if (i_rvalid) i_cnt[i_rid] <= i_cnt[i_rid] + 2'd1;
     end
   end
 

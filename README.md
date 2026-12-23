@@ -21,7 +21,8 @@ Both have:
   ([linux/README.md](linux/README.md))
 - a branch predictor with a two-way block-based BTB, bimodal and gshare counters with
   a chooser, a history-indexed table for indirect jumps, and a return stack
-- 4 KiB I- and D-caches with 64-bit datapaths; the D$ is non-blocking
+- 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next two
+  lines, the D$ is non-blocking
 - a 64-bit AXI4 master port (32-bit physical addresses)
 
 They share the fetch unit, predictor, decoder, execution units, CSR file,
@@ -38,7 +39,8 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
-make mutation          # inject 528 realistic bugs, check every one is caught
+IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
+make mutation          # inject 541 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -81,11 +83,12 @@ instruction is compared with the reference ISS (see Verification).
 | Random programs vs reference ISS (incl. cache misses, AMOs, LR/SC, explicit RVC) | 40 | pass |
 | Random programs with random timer/software/external interrupts | 20 | pass |
 | Random programs in S or U mode under Sv39 (4 KiB or 2 MiB pages, faulting aliases, SFENCE.VMA, SUM/MXR), with and without interrupts | 24 | pass |
-| Memory stress: random loads, stores and atomics of every size to 8 lines of two cache sets, on fast and slow memories | 18 | pass |
+| Memory stress: random loads, stores and atomics of every size to 12 lines of two cache sets, on fast and slow memories | 18 | pass |
 | Memory order: random loads, stores and atomics to overlapping locations, with late addresses and data | 18 | pass |
 | Memory corner cases (every one must occur), hit under miss, store miss | 3 | pass |
 | Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch, instruction page walks) | 22 | pass |
-| Cache checks | 4 | pass |
+| Cache checks: capacity, replacement, prefetch | 5 | pass |
+| I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
 | Out-of-order core only: timing, 12 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 31 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
@@ -98,7 +101,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 528/528 bugs caught (139 in the out-of-order modules) | |
+| Mutation check | 541/541 bugs caught (139 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -137,7 +140,7 @@ zero-wait memory. Cycles:
 | matmul 16×16 | 31735 | 1.01 | 17371 | 1.85 | 1.83x |
 | quicksort 512 | 53480 | 1.10 | 45177 | 1.30 | 1.18x |
 | CRC32 2 KiB | 98330 | 1.54 | 90137 | 1.68 | 1.09x |
-| sieve 4096 | 56356 | 1.21 | 37847 | 1.81 | 1.49x |
+| sieve 4096 | 56350 | 1.21 | 37847 | 1.81 | 1.49x |
 
 Branch-heavy kernels (`bench/branchbench.c`). "gshare" is the predictor before: one branch
 per block, 256 counters, the last target for indirect jumps:
@@ -147,29 +150,43 @@ per block, 256 counters, the last target for indirect jumps:
 | lexer | 17576 | 19630 | 14745 | 17255 |
 | interpreter | 29074 | 33882 | 22484 | 27293 |
 | binary search | 43762 | 45220 | 37430 | 39405 |
-| binary tree | 20316 | 22149 | 14853 | 17203 |
+| binary tree | 19513 | 22149 | 14506 | 17203 |
 | recursion | 11450 | 11507 | 8707 | 8743 |
 | string match | 29361 | 29857 | 19818 | 20493 |
 | LZ decoder | 44655 | 45054 | 31464 | 31899 |
-| small calls | 8522 | 14241 | 7310 | 13049 |
-| mispredicts, whole program | 10207 | 18890 | 10677 | 20057 |
+| small calls | 8522 | 14241 | 7218 | 13049 |
+| mispredicts, whole program | 10207 | 18890 | 10631 | 20057 |
 
-Real programs: an Ubuntu 24.04 session (boot, `perl`, `dpkg`, `apt`, `sha256sum`) takes 320 M cycles
-in order and 286 M out of order (IPC 0.82 and 0.93). That is much less of a lead than above:
-the 4 KiB caches are small for it, the I$ most of all (see `docs/HANDOFF.md`).
+Real programs: the first 45 million instructions of an Ubuntu 24.04 session (kernel, `ls`,
+`perl`, part of `dpkg`), 30 cycles before each read reaches the bus. Million cycles:
 
-Memory kernels (`bench/membench.c`: arrays larger than the D$, 30 cycles
-before each read reaches the bus):
+| | In-order | Out-of-order |
+|---|---:|---:|
+| 4 KiB, 2-way caches | 158.1 | 148.5 |
+| **16 KiB, 4-way, I$ prefetches 2 lines** | **68.2** | **59.8** |
+| the same without prefetch | 80.1 | |
+| the same, 1 line ahead | 70.0 | |
 
-| Kernel | v6 (blocking cache) | In-order | Out-of-order | Speedup |
+The I$ made most of the difference: 64 misses per 1000 instructions before, 4.5 now.
+What is left, in order (first 60 million): 18% of the cycles nothing is fetched, 18% the memory pipe stalls, 15%
+wait for a missed load.
+
+Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
+30 cycles before each read reaches the bus):
+
+| Kernel | In-order | with 4 KiB caches | Out-of-order | with 4 KiB caches |
 |---|---:|---:|---:|---:|
-| triad | 95945 | 38842 | 25881 | 1.50x |
-| copy | 67663 | 25787 | 21202 | 1.22x |
-| stride | 23984 | 11020 | 5945 | 1.85x |
-| chase | 36918 | 34085 | 34930 | 0.98x |
-| update | 70265 | 39940 | 27813 | 1.44x |
-| histogram | - | 35084 | 24855 | 1.41x |
-| scatter | - | 78000 | 77854 | 1.00x |
+| triad | 38557 | 38626 | 23139 | 23208 |
+| copy | 25766 | 25774 | 21068 | 21194 |
+| stride | 43623 | 43698 | 19071 | 23259 |
+| chase | 35231 | 38447 | 36125 | 39407 |
+| update | 42234 | 46946 | 19709 | 34087 |
+| histogram | 35082 | 35148 | 23833 | 23920 |
+| scatter | 90814 | 93687 | 90428 | 93368 |
+
+The kernels start with a clean D$. A bigger cache can also hold more modified lines, and they are
+written back one at a time: right after the arrays were filled, `triad` took 11% (27% out of
+order) longer than with 4 KiB. For the same reason a `FENCE.I` can take 20,000 cycles here.
 
 - The in-order core gains nothing on cached code from the new memory pipe,
   and loses nothing either; it's 1.1-2.6x faster when loads and stores miss.
@@ -348,7 +365,7 @@ instruction is known. All tables are LUT-RAM (read in the same cycle).
 `rv64_dmem.sv` holds the store buffer and load-miss queue, `rv64_dcache.sv`
 the cache itself.
 
-- **D$:** 4 KiB, 2-way, 32-byte lines, LRU, write-back + write-allocate,
+- **D$:** 16 KiB, 4-way, 32-byte lines, tree pseudo-LRU (`rv64_plru.sv`), write-back + write-allocate,
   one bank per doubleword of the line. It has separate ports for loads,
   stores, refills and special operations, `MSHRS` misses in flight (2 here,
   4 in the out-of-order core) and a one-line write-back buffer.
@@ -365,11 +382,11 @@ the cache itself.
   instruction that needs it waits in EX; one that overwrites it cancels the
   late write. Everything else carries on.
 - **Refills** can be hit early: a doubleword is usable from the cycle it
-  arrives. A miss whose LRU way is itself being refilled waits.
+  arrives. A miss whose way to replace is itself being refilled waits.
 - **Special operations** wait for the store buffer to drain and run alone:
   - *atomics:* refill first on a miss, then one read-modify-write cycle
   - *uncached:* CLINT and `0xF…` single-beat accesses, strictly in order
-  - *FENCE.I:* clean every dirty line
+  - *FENCE.I:* clean every dirty line (one cycle per set, and a write-back per dirty line)
 - **A extension:**
   - LR sets a reservation. SC succeeds only with a valid reservation for its
     address, and always clears it. Plain stores leave the reservation alone.
@@ -384,10 +401,16 @@ the cache itself.
   store buffer.
 
 ### I-cache, bus
-- **I$:** 4 KiB, 2-way, 32-byte lines, LRU, doubleword rows (one 8-byte
-  fetch block per row). Refills write beats as they arrive.
+- **I$:** 16 KiB, 4-way, 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
+  fetch block per row). Up to 4 refills in flight. They write beats as they arrive,
+  and each can be fetched from the next cycle on; the line they replace stays usable
+  until the first beat.
+- **Prefetch:** after each lookup the I$ checks the next two lines of the same page and
+  refills what is missing. This works from registers, so it adds nothing to the lookup.
+- **Size:** both caches are looked up with untranslated address bits, so a way is at most
+  a page (4 KiB). More than 16 KiB takes more ways.
 - **BIU:** one AXI4 master port with independent reads and writes:
-  - reads: AXI IDs 0-3 are the D$'s misses, 8 the I$, 9 uncached. All can
+  - reads: AXI IDs 0-3 are the D$'s misses, 8-11 the I$'s, 15 uncached. All can
     be in flight together and their data may interleave.
   - writes: one at a time, a 4-beat line or a single beat with byte strobes
 - The SoC has a 1→3 AXI interconnect: RAM, CLINT, test I/O.
@@ -637,7 +660,7 @@ check:
   restored after wrong-path returns
 - **RVC:** 16-bit and mixed 16/32-bit code at 2 per cycle; a straddling loop
   branch predicted as well as an aligned one
-- **caches:** D$ capacity/conflicts/LRU, I$ warm and LRU
+- **caches:** D$ capacity/conflicts/replacement, I$ warm, replacement and prefetch
 
 **Compliance suites:**
 - *riscv-tests* use the unmodified upstream `p` environment (tests run in
@@ -654,11 +677,12 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 528 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 541 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
 some files, `--shard I/N` splits it over several machines. New in v7:
+- **I$:** blocks used before they arrive, two refills in one set, an invalidation lost during a refill
 - **memory pipe:** forwarding order and bytes, queue overflows, atomics
   passing stores, refill/victim races, late writes and the scoreboard
 - **out-of-order core:** rename of dependent pairs, register leaks,
