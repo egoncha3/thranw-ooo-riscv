@@ -25,6 +25,8 @@ module rv64_decode_tb (
   output logic        sfence,
   output logic        fencei,
   output logic        amo,
+  output logic        cbo,
+  output logic        fence,
   output logic        pipe1_ok,
   output logic        illegal,
   output logic [63:0] imm
@@ -35,7 +37,7 @@ module rv64_decode_tb (
   rv64_decoder u_dec (
     .inst, .alu_op, .src_a, .src_b, .imm_fmt, .reg_we, .wb_sel, .mem_re,
     .mem_we, .branch, .jal, .jalr, .muldiv, .word, .csr, .ecall, .ebreak, .mret, .sret,
-    .wfi, .sfence, .fencei, .amo,
+    .wfi, .sfence, .fencei, .amo, .cbo, .fence,
     .uses_rs1, .uses_rs2, .pipe1_ok, .illegal
   );
 

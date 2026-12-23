@@ -47,7 +47,8 @@ def copy(src: str, dst: str, n: int) -> str:
 
 def test_fence_after_waiting_for_a_device():
     """The loads behind the FENCE must not have read the buffer before the device was done.
-    (Nothing but the FENCE holds them back: the lines are not in the cache.)"""
+    (Nothing but the FENCE holds them back: the lines are not in the cache.) Half of the
+    time the read that waits for the device is late, as its address takes a division."""
     body = "        li   x9, 4096\n        add  x20, x19, x9\n"
     for k in range(8):
         body += f"""
@@ -56,7 +57,14 @@ def test_fence_after_waiting_for_a_device():
         addi x6, x19, {64 * k}
         {cbo(1, "x6")}
         addi x7, x20, {64 * k}
-""" + copy("x6", "x7", 1) + f"""
+""" + copy("x6", "x7", 1) + ("""
+        li   x14, 1
+        divu x14, x13, x14
+        divu x14, x14, x5
+        mul  x14, x14, x5
+        remu x12, x13, x5
+        add  x13, x14, x12
+""" if k % 2 else "") + f"""
         ld   x8, 24(x13)
         fence i, r
         ld   x10, {64 * k}(x20)
@@ -86,22 +94,27 @@ def test_timing_fence_between_missing_loads():
 
 
 def test_clean_doesnt_wait_for_memory():
-    """Cleaning a buffer: the write-backs overlap (one by one: about 38 cycles a line)."""
+    """Cleaning a buffer: the write-backs overlap (one by one: about 38 cycles a line), and
+    the lines stay in the cache."""
     body = "        mv   x5, x19\n        li   x6, 32\n1:      sd   x6, 0(x5)\n        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, 1b\n"
     clean = f"        mv   x5, x19\n        li   x6, 32\n2:      {cbo(1, 'x5')}\n        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, 2b\n"
     def cycles(name, b):
         return check_vs_iss(name, programs.wrap(timed(b, warm=False)), ignore_words=UNMODELLED,
                             mem_maxlat=0, mem_minlat=30)["signature"][SIG_X24]
-    per_line = (cycles("device_clean", body + clean) - cycles("device_dirty", body)) / 32
-    print("cycles per line cleaned:", per_line)
-    assert per_line < 20
+    read = "        mv   x5, x19\n        li   x6, 32\n3:      ld   x7, 0(x5)\n        add  x8, x8, x7\n        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, 3b\n"
+    dirty, cleaned, again = (cycles(n, b) for n, b in (
+        ("device_dirty", body), ("device_clean", body + clean), ("device_clean_read", body + clean + read)))
+    print("cycles per line cleaned, then read:", (cleaned - dirty) / 32, (again - cleaned) / 32)
+    assert cleaned - dirty < 32 * 20
+    assert again - cleaned < 32 * 8
 
 
 def test_flush_more_lines_than_the_queue_holds():
-    """Dirty lines flushed as fast as it goes, on a slow memory, then read again."""
+    """Dirty lines flushed as fast as it goes, on a slow memory, then read again, the last
+    one first: memory hasn't confirmed it yet."""
     loop = lambda op, n: f"        mv   x5, x19\n        li   x6, 32\n{n}:      {op}\n        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, {n}b\n"  # noqa: E731
     body = (loop("sd   x6, 8(x5)", 1) + loop(cbo(2, "x5"), 2) +
-            loop("ld   x7, 8(x5)\n        slli x8, x8, 1\n        add  x8, x8, x7", 3))
+            loop("sub  x7, x19, x5\n        add  x7, x7, x19\n        ld   x7, 1000(x7)\n        slli x8, x8, 1\n        add  x8, x8, x7", 3))
     check_vs_iss("flush_many", programs.wrap(body), mem_maxlat=0, mem_minlat=40)
 
 
