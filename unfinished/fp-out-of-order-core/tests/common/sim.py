@@ -1,0 +1,182 @@
+"""Build-once / run-many glue around cocotb_tools.runner.
+
+SIM=verilator (default) or SIM=icarus selects the simulator.
+MUL_LATENCY=2 (default) or 1 selects the core's multiplier configuration.
+CORE=inorder (default) or ooo selects the core; ROB=32 (default) sets the
+out-of-order core's reorder buffer (16, 32, 64, ...).
+BP_CKPTS=16 (default; 32 for the out-of-order core), or a smaller power of two >= 4, sets the number of
+branch predictor checkpoints (4 makes fetch stall on them often).
+BP_CHECK=1 runs the predictor checkpoint monitor on every program.
+WAVES=1 dumps waveforms.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import zlib
+from functools import lru_cache
+from pathlib import Path
+
+from cocotb_tools.runner import get_results, get_runner
+
+ROOT = Path(__file__).resolve().parents[2]
+RTL = Path(os.environ.get("RTL_DIR", ROOT / "rtl"))
+BUILD = Path(os.environ.get("BUILD_DIR", ROOT / "build"))
+COMMON = Path(__file__).resolve().parent
+
+SIM = os.environ.get("SIM", "verilator")
+WAVES = os.environ.get("WAVES", "0") == "1"
+MUL_LATENCY = int(os.environ.get("MUL_LATENCY", "2"))
+assert MUL_LATENCY in (1, 2), "MUL_LATENCY must be 1 or 2"
+OOO = os.environ.get("CORE", "inorder") == "ooo"
+BP_CKPTS_DEFAULT = 32 if OOO else 16
+BP_CKPTS = int(os.environ.get("BP_CKPTS", BP_CKPTS_DEFAULT))
+assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be inorder or ooo"
+ROB = int(os.environ.get("ROB", "32"))
+SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
+           + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}"))
+
+RTL_FILES = [RTL / f for f in (
+    "rv64_pkg.sv",
+    "rv64_alu.sv",
+    "rv64_regfile.sv",
+    "rv64_imm_gen.sv",
+    "rv64_decoder.sv",
+    "rv64_branch_unit.sv",
+    "rv64_forward_unit.sv",
+    "rv64_lsu.sv",
+    "rv64_mul.sv",
+    "rv64_div.sv",
+    "rv64_csr.sv",
+    "rv64_bpu.sv",
+    "rv64_rvc_expand.sv",
+    "rv64_icache.sv",
+    "rv64_dcache.sv",
+    "rv64_dmem.sv",
+    "rv64_tlb.sv",
+    "rv64_pte_perm.sv",
+    "rv64_ptw.sv",
+    "rv64_fetch.sv",
+    "rv64_biu.sv",
+    "rv64_fpu_pkg.sv",
+    "rv64_fpu_unpack.sv",
+    "rv64_fpu_round.sv",
+    "rv64_fpu.sv",
+    "rv64_fdivsqrt.sv",
+    "rv64_fpipe.sv",
+    "rv64_core.sv",
+    "rv64_ooo_rename.sv",
+    "rv64_ooo_prf.sv",
+    "rv64_ooo_iq.sv",
+    "rv64_ooo_lsu.sv",
+    "rv64_ooo_core.sv",
+    "rv64_clint.sv",
+    "rv64_axi_regs.sv",
+    "rv64_axi_xbar.sv",
+    "rv64_uart.sv",
+    "rv64_plic.sv",
+    "rv64_axi_check.sv",
+    "rv64_axi_mem_sim.sv",
+    "rv64_soc.sv"
+    )] + [ROOT / "tests" / "unit" / "hdl" / "rv64_decode_tb.sv"]
+
+
+def _build_args() -> list[str]:
+    if SIM == "verilator":
+        args = ["-Wno-fatal", "-Wno-UNUSEDSIGNAL", "-O3", "--build-jobs", "0"]
+        if WAVES:
+            args += ["--trace-fst", "--trace-structs"]
+        return args
+    if SIM == "icarus":
+        return ["-g2012"]
+    return []
+
+
+@lru_cache(maxsize=None)
+def build(toplevel: str):
+    """Compile the RTL for `toplevel` once per Python process."""
+    runner = get_runner(SIM)
+    build_dir = BUILD / SIM_TAG / toplevel
+    build_dir.mkdir(parents=True, exist_ok=True)
+    # Lock so parallel pytest-xdist workers don't compile into the same dir
+    with open(build_dir.parent / f".{toplevel}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        runner.build(
+            sources=RTL_FILES,
+            hdl_toplevel=toplevel,
+            build_dir=build_dir,
+            build_args=_build_args(),
+            parameters={"MUL_LATENCY": MUL_LATENCY, "BP_CKPTS": BP_CKPTS,
+                        "OOO": int(OOO), "ROB": ROB} if toplevel == "rv64_soc" else {},
+            timescale=("1ns", "1ps"),
+            waves=WAVES,
+            always=False,
+        )
+    return runner
+
+
+def run_test(toplevel: str, test_module: str, test_dir: Path,
+             plusargs: list[str] = (), extra_env: dict[str, str] | None = None,
+             test_filter: str | None = None) -> None:
+    runner = build(toplevel)
+    test_dir.mkdir(parents=True, exist_ok=True)
+    env = {"PYTHONPATH": os.pathsep.join(
+        [str(COMMON), str(ROOT / "tests" / "unit"), os.environ.get("PYTHONPATH", "")])}
+    env.update(extra_env or {})
+    try:
+        xml = runner.test(
+            test_module=test_module,
+            hdl_toplevel=toplevel,
+            test_filter=test_filter,
+            build_dir=BUILD / SIM_TAG / toplevel,
+            test_dir=test_dir,
+            plusargs=list(plusargs),
+            extra_env=env,
+            waves=WAVES,
+            results_xml=str(test_dir / "results.xml"),
+        )
+    except SystemExit:
+        # Some cocotb runners exit instead of returning when a test fails
+        xml = test_dir / "results.xml"
+        if not xml.exists():
+            raise AssertionError(f"simulation crashed (see {test_dir})") from None
+    num, failed = get_results(xml)
+    assert num > 0, f"no cocotb tests ran (see {test_dir})"
+    assert failed == 0, f"{failed}/{num} cocotb tests failed (log/waves in {test_dir})"
+
+
+# Memory latency for correctness runs: random 0..MEM_MAXLAT cycles before
+# every AXI handshake, seeded per test so failures reproduce.
+MEM_MAXLAT = int(os.environ.get("MEM_MAXLAT", "6"))
+
+
+def run_program(name: str, hex_file: Path, work: Path, *,
+                expect_tohost: int | None = 1,
+                expect_sig: list[int] | None = None,
+                max_cycles: int = 1_000_000,
+                ext_irq: dict | None = None,
+                mem_maxlat: int | None = None,
+                mem_seed: int | None = None, commit_log: bool = False,
+                bp_check: bool = False, mem_minlat: int = 0, mem_check: bool = False) -> dict:
+    """Run one program on rv64_soc. Returns cycles/instret/signature/traps.
+
+    mem_maxlat=None uses the random default (MEM_MAXLAT); 0 gives the
+    fastest, fully deterministic memory (used by the timing tests).
+    mem_minlat adds a fixed delay to every read and write (a slow DRAM)."""
+    work.mkdir(parents=True, exist_ok=True)
+    result_json = work / "result.json"
+    case = {"name": name, "max_cycles": max_cycles, "expect_tohost": expect_tohost,
+            "expect_sig": expect_sig, "result_json": str(result_json),
+            "ext_irq": ext_irq, "commit_log": commit_log, "mem_check": mem_check,
+            "bp_check": bp_check or os.environ.get("BP_CHECK") == "1"}
+    case_file = work / "case.json"
+    case_file.write_text(json.dumps(case))
+    maxlat = MEM_MAXLAT if mem_maxlat is None else mem_maxlat
+    seed = (zlib.crc32(name.encode()) & 0x7FFF_FFFF) if mem_seed is None else mem_seed
+    run_test("rv64_soc", "program_tb", work,
+             plusargs=[f"+hex={hex_file}", f"+mem_maxlat={maxlat}", f"+mem_seed={seed}",
+                       f"+mem_minlat={mem_minlat}"],
+             extra_env={"PROGRAM_CASE": str(case_file)})
+    return json.loads(result_json.read_text())

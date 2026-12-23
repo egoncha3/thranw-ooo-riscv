@@ -1,0 +1,290 @@
+"""Shadow model of the out-of-order core's bookkeeping.
+
+A leaked physical register, a stale checkpoint or a store-queue pointer that
+is off by one may cost performance or fail much later. This monitor follows
+every dispatch, commit and squash and checks each cycle:
+  * the rename table is the architectural one plus the instructions in flight
+  * every physical register is in exactly one place: architectural, in flight
+    or free; p0 is never handed out
+  * ROB, store queue and checkpoint counts match what is in flight
+  * after a redirect the predictor's history and return stack are those of
+    the redirecting instruction (see bp_monitor.py)
+It also counts corner cases, so a test can assert that they all happen.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, deque
+
+from cocotb.triggers import ReadOnly, RisingEdge
+
+from bp_monitor import RAS_DEPTH, Groups
+
+EVENTS = [
+    "ROB full", "issue queue full", "store queue full", "no checkpoint",
+    "store waits in the store queue", "three issued", "two committed", "two stores committed",
+    "mispredict", "mispredict, older branch in flight", "mispredict squashes load in lookup",
+    "mispredict squashes missed load", "mispredict squashes divide", "mispredict squashes page walk",
+    "mispredict squashes exception", "mispredict squashes system instruction",
+    "flush squashes missed load", "exception", "interrupt", "interrupt, 16+ in flight",
+    "jump predicted, not a jump", "wakeup cancelled", "operand from load align stage",
+    "load covered by store queue", "load partly in store queue", "missed load keeps forwarded bytes",
+    "load retries", "load waits for store data", "load passes a store without address",
+    "memory instruction passes an older one", "memory-order violation", "load run again",
+    "load held for store addresses", "retry when oldest: page walk", "retry when oldest: special access",
+    "retry after store data", "older exception replaces younger",
+    "store data from load align stage", "store data before its address", "late load",
+    "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
+    "special access", "load-miss queue full", "TLB flush during a squashed walk",
+]
+FP_EVENTS = [                          # with F and D, in programs that use them
+    "mispredict squashes FP operation", "mispredict squashes FP divide", "flush squashes FP operation",
+    "MUL held back for an FP result", "FP divide waits for write port", "FP divide waits for FP divide",
+    "FP result and FP dispatch in one cycle", "five FP operations in flight", "third operand from load align stage",
+    "two FP instructions committed", "FP flags of both lanes",
+]
+
+
+def fields(v: int, w: int, n: int) -> list[int]:
+    return [v >> (w * i) & ((1 << w) - 1) for i in range(n)]
+
+
+async def monitor(dut, seen: Counter) -> None:
+    c = dut.g_ooo.u_core
+    rn, iq, lsu, bpu = c.u_rename, c.u_iq, c.u_lsu, c.u_fetch.u_bpu
+    dc = lsu.u_dcache
+    groups = Groups(c.u_fetch)
+
+    def i(h):
+        return int(h.value)
+
+    ck_w, pw = len(c.q_ck.value) // 2, len(c.d_new.value) // 2
+    n_rob = 1 << (len(c.rob_head.value) - 1)
+    n_arch = len(rn.rat.value) // pw   # 32, or 64 with floating point
+    n_phys = n_arch + n_rob
+    fp = c.g_fp if n_arch == 64 else None
+    rob: deque = deque()               # [rob index, writes, rd, new, old, is_store, is_cf, resolved]
+    arat = list(range(n_arch))
+    rat = list(range(n_arch))
+    expect_bp = None
+    irq_bit = 1 << 63
+
+    while True:
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if not i(dut.rst_n):
+            continue
+
+        # ---------------------------------------------------- check the state
+        assert fields(i(rn.arat), pw, n_arch) == arat, "architectural rename table"
+        assert fields(i(rn.rat), pw, n_arch) == rat, "rename table"
+        ring, free = fields(i(rn.ring), pw, n_rob), i(rn.free_cnt)
+        head = i(rn.head)
+        frees = [ring[(head + k) % n_rob] for k in range(free)]
+        live = arat + [e[3] for e in rob if e[1]]
+        assert sorted(frees + live) == list(range(n_phys)), "a physical register is lost or in two places"
+        assert arat[0] == 0 and rat[0] == 0
+        assert (i(c.rob_tail) - i(c.rob_head)) % (2 * n_rob) == len(rob), "ROB count"
+        assert (i(c.sq_tail) - i(lsu.sq_cmt)) & 15 == sum(e[5] for e in rob), "store queue count"
+        assert bin(i(c.ck_v)).count("1") == sum(e[6] and not e[7] for e in rob), "checkpoints in use"
+        if expect_bp is not None:
+            got = groups.state()
+            assert got == expect_bp[0], f"{expect_bp[1]}: predictor state {got}, expected {expect_bp[0]}"
+            expect_bp = None
+
+        # -------------------------------------------- what this cycle will do
+        kill, flush, fire, commit = i(c.kill), i(c.flush), i(c.fire), i(c.commit)
+        h0 = i(c.h0)
+        idx = {e[0]: k for k, e in enumerate(rob)}      # position by ROB index
+        k0 = idx.get(i(c.x0_rob)) if i(c.x0_v) else None
+        inside = lambda r: idx.get(r, 999) > (k0 if k0 is not None else 999)  # noqa: E731
+
+        seen["three issued"] += i(c.i_v) & 7 == 7
+        seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
+            idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * len(c.h0.value) & (n_rob - 1), -1)
+        seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
+        seen["load run again"] += i(c.rp_take)
+        todo = i(iq.todo) & i(iq.ready) & ~i(iq.fl) & ~i(iq.may)
+        seen["load held for store addresses"] += bool(todo & i(iq.wt) & ~i(iq.st) & ~i(iq.amo) & ~i(iq.ho) & ~i(iq.hd))
+        seen["retry when oldest: page walk"] += i(lsu.a_retry) and i(lsu.need_walk)
+        seen["retry when oldest: special access"] += i(lsu.a_retry) and not i(lsu.need_walk)
+        seen["retry after store data"] += i(lsu.m1_retry)
+        seen["older exception replaces younger"] += i(c.lsu_exc) and i(c.ex_v) and i(c.ag_age) < i(c.ex_age) \
+            and not (kill and i(c.ex_age) > i(c.kill_age))
+        seen["store data from load align stage"] += i(lsu.sd_v) and i(lsu.sd_ld)
+        seen["store data before its address"] += i(lsu.sd_v) and not i(lsu.sd_done)
+        seen["two committed"] += commit == 3
+        seen["two stores committed"] += i(c.c_store) == 2
+        if i(c.q_valid0) and not fire and not i(c.redirect) and not i(c.sy_v):
+            sys0 = i(c.d_sys) & 1
+            seen["ROB full"] += i(c.rob_free) == 0
+            seen["issue queue full"] += not sys0 and i(c.iq_space) == 0
+            seen["store queue full"] += bool(i(c.d_st) & 1) and i(c.sq_free) == 0
+            seen["no checkpoint"] += bool(i(c.d_cf) & 1) and not i(c.ck_free_v)
+        seen["store waits in the store queue"] += i(lsu.st_req) and not i(lsu.st_ack)
+        lk, qv = i(lsu.m1_v) and not i(lsu.m1_ptw), i(lsu.q_v) & ~i(lsu.q_ptw)
+        q_rob = fields(i(lsu.q_rob), len(lsu.q_rob.value) // 8, 8)
+        if lk:
+            mask, need = i(lsu.fw_mask), i(lsu.m1_be)
+            seen["load covered by store queue"] += i(lsu.covered)
+            seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)
+            seen["missed load keeps forwarded bytes"] += bool(mask & need) and i(lsu.dc_wait)
+            seen["load retries"] += not i(lsu.m1_acc) and not i(lsu.fw_block)
+            seen["load waits for store data"] += i(lsu.fw_block)
+            if i(lsu.iq_lk_done):
+                n_older = (i(lsu.m1_sq) - i(lsu.sq_head)) & 15
+                av, hd = i(lsu.sq_av), i(lsu.sq_head)
+                seen["load passes a store without address"] += any(
+                    not av >> ((hd + k) & 7) & 1 for k in range(n_older))
+            if not i(lsu.lk_hit):
+                seen["wakeup cancelled"] += any(
+                    i(iq.pk_v) >> p & 1 and not i(c.i_v) >> p & 1 for p in range(3)) and not (kill or flush)
+        seen["operand from load align stage"] += bool(i(c.i_v) & (i(c.i_s1_ld) | i(c.i_s2_ld)))
+        seen["late load"] += i(lsu.late_v) and i(lsu.late_ok) and not i(lsu.late_ptw)
+        seen["four misses in flight"] += i(dc.m_v) == 15
+        seen["load passed by younger ALU op"] += i(c.x1_v) and any(
+            qv >> k & 1 and idx.get(q_rob[k], 999) < idx.get(i(c.x1_rob), -1) for k in range(8))
+        seen["divide waits for write port"] += i(c.dv_v) and i(c.dv_ready) and i(c.mu_v)
+        seen["special access"] += i(lsu.a_go_sp)
+        seen["load-miss queue full"] += not i(lsu.lq_room)
+        seen["TLB flush during a squashed walk"] += i(c.tlb_flush) and i(lsu.pt_busy)
+
+        if fp:
+            fs_v, fs_rob = i(fp.fs_v), fields(i(fp.fs_rob), len(c.h0.value), 5)
+            in_pipe = [r for k, r in enumerate(fs_rob) if fs_v >> k & 1]
+            want_mul = i(iq.v) & i(iq.ready)
+            seen["five FP operations in flight"] += fs_v == 31
+            seen["MUL held back for an FP result"] += not i(c.mul_ok) and any(
+                want_mul >> k & 1 and i(c.pl_mul) >> r & 1
+                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+            seen["FP divide waits for FP divide"] += i(fp.fd_busy) and any(
+                want_mul >> k & 1 and i(c.pl_fdiv) >> r & 1
+                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+            seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
+            seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
+            seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)
+            seen["two FP instructions committed"] += commit == 3 and i(c.rb_fp) >> h0 & 1 and \
+                i(c.rb_fp) >> (h0 + 1) % n_rob & 1
+            seen["FP flags of both lanes"] += i(c.c_fl) & 31 != 0 and i(c.c_fl) >> 5 != 0
+            if kill:
+                seen["mispredict squashes FP operation"] += any(inside(r) for r in in_pipe)
+                seen["mispredict squashes FP divide"] += i(fp.fd_busy) and inside(i(c.fd_rob))
+            seen["flush squashes FP operation"] += flush and in_pipe != []
+        if kill:
+            seen["mispredict"] += 1
+            seen["mispredict, older branch in flight"] += any(
+                e[6] and not e[7] for e in list(rob)[:k0])
+            seen["mispredict squashes load in lookup"] += lk and inside(i(lsu.m1_rob))
+            seen["mispredict squashes missed load"] += any(qv >> k & 1 and inside(q_rob[k]) for k in range(8))
+            seen["mispredict squashes divide"] += i(c.dv_v) and not i(c.dv_dead) and inside(i(c.dv_rob))
+            seen["mispredict squashes page walk"] += i(lsu.pt_busy) and i(lsu.pt_own) and i(lsu.a_kill)
+            seen["mispredict squashes exception"] += i(c.ex_v) and inside(i(c.ex_rob))
+            seen["mispredict squashes system instruction"] += i(c.sy_v)
+        if flush:
+            seen["flush squashes missed load"] += qv != 0
+            if i(c.trap):
+                irq = i(c.cause) & irq_bit
+                seen["interrupt" if irq else "exception"] += 1
+                seen["interrupt, 16+ in flight"] += bool(irq) and len(rob) >= 16
+            seen["jump predicted, not a jump"] += i(c.fa_pend)
+
+        # --------------------------------------------------------- predictor
+        redirect = i(c.redirect)
+        if redirect:
+            after, ck = i(c.bp_rec_after), i(c.bp_rec_ck)
+            # whose checkpoint it must be: the instruction fetch restarts at or behind
+            pc = (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
+                i(c.sy_pc) if i(c.sy_go) else i(c.x0_pc)
+            if not (flush and i(c.fa_pend)):
+                groups.check(pc, ck, after, "redirect")
+            expect_bp = (groups.recovered(ck, after, None if not kill or flush else (
+                "branch" if i(c.x0_branch) else "jalr" if i(c.x0_jalr) else "jal",
+                i(c.x0_taken), i(c.x0_rd), i(c.x0_rs1), i(c.x0_target))), f"recovery at pc={pc:#x}")
+        for s in range(2):
+            if fire >> s & 1:
+                groups.check(i(c.q_pc) >> (64 * s) & (1 << 64) - 1, fields(i(c.q_ck), ck_w, 2)[s],
+                             i(c.q_after) >> s & 1, f"dispatch slot {s}")
+                seen["instructions"] += 1
+        pushed = groups.push()
+        if expect_bp is None:
+            expect_bp = pushed
+
+        # ------------------------------------------------- update the model
+        if k0 is not None and i(c.x0_cf):
+            rob[k0][7] = True
+        for s in range(2):
+            if commit >> s & 1:
+                e = rob.popleft()
+                assert e[0] == (h0 + s) % n_rob
+                if e[1]:
+                    assert arat[e[2]] == e[4], "previous register of a commit"
+                    arat[e[2]] = e[3]
+        if flush:
+            assert not commit
+            rob.clear()
+            rat = list(arat)
+        elif kill:
+            assert not fire
+            while rob[-1][0] != i(c.kill_rob):
+                rob.pop()
+            rat = list(arat)
+            for e in rob:
+                if e[1]:
+                    rat[e[2]] = e[3]
+        else:
+            rds, news, olds = (fields(i(h), w, 2) for h, w in ((c.d_ard, 6 if fp else 5), (c.d_new, pw), (c.d_old, pw)))
+            we, st, cf, sy = i(c.d_rdwe), i(c.d_st), i(c.d_cf), i(c.d_sys)
+            tail = i(c.rob_tail)
+            for s in range(2):
+                if fire >> s & 1:
+                    w = we >> s & 1
+                    rob.append([(tail + s) % n_rob, w, rds[s], news[s], olds[s], (st >> s & 1),
+                                cf >> s & 1, False])
+                    if w:
+                        assert olds[s] == rat[rds[s]]
+                        rat[rds[s]] = news[s]
+
+
+async def profile(dut, seen: Counter) -> None:
+    """Where dispatch slots go (2 per cycle): used, or the first reason the
+    next instruction couldn't go. OOO_PROFILE=1 runs it on any program."""
+    c = dut.g_ooo.u_core
+
+    def i(h):
+        return int(h.value)
+
+    recovering = False                 # from a mispredict until instructions arrive
+    while True:
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if not i(dut.rst_n):
+            continue
+        fire = i(c.fire)
+        n = (fire & 1) + (fire >> 1)
+        seen["slots"] += 2
+        seen["used"] += n
+        redirect = i(c.redirect)
+        recovering = (recovering or redirect) and not (fire and not redirect)
+        if n == 2:
+            continue
+        s = n                          # the slot that didn't go
+        bit = lambda h: i(h) >> s & 1  # noqa: E731
+        if redirect or (s == 0 and recovering and not i(c.q_valid0)):
+            why = "redirect"
+        elif not i(c.q_valid1 if s else c.q_valid0):
+            why = "fetch"
+        elif i(c.sy_v) or bit(c.d_sys):
+            why = "system instruction"
+        elif i(c.rob_free) <= s:
+            why = "ROB full"
+        elif i(c.iq_space) <= s:
+            why = "issue queue full"
+        elif bit(c.d_st) and i(c.sq_free) <= s:
+            why = "store queue full"
+        elif bit(c.d_cf) and not i(c.ck_free_v):
+            why = "no checkpoint"
+        elif s and i(c.d_cf) == 3:
+            why = "two branches"
+        else:
+            why = "other"
+        seen[why] += 2 - n

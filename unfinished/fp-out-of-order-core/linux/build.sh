@@ -1,0 +1,76 @@
+#!/bin/bash
+# Builds everything needed to boot Linux on the simulated SoC, into build/linux:
+# kernel, OpenSBI, and a BusyBox root file system (musl, no floating point).
+#
+#   linux/build.sh          fetch what is missing, build, make image.hex
+#   linux/build.sh image    only pack image.hex again (after changing init or the device tree)
+#
+# Needs: riscv64-linux-gnu-gcc, device-tree-compiler, cpio, flex, bison, bc, rsync, network the first time.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=${LINUX_BUILD:-$here/../build/linux}; mkdir -p "$out/src"; out=$(cd "$out" && pwd)
+jobs=${JOBS:-$(nproc)}
+x=riscv64-linux-gnu-
+isa=rv64imac_zicsr_zifencei
+
+fetch() {                                  # name url
+    [ -e "$out/src/$1" ] && return
+    echo "fetching $1"
+    mkdir -p "$out/src/$1.part"
+    curl -sfL --retry 3 "$2" | tar xz -C "$out/src/$1.part" --strip-components=1
+    mv "$out/src/$1.part" "$out/src/$1"
+}
+
+if [ "${1:-all}" = all ]; then
+    fetch linux   https://codeload.github.com/gregkh/linux/tar.gz/refs/tags/v6.6.60
+    fetch opensbi https://codeload.github.com/riscv-software-src/opensbi/tar.gz/refs/tags/v1.5.1
+    fetch busybox https://codeload.github.com/mirror/busybox/tar.gz/refs/tags/1_36_1
+    fetch musl    http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl_1.2.4.orig.tar.gz
+
+    # --- kernel
+    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb"
+    mkdir -p "$out/kb"
+    if [ ! -e "$out/kb/.config" ] || [ "$here/kernel.config" -nt "$out/kb/.config" ]; then
+        $k tinyconfig
+        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb" "$out/kb/.config" "$here/kernel.config" > /dev/null)
+        $k olddefconfig
+    fi
+    $k -j"$jobs" Image
+
+    # --- firmware (the device tree is built in)
+    # --- C library and BusyBox. The kernel's exported headers go beside musl's
+    if [ ! -e "$out/sysroot/lib/libc.a" ]; then
+        (cd "$out/src/musl" && CROSS_COMPILE=$x CC="${x}gcc -march=$isa -mabi=lp64" ./configure \
+            --target=riscv64-linux-gnu --prefix="$out/sysroot" --disable-shared > /dev/null
+         make -s -j"$jobs" install)
+    fi
+    [ -e "$out/sysroot/include/linux" ] || $k headers_install INSTALL_HDR_PATH="$out/sysroot"
+    b="make -s -C $out/src/busybox ARCH=riscv O=$out/bb CROSS_COMPILE=$x"
+    mkdir -p "$out/bb"
+    if [ ! -e "$out/bb/.config" ]; then
+        make -s -C "$out/src/busybox" O="$out/bb" defconfig > /dev/null
+        sed -i -e 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' -e 's/^CONFIG_TC=y/# CONFIG_TC is not set/' \
+               -e 's/^CONFIG_FEATURE_\(UTMP\|WTMP\)=y/# CONFIG_FEATURE_\1 is not set/' "$out/bb/.config"
+        yes "" | $b oldconfig > /dev/null || true
+    fi
+    # (libgcc's soft-float routines come from the bare-metal compiler: the Linux one has only lp64d)
+    gcclib=$(dirname "$(riscv64-unknown-elf-gcc -march=rv64imac -mabi=lp64 -print-libgcc-file-name)")
+    $b -j"$jobs" CC="$here/musl-gcc.sh" MUSL="$out/sysroot" GCCLIB="$gcclib" busybox
+fi
+
+# --- root file system
+r=$out/rootfs; rm -rf "$r"; mkdir -p "$r"/{bin,dev,proc,sys,tmp,etc}
+cp "$out/bb/busybox" "$r/bin/"; cp "$here/init" "$r/init"
+for a in $(cat "$here/applets"); do ln -s busybox "$r/bin/$a"; done
+(cd "$r" && find . | cpio -o -H newc --quiet -R 0:0) > "$out/initrd.cpio"
+
+# --- device tree, firmware, image
+end=$(printf '0x%x' $((0x82400000 + $(stat -c %s "$out/initrd.cpio"))))
+sed "s/INITRD_END/$end/" "$here/rv64-sim.dts" | dtc -I dts -O dtb -o "$out/rv64-sim.dtb" -
+make -s -C "$out/src/opensbi" CROSS_COMPILE=$x PLATFORM=generic PLATFORM_RISCV_XLEN=64 \
+    PLATFORM_RISCV_ISA=$isa PLATFORM_RISCV_ABI=lp64 FW_TEXT_START=0x80000000 FW_JUMP=y \
+    FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x82200000 FW_FDT_PATH="$out/rv64-sim.dtb" O="$out/ob" -j"$jobs"
+python3 "$here/pack.py" "$out/image.hex" \
+    0x80000000 "$out/ob/platform/generic/firmware/fw_jump.bin" \
+    0x80200000 "$out/kb/arch/riscv/boot/Image" \
+    0x82400000 "$out/initrd.cpio"
