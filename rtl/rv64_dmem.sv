@@ -20,7 +20,7 @@
 // FENCE needs nothing beyond that on a single hart.
 
 module rv64_dmem #(
-  parameter int SB_DEPTH = 4,                    // power of two
+  parameter int SB_DEPTH = 8,                    // power of two
   parameter int LMQ      = 4,                    // loads waiting for a refill
   parameter int MSHRS    = 2,
   parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
