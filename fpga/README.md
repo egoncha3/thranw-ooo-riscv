@@ -20,18 +20,33 @@ totals for Xilinx 7-series, the same split by module, and Lattice ECP5 with
 place-and-route for a clock estimate. The six jobs are independent and run
 side by side; results go to `fpga/build/report.md`.
 
+## Target board
+
+RFSoC 4x2: Zynq UltraScale+ ZU48DR, speed grade -2. About 425,000 LUTs, 4,272 DSPs, 38 Mb of BRAM,
+4 GB of DDR4 on the programmable logic and as much on the ARM cores. `synth_xilinx` below counts
+7-series LUTs, which are the same kind; the clocks are for a much slower chip (ECP5) and only good for
+comparing versions. There is no Vivado project yet.
+
 ## v7, first look
 
 Whole SoC, Yosys 0.72. The clock is nextpnr-ecp5 0.6's after routing (`--router
 router2`), seeds 2, 3 and 4.
 
-| | In-order | Out-of-order |
-|---|---:|---:|
-| Xilinx LUT | 25,743 | about 97,000 (sum of the modules) |
-| FF | 7,105 | about 23,400 |
-| DSP48E1 / BRAM | 16 / 16 | same units |
-| ECP5 logic cells (LFE5U-85F) | 53,058 of 83,640 | not measured |
-| ECP5 clock, routed | 22.2 / 20.7 / 21.6 MHz | not measured |
+| | In-order | In-order, F and D | Out-of-order | Out-of-order, F and D |
+|---|---:|---:|---:|---:|
+| Xilinx LUT | 27,166 | 34,347 | 63,100 | 76,300 |
+| of a ZU48DR's 425,000 | 6% | 8% | 15% | 18% |
+| LUT-RAM cells (4 LUTs each, mostly) | 823 | 899 | 1,547 | 2,144 |
+| FF | 7,443 | 9,207 | 19,700 | 22,600 |
+| DSP48E1 / BRAM | 16 / 16 | 28 / 16 | 16 / 16 | 28 / 16 |
+
+The in-order columns are the whole SoC, flattened. The out-of-order ones are the sum of
+`--jobs breakdown`, which counts each module once (a second ALU and a few small ones are missing:
+about 4,000 LUTs more).
+
+The clock was last measured before the new predictor and without F and D: 53,058 of 83,640
+ECP5 logic cells and 22.2 / 20.7 / 21.6 MHz for the in-order core. The out-of-order core's was
+never measured.
 
 `rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
 target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
@@ -64,11 +79,13 @@ out-of-order core's logic goes (LUTs, Xilinx, by module):
 
 | Module | LUT | Why, and what would help |
 |---|---:|---|
-| `rv64_ooo_prf` | 33,900 | 64 x 64 flip-flops, 9 read and 4 write ports. As LUT-RAM banks per write port with a live-value table (like `rv64_regfile`): a fraction of it |
-| `rv64_ooo_core` | 22,000 | mostly the per-instruction arrays (PC, immediate, target, control) with 2 write ports, which don't fit LUT-RAM either. Two banks, odd and even ROB entries, would |
-| `rv64_ooo_lsu` | 9,200 | store-to-load forwarding, load table |
-| `rv64_ooo_iq` | 6,300 | age comparisons for four ports |
+| `rv64_ooo_core` | 23,800 | mostly the per-instruction arrays (PC, immediate, target, control) with 2 write ports, which don't fit LUT-RAM. Two banks, odd and even ROB entries, would |
+| `rv64_ooo_lsu` | 9,400 | store-to-load forwarding, load table |
+| `rv64_ooo_iq` | 7,500 | age comparisons for four ports |
+| `rv64_ooo_prf` | 7,100 + 1,320 LUT-RAM cells | 96 x 64, 10 read and 4 write ports: a bank per write port and a live-value table. It was 33,900 in flip-flops (64 x 64). Without F and D: 3,700 + 768 cells |
+| `rv64_ooo_rename` | 5,400 | two maps of 64 registers, 8 checkpoints. 3,400 without F and D |
 | `rv64_dcache` | 4,600 | |
+| `rv64_fpu`, `rv64_fdivsqrt` | 4,400 and 1,400 | |
 | `rv64_alu` (each of 2) | 3,500 | |
 
 ## v4 numbers
@@ -167,7 +184,7 @@ Artix-7.
 
 ## Board bring-up checklist
 
-1. Pick a board (Arty A7-100 or ULX3S-85 recommended for headroom).
+1. The board: RFSoC 4x2 (see above).
 2. Add a PLL/clock wrapper, pin constraints and a UART (console + loader).
 3. Program loading: `INIT_HEX` BRAM init, or a UART bootloader in a small
    ROM.

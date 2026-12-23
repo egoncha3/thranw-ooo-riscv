@@ -5,6 +5,11 @@ sw/arch-test-env/model_test.h); it must match the suite's reference_output
 word for word. The reference ISS is checked against the same file first, so a
 mismatch points at the RTL.
 
+rv64i_m/D and rv32i_m/F (the release has no F tests for RV64) run on a core
+with F and D (tests/common/fpu.py). The F tests are built as the RV32 suite
+builds them, with 32-bit operands and signature words, which RV64 code can
+do as well: the instructions behave the same in the bits that are stored.
+
 (The references for the misaligned branch/jump-target tests were generated
 for a core with C, where 2-byte-aligned targets are legal: this core has C,
 so they now apply unchanged.)
@@ -21,13 +26,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import fpu  # noqa: E402
 import sim  # noqa: E402
 import toolchain  # noqa: E402
 from commit_check import check_commits  # noqa: E402
 from iss import RV64  # noqa: E402
-from suites import ARCH_TEST, arch_test_dir, arch_test_list  # noqa: E402
+from suites import ARCH_TEST, ARCH_TEST_FP_SUITES, arch_test_dir, arch_test_list  # noqa: E402
 
 TESTS = arch_test_list()
+FP_TESTS = arch_test_list(ARCH_TEST_FP_SUITES)
 ENV = toolchain.SW / "arch-test-env"
 WORK = sim.BUILD / "arch-test"
 
@@ -101,3 +108,32 @@ def test_arch_test(suite, name):
     res = sim.run_program(tid, hex_file, work, expect_tohost=1, expect_sig=expected,
                           max_cycles=2_000_000, commit_log=True)
     check_commits(tid, image, res)
+
+
+@pytest.mark.skipif(not FP_TESTS, reason=f"riscv-arch-test not found at {ARCH_TEST} "
+                                         "(run scripts/fetch_suites.sh)")
+@pytest.mark.parametrize("suite,name", FP_TESTS, ids=[f"{s}-{n}" for s, n in FP_TESTS])
+def test_arch_test_fp(suite, name):
+    rtl = fpu.require()
+    tid = f"{suite}-{name}"
+    work = WORK / tid
+    src = arch_test_dir(suite) / "src" / f"{name}.S"
+    bits, march = (32, "rv64if_zicsr_zifencei") if suite == "F" else (64, "rv64ifd_zicsr_zifencei")
+    elf = toolchain.compile_asm(
+        src, work / f"{tid}.elf",
+        includes=[ENV, patched_env(), ARCH_TEST / "riscv-test-suite" / "env"],
+        defines=[f"XLEN={bits}", f"FLEN={bits}", *case_defines(src)], march=march)
+    image = toolchain.elf_to_image(elf)
+
+    iss = RV64(image, fpu=True).run()
+    assert iss.tohost == 1, f"reference ISS did not finish {tid}"
+    expected = read_reference(suite, name)
+    assert iss.signature == expected, "reference ISS disagrees with reference_output"
+    if not rtl:
+        elf.unlink()                                  # (some are 20 MB)
+        elf.with_suffix(".bin").unlink()
+        return
+    hex_file = toolchain.image_to_hex(image, work / f"{tid}.hex")
+    res = sim.run_program(tid, hex_file, work, expect_tohost=1, expect_sig=expected,
+                          max_cycles=20_000_000, commit_log=True)
+    check_commits(tid, image, res, fpu=True)

@@ -1,6 +1,7 @@
 // rv64_ooo_rename.sv - register renaming: maps, free ring, branch checkpoints
 //
-// 32 + ROB physical registers: p0 is x0 (always 0, never allocated), and ROB
+// NA architectural registers: x0..x31, and with floating point f0..f31 behind them.
+// NA + ROB physical registers: p0 is x0 (always 0, never allocated), and ROB
 // of the others are free when nothing is in flight, so dispatch runs out of
 // ROB entries first. The free ring has one slot per free register:
 //     chead .. head-1 : registers allocated to instructions in flight
@@ -10,10 +11,12 @@
 
 module rv64_ooo_rename #(
   parameter int ROB = 32,                        // reorder buffer entries (power of two)
+  parameter int NA  = 32,                        // architectural registers: 32 or 64
   parameter int RCK = 8,                         // branch checkpoints
   parameter int KW  = $clog2(RCK),               // (derived)
   parameter int RW  = $clog2(ROB),               // (derived)
-  parameter int PW  = $clog2(32 + ROB)           // (derived) physical register numbers
+  parameter int AW  = $clog2(NA),                // (derived)
+  parameter int PW  = $clog2(NA + ROB)           // (derived) physical register numbers
 )(
   input  logic          clk,
   input  logic          rst_n,
@@ -21,14 +24,16 @@ module rv64_ooo_rename #(
   // Up to two instructions per cycle, slot 0 older
   input  logic [1:0]      fire,                  // dispatched this cycle
   input  logic [1:0]      rd_we,                 // writes rd (rd != x0)
-  input  logic [1:0][4:0] rd,
-  input  logic [1:0][4:0] rs1,
-  input  logic [1:0][4:0] rs2,
+  input  logic [1:0][AW-1:0] rd,
+  input  logic [1:0][AW-1:0] rs1,
+  input  logic [1:0][AW-1:0] rs2,
+  input  logic [1:0][AW-1:0] rs3,                // (fused multiply-add only)
   output logic [1:0][PW-1:0] rs1_p,
   output logic [1:0][PW-1:0] rs2_p,
+  output logic [1:0][PW-1:0] rs3_p,
   output logic [1:0][PW-1:0] rd_p,                  // new register
   output logic [1:0][PW-1:0] old_p,                 // the one it replaces
-  output logic [1:0]      src1_dep,              // slot 1 reads slot 0's result {rs2, rs1}
+  output logic [2:0]      src1_dep,              // slot 1 reads slot 0's result {rs3, rs2, rs1}
   output logic [RW:0]      free_cnt,
 
   // Save a checkpoint after slot ck_slot's rename
@@ -43,16 +48,16 @@ module rv64_ooo_rename #(
 
   // Commit, slot 0 older
   input  logic [1:0]      c_we,
-  input  logic [1:0][4:0] c_rd,
+  input  logic [1:0][AW-1:0] c_rd,
   input  logic [1:0][PW-1:0] c_new,
   input  logic [1:0][PW-1:0] c_old
 );
 
-  logic [31:0][PW-1:0] rat, arat, rat1, rat2, arat_n;
+  logic [NA-1:0][PW-1:0] rat, arat, rat1, rat2, arat_n;
   logic [ROB-1:0][PW-1:0] ring;
   logic [RW:0]       head, chead, head1, head2;   // wrap bit + index
 
-  logic [32*PW-1:0] ck_rat  [RCK];
+  logic [NA*PW-1:0] ck_rat  [RCK];
   logic [RW:0]       ck_head [RCK];
 
   assign free_cnt = (RW+1)'(ROB) - (head - chead);
@@ -63,14 +68,17 @@ module rv64_ooo_rename #(
   assign new1  = ring[RW'(head[RW-1:0] + RW'(rd_we[0]))];
   assign rd_p  = {rd_we[1] ? new1 : PW'(0), rd_we[0] ? new0 : PW'(0)};
 
-  logic dep1, dep2, depd;
+  logic dep1, dep2, dep3, depd;
   assign dep1 = rd_we[0] && (rs1[1] == rd[0]);
   assign dep2 = rd_we[0] && (rs2[1] == rd[0]);
   assign depd = rd_we[0] && (rd[1] == rd[0]);
-  assign src1_dep = {dep2, dep1};
+  assign dep3 = rd_we[0] && (rs3[1] == rd[0]);
+  assign src1_dep = {dep3, dep2, dep1};
 
   assign rs1_p[0] = rat[rs1[0]];
   assign rs2_p[0] = rat[rs2[0]];
+  assign rs3_p[0] = rat[rs3[0]];
+  assign rs3_p[1] = dep3 ? new0 : rat[rs3[1]];
   assign old_p[0] = rat[rd[0]];
   assign rs1_p[1] = dep1 ? new0 : rat[rs1[1]];
   assign rs2_p[1] = dep2 ? new0 : rat[rs2[1]];
@@ -91,11 +99,11 @@ module rv64_ooo_rename #(
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      for (int i = 0; i < 32; i++) begin
+      for (int i = 0; i < NA; i++) begin
         rat[i]  <= PW'(i);
         arat[i] <= PW'(i);
       end
-      for (int i = 0; i < ROB; i++) ring[i] <= PW'(i + 32);
+      for (int i = 0; i < ROB; i++) ring[i] <= PW'(i + NA);
       head  <= '0;
       chead <= '0;
     end else begin

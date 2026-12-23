@@ -11,6 +11,7 @@ module rv64_fpga_top #(
   parameter int RAM_WORDS = 8192,                // doublewords: 64 KiB
   parameter     INIT_HEX  = "",
   parameter bit OOO       = 1'b0,                // 1: out-of-order core
+  parameter bit FPU       = 1'b0,                // F and D
   parameter int ROB       = 32                   // its reorder buffer entries
 )(
   input  logic       clk,
@@ -54,7 +55,7 @@ module rv64_fpga_top #(
   // ports are open: that logic is removed.
   /* verilator lint_off PINCONNECTEMPTY */
   if (OOO) begin : g_ooo
-    rv64_ooo_core #(.ROB (ROB)) u_core (
+    rv64_ooo_core #(.ROB (ROB), .FPU (FPU)) u_core (
       .clk (clk), .rst_n (rst_n_i),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
@@ -68,15 +69,15 @@ module rv64_fpga_top #(
       .m_axi_rid (rid), .m_axi_rdata (rdata), .m_axi_rresp (rresp), .m_axi_rlast (rlast),
       .m_axi_rvalid (rvalid), .m_axi_rready (rready),
       .retire_valid (), .retire_valid1 (), .retire_pc (), .retire_inst (),
-      .retire_we (), .retire_rd (), .retire_wdata (), .retire_st (), .retire_st_addr (),
+      .retire_we (), .retire_fflags (), .retire_fflags1 (), .retire_rd (), .retire_wdata (), .retire_st (), .retire_st_addr (),
       .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_inst1 (), .retire_we1 (),
       .retire_rd1 (), .retire_wdata1 (), .retire_st1 (), .retire_st_addr1 (),
       .retire_st_be1 (), .retire_st_data1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .mtime (mtime)
+      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
     );
   end else begin : g_ino
-    rv64_core u_core (
+    rv64_core #(.FPU(FPU)) u_core (
       .clk (clk), .rst_n (rst_n_i),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
@@ -91,11 +92,12 @@ module rv64_fpga_top #(
       .m_axi_rvalid (rvalid), .m_axi_rready (rready),
       .retire_valid (), .retire_valid1 (), .retire_pc (), .retire_inst (),
       .retire_we (), .retire_rd (), .retire_wdata (), .retire_late (), .retire_lid (),
+      .retire_fp (), .retire_fid (), .fp_wb_valid (), .fp_wb_id (), .fp_wb_data (), .fp_wb_fflags (),
       .late_wb_valid (), .late_wb_lid (), .late_wb_data (), .retire_st (), .retire_st_addr (),
       .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_we1 (), .retire_rd1 (),
       .retire_wdata1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .mtime (mtime)
+      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
     );
   end
   /* verilator lint_on PINCONNECTEMPTY */
@@ -141,6 +143,9 @@ module rv64_fpga_top #(
   logic [31:0] c_addr;                           // [15:0] used
   /* verilator lint_on UNUSEDSIGNAL */
   logic [63:0] c_wdata, c_rdata;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic        c_re, l_re;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic        c_we;
   logic [7:0]  c_be;
 
@@ -150,10 +155,10 @@ module rv64_fpga_top #(
     .s_awready (s_awready[1]), .s_wdata (s_wdata[1]), .s_wstrb (s_wstrb[1]),
     .s_wlast (s_wlast[1]), .s_wvalid (s_wvalid[1]), .s_wready (s_wready[1]),
     .s_bresp (s_bresp[1]), .s_bvalid (s_bvalid[1]), .s_bready (s_bready[1]),
-    .s_arid (s_arid[1]), .s_araddr (s_araddr[1]), .s_arlen (s_arlen[1]), .s_arvalid (s_arvalid[1]),
+    .s_arid (s_arid[1]), .s_araddr (s_araddr[1]), .s_arlen (s_arlen[1]), .s_arsize (arsize), .s_arvalid (s_arvalid[1]),
     .s_arready (s_arready[1]), .s_rid (s_rid[1]), .s_rdata (s_rdata[1]), .s_rresp (s_rresp[1]),
     .s_rlast (s_rlast[1]), .s_rvalid (s_rvalid[1]), .s_rready (s_rready[1]),
-    .reg_addr (c_addr), .reg_we (c_we), .reg_wdata (c_wdata), .reg_be (c_be),
+    .reg_addr (c_addr), .reg_we (c_we), .reg_re (c_re), .reg_wdata (c_wdata), .reg_be (c_be),
     .reg_rdata (c_rdata)
   );
 
@@ -176,10 +181,10 @@ module rv64_fpga_top #(
     .s_awready (s_awready[2]), .s_wdata (s_wdata[2]), .s_wstrb (s_wstrb[2]),
     .s_wlast (s_wlast[2]), .s_wvalid (s_wvalid[2]), .s_wready (s_wready[2]),
     .s_bresp (s_bresp[2]), .s_bvalid (s_bvalid[2]), .s_bready (s_bready[2]),
-    .s_arid (s_arid[2]), .s_araddr (s_araddr[2]), .s_arlen (s_arlen[2]), .s_arvalid (s_arvalid[2]),
+    .s_arid (s_arid[2]), .s_araddr (s_araddr[2]), .s_arlen (s_arlen[2]), .s_arsize (arsize), .s_arvalid (s_arvalid[2]),
     .s_arready (s_arready[2]), .s_rid (s_rid[2]), .s_rdata (s_rdata[2]), .s_rresp (s_rresp[2]),
     .s_rlast (s_rlast[2]), .s_rvalid (s_rvalid[2]), .s_rready (s_rready[2]),
-    .reg_addr (l_addr), .reg_we (l_we), .reg_wdata (l_wdata), .reg_be (l_be),
+    .reg_addr (l_addr), .reg_we (l_we), .reg_re (l_re), .reg_wdata (l_wdata), .reg_be (l_be),
     .reg_rdata ({56'b0, led})
   );
 

@@ -71,6 +71,7 @@ module rv64_dmem #(
   input  logic [63:0]            rd_data,
   output logic                   ur_req,
   output logic [31:0]            ur_addr,
+  output logic [7:0]             ur_be,
   input  logic                   ur_valid,
   output logic                   wr_req,
   output logic                   wr_burst,
@@ -242,6 +243,7 @@ module rv64_dmem #(
   logic [63:0] sp_rdata, sp_new;
   assign sp_req  = m2_sp && !m2_sp_done && (sb_cnt == '0) && (q_v == '0);
   assign ur_addr = m2_addr;
+  assign ur_be   = m2_be;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

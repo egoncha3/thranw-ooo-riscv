@@ -1,4 +1,4 @@
-# RV64IMAC + Zba/Zbb/Zbs CPU, in-order and out-of-order, with Sv39 MMU, caches and AXI4 (SystemVerilog + cocotb)
+# RV64GC + Zba/Zbb/Zbs CPU, in-order and out-of-order, with Sv39 MMU, caches and AXI4 (SystemVerilog + cocotb)
 
 One RISC-V machine with two interchangeable cores:
 
@@ -10,13 +10,17 @@ One RISC-V machine with two interchangeable cores:
 | Memory | store buffer, hits under 2 misses | store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
 
 Both have:
-- RV64I, M, A, C, Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei
+- RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
+  can be left out (`FPU=0`)
 - machine, supervisor and user modes with trap delegation; precise traps
 - Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages)
   and a hardware page-table walker; A/D bits are managed by software
   (Svade-style page faults)
-- CLINT timer, software and external interrupts
-- a gshare + block-based BTB + return-stack branch predictor
+- CLINT timer, software and external interrupts; a PLIC and a 16550-compatible UART
+- **boots Linux** in simulation, on both cores, and runs Ubuntu 24.04's own programs
+  ([linux/README.md](linux/README.md))
+- a branch predictor with a two-way block-based BTB, bimodal and gshare counters with
+  a chooser, a history-indexed table for indirect jumps, and a return stack
 - 4 KiB I- and D-caches with 64-bit datapaths; the D$ is non-blocking
 - a 64-bit AXI4 master port (32-bit physical addresses)
 
@@ -34,7 +38,7 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
-make mutation          # inject 320 realistic bugs, check every one is caught
+make mutation          # inject 528 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -68,11 +72,11 @@ instruction is compared with the reference ISS (see Verification).
 
 | Test group | Tests | Result (both cores) |
 |---|---:|---|
-| Unit (ALU incl. W/B forms, LVT regfile, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive, branch predictor vs model) | 9 | pass |
-| RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings, expansion) | 2 | pass |
+| Unit (ALU incl. W/B forms, both register files, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive with and without FP, FPU, FP divide / square root, branch predictor, UART and PLIC vs models) | 15 | pass |
+| RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings with and without FP, expansion) | 3 | pass |
 | Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
 | Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
-| Interrupt programs | 3 | pass |
+| Interrupt programs, UART and PLIC | 5 | pass |
 | Swept corner cases: an interrupt in every cycle around a wrongly predicted jump (6 kinds) and around atomic / device accesses (2); a branch resolving in every cycle of a wrong-path page walk (3) | 11 | pass |
 | Random programs vs reference ISS (incl. cache misses, AMOs, LR/SC, explicit RVC) | 40 | pass |
 | Random programs with random timer/software/external interrupts | 20 | pass |
@@ -85,14 +89,20 @@ instruction is compared with the reference ISS (see Verification).
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
 | Out-of-order core only: timing, 12 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 31 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
-| C benchmarks (2 ISAs × 2 memory latencies, and memory kernels on a slow memory; checksums + instruction counts vs ISS) | 5 | pass |
+| FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 34 | pass |
+| Random programs with FP: plain, paged, with interrupts | 80 | pass |
+| FP in each core's pipeline: late results, wrong paths, the shared write port, timing | 6 in-order, 8 out-of-order | pass |
+| C benchmarks (2 ISAs × 2 memory latencies, branch-heavy kernels, and memory kernels on a slow memory; checksums + instruction counts vs ISS) | 6 | pass |
 | riscv-tests `p` env: `rv64ui` `rv64um` `rv64ua` `rv64uc` `rv64mi` `rv64si` `rv64uzba` `rv64uzbb` `rv64uzbs` | 149 (+3 skipped) | pass |
 | riscv-tests `v` env (Sv39, demand paging): the 7 user suites | 127 (+1 skipped) | pass |
+| riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
-| Mutation check | 320/320 bugs caught (99 in the out-of-order modules) | |
+| riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
+| Mutation check | 528/528 bugs caught (139 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
-  out-of-order core, and the other way round (24 tests there, 31 here).
+  out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
+  Berkeley TestFloat needs its generator (`TESTFLOAT_GEN`), else 38 tests are skipped.
 - **Memory latency:** correctness tests run with a random 0–6 cycle wait
   before every AXI handshake (seeded per test); some add a fixed 10-40.
 - **Configurations:** the out-of-order core also passes random, paged,
@@ -125,9 +135,28 @@ zero-wait memory. Cycles:
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup |
 |---|---:|---:|---:|---:|---:|
 | matmul 16×16 | 31735 | 1.01 | 17371 | 1.85 | 1.83x |
-| quicksort 512 | 57121 | 1.03 | 48825 | 1.20 | 1.17x |
-| CRC32 2 KiB | 98334 | 1.54 | 90141 | 1.68 | 1.09x |
-| sieve 4096 | 57099 | 1.20 | 38764 | 1.76 | 1.47x |
+| quicksort 512 | 53480 | 1.10 | 45177 | 1.30 | 1.18x |
+| CRC32 2 KiB | 98330 | 1.54 | 90137 | 1.68 | 1.09x |
+| sieve 4096 | 56356 | 1.21 | 37847 | 1.81 | 1.49x |
+
+Branch-heavy kernels (`bench/branchbench.c`). "gshare" is the predictor before: one branch
+per block, 256 counters, the last target for indirect jumps:
+
+| Kernel | In-order | with gshare | Out-of-order | with gshare |
+|---|---:|---:|---:|---:|
+| lexer | 17576 | 19630 | 14745 | 17255 |
+| interpreter | 29074 | 33882 | 22484 | 27293 |
+| binary search | 43762 | 45220 | 37430 | 39405 |
+| binary tree | 20316 | 22149 | 14853 | 17203 |
+| recursion | 11450 | 11507 | 8707 | 8743 |
+| string match | 29361 | 29857 | 19818 | 20493 |
+| LZ decoder | 44655 | 45054 | 31464 | 31899 |
+| small calls | 8522 | 14241 | 7310 | 13049 |
+| mispredicts, whole program | 10207 | 18890 | 10677 | 20057 |
+
+Real programs: an Ubuntu 24.04 session (boot, `perl`, `dpkg`, `apt`, `sha256sum`) takes 320 M cycles
+in order and 286 M out of order (IPC 0.82 and 0.93). That is much less of a lead than above:
+the 4 KiB caches are small for it, the I$ most of all (see `docs/HANDOFF.md`).
 
 Memory kernels (`bench/membench.c`: arrays larger than the D$, 30 cycles
 before each read reaches the bus):
@@ -135,11 +164,11 @@ before each read reaches the bus):
 | Kernel | v6 (blocking cache) | In-order | Out-of-order | Speedup |
 |---|---:|---:|---:|---:|
 | triad | 95945 | 38842 | 25881 | 1.50x |
-| copy | 67663 | 25811 | 21202 | 1.22x |
-| stride | 23984 | 11044 | 5932 | 1.86x |
+| copy | 67663 | 25787 | 21202 | 1.22x |
+| stride | 23984 | 11020 | 5945 | 1.85x |
 | chase | 36918 | 34085 | 34930 | 0.98x |
-| update | 70265 | 39968 | 27818 | 1.44x |
-| histogram | - | 35099 | 24855 | 1.41x |
+| update | 70265 | 39940 | 27813 | 1.44x |
+| histogram | - | 35084 | 24855 | 1.41x |
 | scatter | - | 78000 | 77854 | 1.00x |
 
 - The in-order core gains nothing on cached code from the new memory pipe,
@@ -161,7 +190,7 @@ before each read reaches the bus):
           +-------------+   +---------+   +-------------+   +-------+   +--------+   +------+
    PC --> | IF          |-->| parcel  |-->| EX lane 0   |-->| M1    |-->| M2     |-->| WB   |
           | I$ 8B block |   | buffer  |   |    lane 1   |   | D$ hit|   | D$ miss|   | 2 wr |
-          | BTB/gshare/ |   | ID:     |   | (ALU only)  |   | MUL   |   | AMO    |   |      |
+          | BTB, dir.,  |   | ID:     |   | (ALU only)  |   | MUL   |   | AMO    |   |      |
           | RAS, I-TLB  |   | align,  |   | DIV, CSR    |   |       |   | ld aln |   |      |
           |             |   | expand, |   | D-TLB, PTW  |   |       |   |        |   |      |
           |             |   | issue   |   | commit point|   |       |   |        |   |      |
@@ -248,10 +277,30 @@ before each read reaches the bus):
   has to redirect (a stale prediction on it, or on lane 1 beside it) does it wait a
   cycle.
 
+### Predictor
+Looked up by the address of the 8-byte block that is being fetched, before any
+instruction is known. All tables are LUT-RAM (read in the same cycle).
+
+| Table | Size | What for |
+|---|---|---|
+| BTB | 128 sets x 2 ways | where in the block a branch or jump is, its length, kind and target. Two per block |
+| bimodal, gshare, chooser | 3 x 1024 x 2 bits for each way | taken or not: by address, by address ^ history, and which of the two to believe |
+| indirect targets | 256, 8-bit tag | target of an indirect jump or call, by address ^ history. A miss uses the BTB's (last) target |
+| return stack | 4 | target of a return |
+
+- The first entry at or after the fetch address that is a jump, or a branch predicted
+  taken, ends the fetch group.
+- **History** is 12 bits: one per fetch group that holds a branch the BTB knows (did the
+  group end with a taken one?), and 3 bits of the target of each indirect jump. The last is
+  what makes an interpreter's dispatch jump predictable.
+- `auipc ra` + `jalr ra, ra` is a direct call with one target, so it uses the BTB and leaves
+  the history alone. Real programs are full of them.
+- A branch gets an entry when it is first taken. Until then it is predicted not taken
+  and trains nothing.
+
 ### Predictor state and checkpoints
 - Global history and the return stack are purely speculative: they advance as
-  groups are fetched. History gets one bit per conditional branch the BTB
-  knows (its predicted direction).
+  groups are fetched.
 - Each fetch group takes a **checkpoint** of the state before it: history,
   return-stack pointer, count and top entry. Instructions carry only the
   checkpoint's index and an "after" bit (they follow the group's
@@ -361,9 +410,10 @@ the cache itself.
 
 | CSR | Behaviour |
 |---|---|
-| `misa` | `0x8000_0000_0014_1107` (RV64 I M A B C S U); writes ignored |
+| `misa` | `0x8000_0000_0014_112F` (RV64 I M A B C D F S U; `...1107` without F and D); writes ignored |
 | `mvendorid` `marchid` `mimpid` `mhartid` `mconfigptr` | read-only 0 |
-| `mstatus` / `sstatus` | SIE MIE SPIE MPIE SPP MPP MPRV SUM MXR TVM TW TSR writable (MPP = 2 becomes U); UXL = SXL = 2; FS/VS/XS/SD/UBE 0 |
+| `mstatus` / `sstatus` | SIE MIE SPIE MPIE SPP MPP MPRV SUM MXR TVM TW TSR writable (MPP = 2 becomes U); FS writable, SD = FS is Dirty; UXL = SXL = 2; VS/XS/UBE 0 |
+| `fflags`, `frm`, `fcsr` | exist while FS isn't Off |
 | `medeleg` / `mideleg` | causes 0–9, 12, 13, 15 / SSI, STI, SEI |
 | `mie` `mip` / `sie` `sip` | MSIP, MTIP, MEIP live from the SoC; SSIP, STIP, SEIP software-written (SSIP also via `sip` when delegated) |
 | `mtvec` `stvec` | direct mode only; `mtvec` resets to `0x8000_0000` |
@@ -412,13 +462,15 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_ooo_rename.sv`, `rv64_ooo_prf.sv`, `rv64_ooo_iq.sv` | rename tables + free list + checkpoints, physical registers, issue queue |
 | `rtl/rv64_ooo_lsu.sv` | out-of-order core's memory pipe: AGU, D-TLB, store queue, load-miss queue |
 | `rtl/rv64_biu.sv` | cache requests → AXI4 master, several reads in flight |
-| `rtl/rv64_bpu.sv` | block-indexed BTB, gshare, speculative history and RAS, checkpoints |
+| `rtl/rv64_bpu.sv` | branch predictor: BTB, direction tables, indirect targets, speculative history and return stack, checkpoints |
 | `rtl/rv64_regfile.sv` | 4R/2W LVT register file |
 | `rtl/rv64_forward_unit.sv` | one operand's 6-source forwarding mux |
 | `rtl/rv64_alu.sv` | RV64I + Zba/Zbb/Zbs ALU incl. `*W` / `.uw` forms (both lanes) |
 | `rtl/rv64_decoder.sv`, `rv64_imm_gen.sv`, `rv64_branch_unit.sv`, `rv64_lsu.sv` | datapath pieces |
 | `rtl/rv64_mul.sv`, `rv64_div.sv`, `rv64_csr.sv`, `rv64_clint.sv` | M extension, CSRs and privilege state, CLINT |
 | `rtl/rv64_axi_xbar.sv`, `rv64_axi_regs.sv` | 1→3 interconnect, AXI→register adapter |
+| `rtl/rv64_uart.sv`, `rv64_plic.sv` | 16550-compatible UART (registers and FIFOs), interrupt controller |
+| `linux/` | builds and boots Linux on the simulated SoC |
 | `rtl/rv64_axi_mem_sim.sv` | simulation RAM: random latency (`+mem_maxlat`, `+mem_minlat`, `+mem_seed`), 4 overlapping reads |
 | `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule |
 | `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS` parameters) |
@@ -436,8 +488,29 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `0xF000_0000` | W | TOHOST (low word): 1 = pass, `(n<<1)\|1` = failed test *n*; ends simulation |
 | `0xF000_0008` | W | SIGOUT (low word): each word written is streamed to the testbench |
 | `0xF000_0010` | W | IRQACK: tells the testbench's interrupt source to drop `ext_irq` |
+| `0xF000_1000` + 8 r | RW | UART register r (low byte), 16550 layout |
+| `0xF400_0000` ... | RW | PLIC, standard layout, 32-bit accesses. Source 1 is the UART; context 0 is M, 1 is S |
 
 Physical addresses are 32 bits.
+
+### Floating point (F and D)
+- `rv64_fpu` does everything but divide and square root: one operation per cycle, 5 cycles
+  each, never stalls. All of it goes through one fused multiply-add datapath with
+  subnormals in full, all rounding modes and flags, and NaN boxing. `rv64_fdivsqrt` is
+  iterative: 32 cycles for a double, 17 for a single, 2 for special cases.
+- **In-order core** (`rv64_fpipe`): an FP instruction goes through lane 0 and commits in EX like
+  any other; its result comes later. A scoreboard of the f registers holds an instruction
+  in ID while it reads or writes one that is on its way: 6 cycles from an operation to
+  one that depends on it. Results for x registers (compares, moves, conversions) are
+  written like the data of a missed load, and only after everything older has passed M2.
+- **Out-of-order core**: x and f registers are renamed onto one set of physical registers.
+  FP issues through port 0. See `docs/ooo.md`.
+- An FP exception never traps: it sets a flag. CSR instructions wait until all older flags
+  have arrived.
+- **`mstatus.FS`** becomes Dirty when an f register is written, when a flag is raised, and by
+  any write to `fflags` / `frm` / `fcsr`. While it is Off, every FP instruction and FP CSR is
+  illegal. So is a reserved rounding mode, static or in `frm`, even where nothing is rounded.
+- Misaligned FP loads and stores trap, like the integer ones.
 
 ## Verification
 
@@ -468,6 +541,15 @@ Reads of CSRs the ISS can't model exactly (`cycle`/`mcycle`, `time`,
 computed from them are still checked. A load that completes after it left
 the pipe is logged with its late value. AMO and SC writes are checked like
 stores. The `retire_*` debug ports are unconnected in the FPGA top and synthesise away.
+
+**Floating point.** `tests/common/softfloat.py` is the reference: IEEE 754 on exact Python
+integers. It agrees with Berkeley TestFloat on 104 million vectors (every operation, format and
+rounding mode, results and flags), and the ISS with it on riscv-tests `rv64uf` / `rv64ud`,
+riscv-arch-test's 316 F and D tests, and QEMU on 523 whole programs. The commit checker then
+compares each FP instruction's result, NaN box and flags with the RTL's. A core says in `misa`
+whether it has F and D; the FP tests are skipped if not (`FPU_ISS_ONLY=1` runs them on the ISS alone).
+QEMU 8.2 differs in one rule: it leaves FS alone when an instruction that writes an x register
+raises a flag.
 
 **Predictor checkpoints.** A wrong recovery only costs cycles, so no program
 result shows it. Two checks look at the state itself:
@@ -572,7 +654,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 320 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 528 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
@@ -609,10 +691,11 @@ From v6:
 
 ## Limitations / possible next steps
 
-* Not yet booted Linux: needs an SBI firmware (OpenSBI), a device tree,
-  a UART and more RAM in the SoC; Sstc or an SBI timer path; and ideally
-  hardware A/D updates (Svadu) for speed.
-* No F/D: a standard Linux userland (rv64gc) needs them.
+* Linux boots in simulation (`linux/README.md`). Missing for more: storage and network
+  devices, and caches that notice what a device writes (`FENCE` does nothing yet, as there
+  is no other bus master); for speed Sstc and hardware A/D updates (Svadu).
+* Floating point: one operation at a time issues, divide and square root are iterative (two
+  bits per cycle), and nothing is forwarded from inside the FP pipe.
 * 0 PMP entries (OpenSBI works without them, but warns); no ASIDs; no
   debug triggers; no Zcb/Zbc/Zbkb.
 * A page walk is serial (no PTE cache, no prefetch).
@@ -621,6 +704,7 @@ From v6:
 * Out-of-order core: CSR accesses serialise, one dirty line is written back at
   a time, and the issue queue and register file are written for
   clarity rather than FPGA speed. Next steps are in `docs/ooo.md`.
-* The BTB holds one taken branch per 8-byte block.
+* The BTB holds two branches or jumps per 8-byte block. Direct jumps are only predicted
+  once they are in it; decode could redirect the others.
 * FPGA numbers in `fpga/README.md` are still from v4 (RV32, no MMU). The FPGA
   top takes either core (`OOO` parameter).

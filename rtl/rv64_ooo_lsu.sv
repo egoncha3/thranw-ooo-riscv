@@ -46,8 +46,9 @@ module rv64_ooo_lsu
   parameter int LMQ   = 8,
   parameter int IQ    = 16,                      // issue-queue entries
   parameter int MSHRS = 4,
+  parameter int NA    = 32,                      // architectural registers
   parameter int RW    = $clog2(ROB),             // (derived)
-  parameter int PW    = $clog2(32 + ROB),
+  parameter int PW    = $clog2(NA + ROB),
   parameter int SW    = $clog2(SQ),
   parameter int IXW   = $clog2(IQ),
   parameter int LW    = $clog2(LMQ),
@@ -91,6 +92,7 @@ module rv64_ooo_lsu
   input  logic          i_op2_ld,
   input  logic [63:0]   i_imm,
   input  logic [2:0]    i_funct3,
+  input  logic          i_box,                   // FLW: NaN-box the word
   input  logic          i_we,                    // store, SC, AMO
   input  logic          i_amo,
   input  logic [4:0]    i_amo_op,
@@ -177,6 +179,7 @@ module rv64_ooo_lsu
   input  logic [63:0]            rd_data,
   output logic                   ur_req,
   output logic [31:0]            ur_addr,
+  output logic [7:0]             ur_be,
   input  logic                   ur_valid,
   output logic                   wr_req,
   output logic                   wr_burst,
@@ -196,7 +199,7 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_old, a_retry;
+  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_old, a_retry, a_box;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
   logic [4:0]    a_amo_op;
@@ -292,7 +295,7 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       a_v <= 1'b0;  a_rob <= '0;  a_d <= '0;  a_op1 <= 64'b0;  a_op2 <= 64'b0;  a_imm <= 64'b0;
       a_op1_ld <= 1'b0;  a_op2_ld <= 1'b0;  a_f3 <= 3'd0;  a_we <= 1'b0;  a_amo <= 1'b0;
-      a_amo_op <= 5'd0;  a_sq <= '0;  a_ix <= '0;
+      a_amo_op <= 5'd0;  a_sq <= '0;  a_ix <= '0;  a_box <= 1'b0;
     end else if (i_valid) begin                  // (the issue queue has applied the squash)
       a_v      <= 1'b1;
       a_rob    <= i_rob;
@@ -304,6 +307,7 @@ module rv64_ooo_lsu
       a_ix     <= i_ix;
       a_imm    <= i_imm;
       a_f3     <= i_funct3;
+      a_box    <= i_box;
       a_we     <= i_we;
       a_amo    <= i_amo;
       a_amo_op <= i_amo_op;
@@ -392,7 +396,7 @@ module rv64_ooo_lsu
   end
 
   // =============================================================== lookup
-  logic          m1_v, m1_ptw, m1_kill, m1_acc, m1_retry;
+  logic          m1_v, m1_ptw, m1_kill, m1_acc, m1_retry, m1_box;
   logic [IXW-1:0] m1_ix;
   logic [RW-1:0]    m1_rob, m1_age;
   logic [PW-1:0]    m1_d;
@@ -418,12 +422,14 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       m1_v <= 1'b0;  m1_ptw <= 1'b0;  m1_rob <= '0;  m1_d <= '0;  m1_f3 <= 3'd0;
       m1_addr <= 32'b0;  m1_be <= 8'b0;  m1_sq <= '0;  m1_ix <= '0;
+      m1_box <= 1'b0;
     end else if (pt_ack) begin
-      m1_v <= 1'b1;  m1_ptw <= 1'b1;  m1_d <= '0;  m1_f3 <= F3_D;
+      m1_v <= 1'b1;  m1_ptw <= 1'b1;  m1_d <= '0;  m1_f3 <= F3_D;  m1_box <= 1'b0;
       m1_addr <= pt_addr;  m1_be <= 8'hFF;
     end else if (a_go_ld) begin
       m1_v <= 1'b1;  m1_ptw <= 1'b0;  m1_rob <= a_rob;  m1_d <= a_d;  m1_f3 <= a_f3;
       m1_addr <= pa;  m1_be <= a_be;  m1_sq <= a_sq;  m1_ix <= a_ix;
+      m1_box <= a_box;
     end else if (m1_acc || m1_kill || m1_retry) begin
       m1_v <= 1'b0;
     end
@@ -564,7 +570,7 @@ module rv64_ooo_lsu
   end
 
   // ====================================================== load-miss queue
-  logic [LMQ-1:0]           q_v, q_got, q_ptw, q_young;
+  logic [LMQ-1:0]           q_v, q_got, q_ptw, q_young, q_box;
   logic [LMQ-1:0][MW-1:0]   q_mshr;
   logic [LMQ-1:0][1:0]      q_beat;
   logic [LMQ-1:0][7:0]      q_mask;
@@ -595,6 +601,7 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       q_v <= '0;  q_got <= '0;  q_ptw <= '0;  q_mshr <= '0;  q_beat <= '0;  q_mask <= '0;
       q_data <= '0;  q_rob <= '0;  q_d <= '0;  q_f3 <= '0;  q_lo <= '0;
+      q_box <= '0;
     end else begin
       for (int i = 0; i < LMQ; i++) begin
         if (q_v[i] && !q_got[i] && fl_v && fl_mshr == q_mshr[i] && fl_beat == q_beat[i]) begin
@@ -615,13 +622,14 @@ module rv64_ooo_lsu
         q_rob[q_free]  <= m1_rob;
         q_d[q_free]    <= m1_d;
         q_f3[q_free]   <= m1_f3;
+        q_box[q_free]  <= m1_box;
         q_lo[q_free]   <= m1_addr[2:0];
       end
     end
   end
 
   // ================================================================ align
-  logic        m2_v, m2_ptw;
+  logic        m2_v, m2_ptw, m2_box;
   logic [RW-1:0]  m2_rob;
   logic [PW-1:0]  m2_d;
   logic [2:0]  m2_f3, m2_lo;
@@ -631,29 +639,33 @@ module rv64_ooo_lsu
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       m2_v <= 1'b0;  m2_ptw <= 1'b0;  m2_rob <= '0;  m2_d <= '0;  m2_f3 <= 3'd0;
-      m2_lo <= 3'd0;  m2_dw <= 64'b0;
+      m2_lo <= 3'd0;  m2_dw <= 64'b0;  m2_box <= 1'b0;
     end else if (sp_ld) begin                    // (the lookup stage is empty)
       m2_v  <= 1'b1;   m2_ptw <= 1'b0;   m2_rob <= a_rob;  m2_d <= a_d;  m2_f3 <= a_f3;
-      m2_lo <= va[2:0];  m2_dw <= sp_rdata;
+      m2_lo <= va[2:0];  m2_dw <= sp_rdata;  m2_box <= a_box;
     end else begin
       m2_v   <= m1_v && !m1_kill && lk_hit;
       m2_ptw <= m1_ptw;
       m2_rob <= m1_rob;
       m2_d   <= m1_d;
       m2_f3  <= m1_f3;
+      m2_box <= m1_box;
       m2_lo  <= m1_addr[2:0];
       m2_dw  <= merge(dc_data, fw_data, fw_mask);
     end
   end
 
+  logic [63:0] al_hit, al_late;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [63:0] al_u0, al_u1;
   logic [7:0]  al_u2, al_u3;
   /* verilator lint_on UNUSEDSIGNAL */
   rv64_lsu u_align (.funct3 (m2_f3), .addr_lo (m2_lo), .store_data (64'b0), .wdata (al_u0),
-                    .be (al_u2), .rdata (m2_dw), .load_data (ld_val));
+                    .be (al_u2), .rdata (m2_dw), .load_data (al_hit));
   rv64_lsu u_align_late (.funct3 (q_f3[late]), .addr_lo (q_lo[late]), .store_data (64'b0),
-                         .wdata (al_u1), .be (al_u3), .rdata (q_data[late]), .load_data (late_val));
+                         .wdata (al_u1), .be (al_u3), .rdata (q_data[late]), .load_data (al_late));
+  assign ld_val   = {m2_box      ? 32'hFFFF_FFFF : al_hit[63:32],  al_hit[31:0]};
+  assign late_val = {q_box[late] ? 32'hFFFF_FFFF : al_late[63:32], al_late[31:0]};
 
   // Write-back: a hit, else a late load. PTE reads go to the walker instead.
   logic m2_reg, late_ptw;
@@ -704,6 +716,7 @@ module rv64_ooo_lsu
   end
 
   assign ur_addr = pa;
+  assign ur_be   = a_be;
   assign tr_addr = {{sq_addr[cx1], 3'b000}, {sq_addr[cx0], 3'b000}};
   assign tr_be   = {sq_be[cx1],   sq_be[cx0]};
   assign tr_data = {sq_data[cx1], sq_data[cx0]};

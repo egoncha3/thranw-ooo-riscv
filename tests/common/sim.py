@@ -2,6 +2,7 @@
 
 SIM=verilator (default) or SIM=icarus selects the simulator.
 MUL_LATENCY=2 (default) or 1 selects the core's multiplier configuration.
+FPU=0 builds the cores without F and D.
 CORE=inorder (default) or ooo selects the core; ROB=32 (default) sets the
 out-of-order core's reorder buffer (16, 32, 64, ...).
 BP_CKPTS=16 (default; 32 for the out-of-order core), or a smaller power of two >= 4, sets the number of
@@ -35,7 +36,8 @@ BP_CKPTS_DEFAULT = 32 if OOO else 16
 BP_CKPTS = int(os.environ.get("BP_CKPTS", BP_CKPTS_DEFAULT))
 assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be inorder or ooo"
 ROB = int(os.environ.get("ROB", "32"))
-SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
+FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and D
+SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
            + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}"))
 
 RTL_FILES = [RTL / f for f in (
@@ -60,6 +62,12 @@ RTL_FILES = [RTL / f for f in (
     "rv64_ptw.sv",
     "rv64_fetch.sv",
     "rv64_biu.sv",
+    "rv64_fpu_pkg.sv",
+    "rv64_fpu_unpack.sv",
+    "rv64_fpu_round.sv",
+    "rv64_fpu.sv",
+    "rv64_fdivsqrt.sv",
+    "rv64_fpipe.sv",
     "rv64_core.sv",
     "rv64_ooo_rename.sv",
     "rv64_ooo_prf.sv",
@@ -69,6 +77,8 @@ RTL_FILES = [RTL / f for f in (
     "rv64_clint.sv",
     "rv64_axi_regs.sv",
     "rv64_axi_xbar.sv",
+    "rv64_uart.sv",
+    "rv64_plic.sv",
     "rv64_axi_check.sv",
     "rv64_axi_mem_sim.sv",
     "rv64_soc.sv"
@@ -86,14 +96,18 @@ def _build_args() -> list[str]:
     return []
 
 
+def _name(toplevel: str, params: tuple[tuple[str, int], ...]) -> str:
+    return "_".join([toplevel, *(f"{k}{v}" for k, v in params)])
+
+
 @lru_cache(maxsize=None)
-def build(toplevel: str):
-    """Compile the RTL for `toplevel` once per Python process."""
+def build(toplevel: str, params: tuple[tuple[str, int], ...] = ()):
+    """Compile the RTL for `toplevel` (with these parameters) once per Python process."""
     runner = get_runner(SIM)
-    build_dir = BUILD / SIM_TAG / toplevel
+    build_dir = BUILD / SIM_TAG / _name(toplevel, params)
     build_dir.mkdir(parents=True, exist_ok=True)
     # Lock so parallel pytest-xdist workers don't compile into the same dir
-    with open(build_dir.parent / f".{toplevel}.lock", "w") as lock:
+    with open(build_dir.parent / f".{build_dir.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         runner.build(
             sources=RTL_FILES,
@@ -101,7 +115,7 @@ def build(toplevel: str):
             build_dir=build_dir,
             build_args=_build_args(),
             parameters={"MUL_LATENCY": MUL_LATENCY, "BP_CKPTS": BP_CKPTS,
-                        "OOO": int(OOO), "ROB": ROB} if toplevel == "rv64_soc" else {},
+                        "OOO": int(OOO), "ROB": ROB, "FPU": FPU} if toplevel == "rv64_soc" else dict(params),
             timescale=("1ns", "1ps"),
             waves=WAVES,
             always=False,
@@ -111,8 +125,8 @@ def build(toplevel: str):
 
 def run_test(toplevel: str, test_module: str, test_dir: Path,
              plusargs: list[str] = (), extra_env: dict[str, str] | None = None,
-             test_filter: str | None = None) -> None:
-    runner = build(toplevel)
+             test_filter: str | None = None, params: tuple[tuple[str, int], ...] = ()) -> None:
+    runner = build(toplevel, params)
     test_dir.mkdir(parents=True, exist_ok=True)
     env = {"PYTHONPATH": os.pathsep.join(
         [str(COMMON), str(ROOT / "tests" / "unit"), os.environ.get("PYTHONPATH", "")])}
@@ -122,7 +136,7 @@ def run_test(toplevel: str, test_module: str, test_dir: Path,
             test_module=test_module,
             hdl_toplevel=toplevel,
             test_filter=test_filter,
-            build_dir=BUILD / SIM_TAG / toplevel,
+            build_dir=BUILD / SIM_TAG / _name(toplevel, params),
             test_dir=test_dir,
             plusargs=list(plusargs),
             extra_env=env,

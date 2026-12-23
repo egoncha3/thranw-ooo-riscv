@@ -1,0 +1,75 @@
+// sim_main.cpp - runs rv64_soc as a computer: UART on the terminal, no test bench
+//
+//   Vsoc +hex=image.hex [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+quiet]
+//
+// Ends when the program writes TOHOST, after +max cycles, or when nothing has
+// committed for 200000 cycles (a hang; prints the last instructions).
+// +type is typed on the UART (\n for enter) each time +after has been printed.
+
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include "Vrv64_soc.h"
+#include "verilated.h"
+
+static std::string arg(const char* name, const char* dflt) {
+    const char* m = Verilated::commandArgsPlusMatch(name);
+    return *m ? std::string(m + 1 + strlen(name)) : std::string(dflt);
+}
+
+static volatile sig_atomic_t poke = 0;       // kill -USR1: print the cycle count and the last PCs
+
+int main(int argc, char** argv) {
+    Verilated::commandArgs(argc, argv);
+    Vrv64_soc* top = new Vrv64_soc;
+    const uint64_t max = strtoull(arg("max=", "2000000000").c_str(), nullptr, 0);
+    std::string type, raw = arg("type=", ""), after = arg("after=", "# "), seen;
+    for (size_t i = 0; i < raw.size(); i++)
+        if (raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == 'n') { type += '\n'; i++; } else type += raw[i];
+    size_t typed = 0; bool typing = false;
+    uint64_t cyc = 0, insts = 0, last = 0, traps = 0, miss = 0, hist[16] = {0}; unsigned h = 0;
+    uint64_t rx_at = 0;
+    auto t0 = std::chrono::steady_clock::now();
+    const char* why = "cycle limit";
+
+    signal(SIGUSR1, [](int) { poke = 1; });
+    top->clk = 0; top->rst_n = 0; top->ext_irq = 0; top->uart_rx_valid = 0;
+    for (int i = 0; i < 10; i++) { top->clk ^= 1; top->eval(); }
+    top->rst_n = 1;
+    while (cyc < max) {
+        top->clk = 0;
+        top->uart_rx_valid = 0;
+        if (typing && cyc >= rx_at && typed < type.size()) {
+            top->uart_rx_valid = 1; top->uart_rx_data = type[typed++]; rx_at = cyc + 900;     // 115200 baud at 10 MHz
+            if (type[typed - 1] == '\n') typing = false;         // one line per prompt
+        }
+        top->eval();
+        top->clk = 1; top->eval(); cyc++;
+        if (top->retire_valid) { insts++; last = cyc; hist[h++ & 15] = top->retire_pc; }
+        if (top->retire_valid1) insts++;
+        traps += top->trap_valid; miss += top->bp_mispredict;
+        if (poke) {
+            poke = 0; fprintf(stderr, "\n[cycle %llu, %llu instructions, time %llu]", (unsigned long long)cyc, (unsigned long long)insts, (unsigned long long)(cyc - last));
+            for (int i = 0; i < 16; i++) fprintf(stderr, " %llx", (unsigned long long)hist[(h + i) & 15]);
+            fprintf(stderr, "\n");
+        }
+        if (top->uart_tx_valid) {
+            char c = top->uart_tx_data;
+            putchar(c); fflush(stdout);
+            seen += c; if (seen.size() > after.size()) seen.erase(0, 1);
+            if (seen == after && typed < type.size()) { typing = true; rx_at = cyc + 20000; seen.clear(); }
+        }
+        if (top->tohost_valid) { why = top->tohost_data == 1 ? "TOHOST: 1" : "TOHOST: error"; break; }
+        if (cyc - last > 200000 && !getenv("NOHANG")) { why = "HANG: nothing committed for 200000 cycles"; break; }
+    }
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    printf("\n--- %s after %llu cycles, %llu instructions (IPC %.2f), %llu traps, %llu mispredicts; %.0f s, %.0f kHz\n", why,
+           (unsigned long long)cyc, (unsigned long long)insts, double(insts) / cyc, (unsigned long long)traps,
+           (unsigned long long)miss, s, cyc / s / 1000);
+    if (strncmp(why, "TOHOST: 1", 9)) { printf("last pcs:"); for (int i = 0; i < 16; i++) printf(" %llx", (unsigned long long)hist[(h + i) & 15]); puts(""); }
+    top->final(); delete top;
+    return strcmp(why, "TOHOST: 1") != 0;
+}

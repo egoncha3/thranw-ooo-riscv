@@ -14,7 +14,9 @@
 // write response has arrived. The D$ never reads a line whose write-back is
 // still in flight, so reads and writes need no ordering here.
 //
-// AXI4: INCR bursts, 64-bit data, AxSIZE = 3. Error responses are ignored.
+// AXI4: INCR bursts, 64-bit data. AxSIZE = 3, but an uncached read has the size of the
+// load: the register beside the one it wants may change when read. (Uncached writes say so
+// with their strobes.) Error responses are ignored.
 
 module rv64_biu #(
   parameter int MSHRS = 2,
@@ -33,9 +35,8 @@ module rv64_biu #(
 
   // Uncached read: level request until u_rvalid
   input  logic         u_req,
-  /* verilator lint_off UNUSEDSIGNAL */          // doubleword aligned
   input  logic [31:0]  u_addr,
-  /* verilator lint_on UNUSEDSIGNAL */
+  input  logic [7:0]   u_be,                     // the bytes it wants
   output logic         u_rvalid,
 
   // D$ writes: level request until w_ack; w_data for beat w_beat
@@ -104,7 +105,6 @@ module rv64_biu #(
 
   assign m_axi_awid    = 4'd0;
   assign m_axi_awsize  = 3'd3;
-  assign m_axi_arsize  = 3'd3;
   assign m_axi_awburst = 2'b01;           // INCR
   assign m_axi_arburst = 2'b01;
   assign m_axi_awcache = 4'b0011;
@@ -130,8 +130,13 @@ module rv64_biu #(
 
   assign m_axi_arvalid = pick_v;
   assign m_axi_arid    = pick;
+  logic [3:0] u_half;
+  assign u_half        = u_be[3:0] | u_be[7:4];
+  assign m_axi_arsize  = (pick != ID_U || u_be == 8'hFF)      ? 3'd3 :
+                         (u_half == 4'hF)                     ? 3'd2 :
+                         (u_half == 4'h3 || u_half == 4'hC)   ? 3'd1 : 3'd0;
   assign m_axi_arlen   = (pick == ID_U) ? 8'd0 : 8'd3;
-  assign m_axi_araddr  = (pick == ID_U) ? {u_addr[31:3], 3'b0} :
+  assign m_axi_araddr  = (pick == ID_U) ? u_addr :
                          (pick == ID_I) ? {i_addr[31:5], 5'b0} : d_addr[pick[MW-1:0]];
 
   for (genvar g = 0; g < MSHRS; g++) begin : g_sent

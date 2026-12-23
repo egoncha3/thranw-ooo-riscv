@@ -4,10 +4,14 @@ Every 16-bit value whose low bits are not 2'b11 is applied; the RTL must
 produce the ISS expansion, or 32'h0 where the ISS says illegal/reserved.
 """
 
+import os
+
 import cocotb
 from cocotb.triggers import Timer
 
 from iss import rvc_expand
+
+FPU = os.environ.get("RVC_FPU") == "1"
 
 
 @cocotb.test()
@@ -19,7 +23,7 @@ async def rvc_exhaustive(dut):
         dut.c.value = c
         await Timer(1, unit="ns")
         got = int(dut.inst.value)
-        exp = rvc_expand(c)
+        exp = rvc_expand(c, FPU)
         exp = 0 if exp is None else exp
         assert got == exp, f"c={c:#06x}: rtl {got:#010x}, iss {exp:#010x}"
         checked += 1

@@ -37,6 +37,12 @@ EVENTS = [
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
 ]
+FP_EVENTS = [                          # with F and D, in programs that use them
+    "mispredict squashes FP operation", "mispredict squashes FP divide", "flush squashes FP operation",
+    "MUL held back for an FP result", "FP divide waits for write port", "FP divide waits for FP divide",
+    "FP result and FP dispatch in one cycle", "five FP operations in flight", "third operand from load align stage",
+    "two FP instructions committed", "FP flags of both lanes",
+]
 
 
 def fields(v: int, w: int, n: int) -> list[int]:
@@ -54,10 +60,12 @@ async def monitor(dut, seen: Counter) -> None:
 
     ck_w, pw = len(c.q_ck.value) // 2, len(c.d_new.value) // 2
     n_rob = 1 << (len(c.rob_head.value) - 1)
-    n_phys = 32 + n_rob
+    n_arch = len(rn.rat.value) // pw   # 32, or 64 with floating point
+    n_phys = n_arch + n_rob
+    fp = c.g_fp if n_arch == 64 else None
     rob: deque = deque()               # [rob index, writes, rd, new, old, is_store, is_cf, resolved]
-    arat = list(range(32))
-    rat = list(range(32))
+    arat = list(range(n_arch))
+    rat = list(range(n_arch))
     expect_bp = None
     irq_bit = 1 << 63
 
@@ -68,8 +76,8 @@ async def monitor(dut, seen: Counter) -> None:
             continue
 
         # ---------------------------------------------------- check the state
-        assert fields(i(rn.arat), pw, 32) == arat, "architectural rename table"
-        assert fields(i(rn.rat), pw, 32) == rat, "rename table"
+        assert fields(i(rn.arat), pw, n_arch) == arat, "architectural rename table"
+        assert fields(i(rn.rat), pw, n_arch) == rat, "rename table"
         ring, free = fields(i(rn.ring), pw, n_rob), i(rn.free_cnt)
         head = i(rn.head)
         frees = [ring[(head + k) % n_rob] for k in range(free)]
@@ -141,6 +149,28 @@ async def monitor(dut, seen: Counter) -> None:
         seen["load-miss queue full"] += not i(lsu.lq_room)
         seen["TLB flush during a squashed walk"] += i(c.tlb_flush) and i(lsu.pt_busy)
 
+        if fp is not None:
+            fs_v, fs_rob = i(c.fs_v), fields(i(c.fs_rob), len(c.h0.value), 5)
+            in_pipe = [r for k, r in enumerate(fs_rob) if fs_v >> k & 1]
+            want_mul = i(iq.v) & i(iq.ready)
+            seen["five FP operations in flight"] += fs_v == 31
+            seen["MUL held back for an FP result"] += not i(c.mul_ok) and any(
+                want_mul >> k & 1 and i(c.pl_mul) >> r & 1
+                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+            seen["FP divide waits for FP divide"] += i(fp.fd_busy) and any(
+                want_mul >> k & 1 and i(c.pl_fdiv) >> r & 1
+                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+            seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
+            seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
+            seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)
+            seen["two FP instructions committed"] += commit == 3 and i(c.rb_fp) >> h0 & 1 and \
+                i(c.rb_fp) >> (h0 + 1) % n_rob & 1
+            seen["FP flags of both lanes"] += i(c.c_fl) & 31 != 0 and i(c.c_fl) >> 5 != 0
+            if kill:
+                seen["mispredict squashes FP operation"] += any(inside(r) for r in in_pipe)
+                seen["mispredict squashes FP divide"] += i(fp.fd_busy) and inside(i(c.fd_rob))
+            seen["flush squashes FP operation"] += flush and in_pipe != []
+        seen["illegal, predicted to jump"] += i(c.sy_trap) and i(c.sy_illegal) and i(c.sy_pt)
         if kill:
             seen["mispredict"] += 1
             seen["mispredict, older branch in flight"] += any(
@@ -170,7 +200,7 @@ async def monitor(dut, seen: Counter) -> None:
                 groups.check(pc, ck, after, "redirect")
             expect_bp = (groups.recovered(ck, after, None if not kill or flush else (
                 "branch" if i(c.x0_branch) else "jalr" if i(c.x0_jalr) else "jal",
-                i(c.x0_taken), i(c.x0_rd), i(c.x0_rs1))), f"recovery at pc={pc:#x}")
+                i(c.x0_taken), i(c.x0_rd), i(c.x0_rs1), i(c.x0_target))), f"recovery at pc={pc:#x}")
         for s in range(2):
             if fire >> s & 1:
                 groups.check(i(c.q_pc) >> (64 * s) & (1 << 64) - 1, fields(i(c.q_ck), ck_w, 2)[s],
@@ -203,7 +233,7 @@ async def monitor(dut, seen: Counter) -> None:
                 if e[1]:
                     rat[e[2]] = e[3]
         else:
-            rds, news, olds = (fields(i(h), w, 2) for h, w in ((c.d_rd, 5), (c.d_new, pw), (c.d_old, pw)))
+            rds, news, olds = (fields(i(h), w, 2) for h, w in ((c.d_ard, 6 if n_arch == 64 else 5), (c.d_new, pw), (c.d_old, pw)))
             we, st, cf, sy = i(c.d_rdwe), i(c.d_st), i(c.d_cf), i(c.d_sys)
             tail = i(c.rob_tail)
             for s in range(2):

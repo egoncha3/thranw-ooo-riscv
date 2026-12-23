@@ -1,6 +1,7 @@
 # RV64 CPU: in-order and out-of-order cores (SystemVerilog + cocotb)
 
-RV64IMAC + Zba/Zbb/Zbs, M/S/U, Sv39, caches, AXI4. `rtl/rv64_core.sv` is the
+RV64GC (IMAFDC) + Zba/Zbb/Zbs, M/S/U, Sv39, caches, AXI4; boots Linux and Ubuntu in
+simulation (`linux/README.md`). `rtl/rv64_core.sv` is the
 dual-issue in-order core (default); `rtl/rv64_ooo_core.sv` the out-of-order (OOO)
 one. They share fetch, predictor, decoder, ALUs, CSRs, MMU, D$ and bus unit.
 
@@ -23,9 +24,10 @@ CORE=ooo scripts/t.sh "wrong_path"         # the same on the OOO core
 make ; CORE=ooo make                       # full suites (first run fetches the test suites)
 python3 scripts/mutation_check.py --files rv64_ooo_lsu.sv    # injected bugs, one file
 make bench ; CORE=ooo make bench           # cycles per kernel
-make synth ; python3 fpga/synth.py --check # synthesis ; does Yosys accept it?
+make synth ; python3 fpga/synth.py --check # synthesis ; does Yosys accept it? (also --fpu)
+make linux-boot ; make ubuntu-boot         # needs `make linux` / `make ubuntu` once
 ```
-Useful variables: `CORE=ooo`, `ROB=16|32|64`, `BP_CKPTS=`, `MUL_LATENCY=1`,
+Useful variables: `CORE=ooo`, `FPU=0` (no F and D), `ROB=16|32|64`, `BP_CKPTS=`, `MUL_LATENCY=1`,
 `SIM=icarus`, `BP_CHECK=1` (OOO shadow model on every test), `OOO_PROFILE=1` (where
 dispatch slots go; `pytest -s`), `N_RANDOM= N_RANDOM_IRQ= N_RANDOM_PAGED= N_MEMORY=`,
 `RTL_DIR=`, `BUILD_DIR=`, `WAVES=1`.
@@ -53,7 +55,9 @@ The full mutation run and an Icarus subset are for milestones.
   genvar helpers. No package constants in port expressions. No function calls in
   important combinational logic.
 - **Yosys:** no `return` in functions; FSM state registers need
-  `(* fsm_encoding = "none" *)`.
+  `(* fsm_encoding = "none" *)`; no part-select of a packed array declared inside a
+  `generate` block (declare it at module level). Check with `python3 fpga/synth.py --check`,
+  with and without `--fpu`.
 - **OOO deadlocks:** only the oldest unfinished memory instruction may sit in the
   AGU or lookup stage waiting for something older. Everything else must retry.
 - **OOO speculation:** wrong-path or too-early work must not leave traces in the

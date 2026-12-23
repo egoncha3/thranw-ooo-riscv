@@ -15,11 +15,31 @@ interrupts).
 
 mcycle / mtime cannot match a pipeline; the ISS advances them by one per
 step and tests must not compare them.
+
+F and D (with the compressed C.FLD / C.FSD / C.FLDSP / C.FSDSP) exist only
+with RV64(..., fpu=True); without it nothing below behaves differently from
+a core without floating point. Choices the RTL has to share:
+  * the f registers and fcsr reset to 0 (undefined by the architecture:
+    programs should write them first);
+  * mstatus.FS resets to Off. With FS = Off every FP instruction, including
+    loads and stores, and every access to fflags / frm / fcsr is illegal
+    (before any address check);
+  * FS becomes Dirty when an instruction writes an f register, raises at
+    least one flag (even one that is already set), or is a CSR instruction
+    that writes fflags / frm / fcsr, whatever the value. Compares, moves to
+    x registers and stores that raise nothing leave it alone. SD = (FS = 3);
+  * frm holds all 3-bit values. An instruction with an rm field is illegal
+    for rm = 5 or 6, and for rm = 7 while frm is 5..7, also when it cannot
+    round (fcvt.d.s, fcvt.d.w), as the specification requires;
+  * misaligned FP loads and stores trap like integer ones.
+The commit log's FP part is described in commit_check.py.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+import softfloat as sf
 
 XLEN = 64
 MASK = (1 << 64) - 1
@@ -28,7 +48,10 @@ PA_BITS = 32                                         # physical address width
 TOHOST = 0xF000_0000                                 # low word of doubleword 0
 SIGOUT = 0xF000_0008                                 # low word of doubleword 1
 IRQACK = 0xF000_0010
+UART = 0xF000_1000                                   # 8 registers, 8 bytes apart
+PLIC = 0xF400_0000                                   # 64 MiB; source 1 is the UART
 MISA = (2 << 62) | 0x141107                          # MXL=2, I, M, A, B, C, S, U
+MISA_FD = 1 << 5 | 1 << 3                            # F, D (fpu=True)
 INT_BIT = 1 << 63
 
 CAUSE_FETCH_ACCESS = 1
@@ -59,6 +82,10 @@ MS_XL = (2 << 32) | (2 << 34)                        # UXL = SXL = 64 (read-only
 MSTATUS_W = (MS_SIE | MS_MIE | MS_SPIE | MS_MPIE | MS_SPP | MS_MPP | MS_MPRV | MS_SUM |
              MS_MXR | MS_TVM | MS_TW | MS_TSR)
 SSTATUS_W = MS_SIE | MS_SPIE | MS_SPP | MS_SUM | MS_MXR
+MS_FS = 3 << 13                                      # Off, Initial, Clean, Dirty (fpu=True)
+MS_SD = 1 << 63                                      # read-only: FS is Dirty
+FP_CSRS = (0x001, 0x002, 0x003)                      # fflags, frm, fcsr
+FP_BOX = 0xFFFF_FFFF << 32                           # a single in an f register: upper bits all 1
 MEDELEG_W = 0xB3FF                                   # not ecall-from-M (11)
 MIDELEG_W = 0x222                                    # SSI, STI, SEI
 MIE_W = 0xAAA
@@ -106,6 +133,89 @@ class IssResult:
     retired: int = 0           # instructions that completed (not trapped)
     regs: list[int] = field(default_factory=list)
     traps: list[tuple[int, int, int]] = field(default_factory=list)  # (pc, cause, tval)
+    fregs: list[int] = field(default_factory=list)                   # with fpu=True
+    fcsr: int = 0
+
+
+class Uart:
+    """rv64_uart.sv without its timing: bytes move at once. So a program may read
+    LSR or RBR only when that makes no difference (tests/unit/tb_uart.py has the rest).
+    Bytes only arrive in loop mode."""
+
+    def __init__(self):
+        self.regs = [0, 0, 0, 3, 0, 0, 0, 0]
+        self.sent: list[int] = []
+        self.rx: list[int] = []
+        self.empty = False                  # "transmitter empty" interrupt due
+
+    def read(self, r: int) -> int:
+        if r == 0:
+            return self.rx.pop(0) if self.rx else 0
+        if r == 2:
+            cause = self.cause()
+            self.empty &= cause != 2
+            return cause | (0xC0 if self.regs[2] & 1 else 0)
+        return {5: 0x60 | bool(self.rx), 6: 0xB0}.get(r, self.regs[r])
+
+    def write(self, r: int, v: int) -> None:
+        if r == 0:
+            (self.rx if self.regs[4] & 0x10 else self.sent).append(v)
+        self.empty |= r == 0 or (r == 1 and v & 2 and not self.regs[1] & 2)
+        self.regs[r] = v
+
+    def cause(self) -> int:
+        """Low bits of IIR: 1 = no interrupt."""
+        return 4 if self.regs[1] & 1 and self.rx else 2 if self.regs[1] & 2 and self.empty else 1
+
+
+class Plic:
+    """rv64_plic.sv without its timing; contexts 0 (M) and 1 (S)."""
+
+    def __init__(self, uart: Uart):
+        self.uart = uart
+        self.prio, self.enable, self.threshold = [0] * 8, [0, 0], [0, 0]
+        self.pending: set[int] = set()
+        self.serving: set[int] = set()
+
+    def best(self, c: int) -> int:
+        if self.uart.cause() != 1 and 1 not in self.serving:
+            self.pending.add(1)
+        return max((i for i in self.pending if self.enable[c] >> i & 1 and self.prio[i]),
+                   key=lambda i: (self.prio[i], -i), default=0)
+
+    def irq(self, c: int) -> bool:
+        i = self.best(c)
+        return bool(i) and self.prio[i] > self.threshold[c]
+
+    def read(self, a: int) -> int:
+        """32-bit registers, by byte offset."""
+        c = a >> 12 & 1
+        if a < 32:
+            return self.prio[a >> 2]
+        if a == 0x1000:
+            return sum(1 << i for i in self.pending if self.best(0) >= 0)
+        if a in (0x2000, 0x2080):
+            return self.enable[a >> 7 & 1]
+        if a & ~0x1000 == 0x20_0000:
+            return self.threshold[c]
+        if a & ~0x1000 == 0x20_0004:
+            i = self.best(c)
+            if i:
+                self.pending.discard(i)
+                self.serving.add(i)
+            return i
+        return 0
+
+    def write(self, a: int, v: int) -> None:
+        c = a >> 12 & 1
+        if 0 < a < 32:
+            self.prio[a >> 2] = v & 7
+        elif a in (0x2000, 0x2080):
+            self.enable[a >> 7 & 1] = v & 0xFE
+        elif a & ~0x1000 == 0x20_0000:
+            self.threshold[c] = v & 7
+        elif a & ~0x1000 == 0x20_0004 and v < 8 and self.enable[c] >> v & 1:
+            self.serving.discard(v)
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +370,7 @@ def bitmanip(op: str, a: int, b: int) -> int:
 
 
 # ---------------------------------------------------------------------------
-# C extension: expand a 16-bit instruction (RV64C, no F/D) to 32 bits
+# C extension: expand a 16-bit instruction (RV64C) to 32 bits
 # ---------------------------------------------------------------------------
 def _bits(v: int, hi: int, lo: int) -> int:
     return (v >> lo) & ((1 << (hi - lo + 1)) - 1)
@@ -291,8 +401,9 @@ def _j(off, rd):
         (_bits(off, 19, 12) << 12) | (rd << 7) | 0x6F
 
 
-def rvc_expand(c: int) -> int | None:
-    """32-bit equivalent of RV64C instruction `c`, or None if illegal/reserved."""
+def rvc_expand(c: int, fpu: bool = False) -> int | None:
+    """32-bit equivalent of RV64C instruction `c`, or None if illegal/reserved.
+    fpu: with the double-precision loads and stores (illegal otherwise)."""
     q, f3 = c & 3, c >> 13
     rd = _bits(c, 11, 7)
     rs2 = _bits(c, 6, 2)
@@ -314,6 +425,10 @@ def rvc_expand(c: int) -> int | None:
             return _s(lw_off, rs2p, rs1p, 2, 0x23)    # c.sw
         if f3 == 7:
             return _s(ld_off, rs2p, rs1p, 3, 0x23)    # c.sd
+        if f3 == 1 and fpu:
+            return _i(ld_off, rs1p, 3, rdp, 0x07)     # c.fld
+        if f3 == 5 and fpu:
+            return _s(ld_off, rs2p, rs1p, 3, 0x27)    # c.fsd
         return None
     if q == 1:
         jimm = sext((_bits(c, 12, 12) << 11) | (_bits(c, 8, 8) << 10) | (_bits(c, 10, 9) << 8) |
@@ -354,6 +469,9 @@ def rvc_expand(c: int) -> int | None:
     if q == 2:
         if f3 == 0:
             return _i(shamt6, rd, 1, rd, 0x13)        # c.slli
+        if f3 == 1 and fpu:
+            imm = (_bits(c, 4, 2) << 6) | (_bits(c, 12, 12) << 5) | (_bits(c, 6, 5) << 3)
+            return _i(imm, 2, 3, rd, 0x07)            # c.fldsp (f0 is a real register)
         if f3 == 2:
             if rd == 0:
                 return None
@@ -378,6 +496,9 @@ def rvc_expand(c: int) -> int | None:
         if f3 == 7:
             imm = (_bits(c, 9, 7) << 6) | (_bits(c, 12, 10) << 3)
             return _s(imm, rs2, 2, 3, 0x23)           # c.sdsp
+        if f3 == 5 and fpu:
+            imm = (_bits(c, 9, 7) << 6) | (_bits(c, 12, 10) << 3)
+            return _s(imm, rs2, 2, 3, 0x27)           # c.fsdsp
         return None
     return None
 
@@ -411,7 +532,7 @@ class RV64:
                  ram_bytes: int = 2 << 20, reset_pc: int = 0x8000_0000,
                  mtvec_reset: int = 0x8000_0000,
                  irq_schedule: list[tuple[int, int, int]] | None = None,
-                 rtl_commits: list[list[int]] | None = None):
+                 rtl_commits: list[list[int]] | None = None, fpu: bool = False):
         self.ram_mask = ram_bytes - 1
         nop = (0x0000_0013).to_bytes(4, "little")
         self.ram = bytearray(nop * (ram_bytes // 4))   # RAM powers up as NOPs
@@ -422,6 +543,8 @@ class RV64:
         self.x = [0] * 32
         self.pc = reset_pc
         self.signature: list[int] = []
+        self.uart = Uart()
+        self.plic = Plic(self.uart)
         self.tohost: int | None = None
         self.traps: list[tuple[int, int, int]] = []
         self.retired = 0
@@ -445,6 +568,13 @@ class RV64:
         self.mtval = 0
         self.mscratch = 0
         self.mie = 0
+        # F and D
+        self.fpu = fpu
+        self.f = [0] * 32                             # 64 bits each, singles NaN-boxed
+        self.fflags = 0
+        self.frm = 0
+        self._ms_w = MSTATUS_W | (MS_FS if fpu else 0)
+        self._ss_w = SSTATUS_W | (MS_FS if fpu else 0)
         self.mcycle = 0
         self.minstret = 0
         self.inhibit = 0
@@ -459,7 +589,8 @@ class RV64:
         # compared entry by entry as the ISS retires each instruction
         self.rtl_commits = rtl_commits
         self.commit_idx = 0
-        self._wb: tuple[int, int] | None = None              # (rd, value) this step
+        self._wb: tuple[int, int] | None = None              # (rd, value) this step; f: rd + 32
+        self._raised = 0                                     # FP flags raised this step
         self._st: tuple[int, int, int] | None = None         # (paddr, size, value)
 
     # ------------------------------------------------------------------ memory
@@ -531,7 +662,9 @@ class RV64:
     def pload(self, addr: int, size: int) -> int:
         """Physical load, zero-extended."""
         if self._is_mmio(addr):
-            return 0
+            if addr >> 26 == PLIC >> 26:
+                return self.plic.read(addr & 0x3FF_FFFF)         # (32-bit accesses only)
+            return self.uart.read(addr >> 3 & 7) if addr >> 6 == UART >> 6 and not addr & 7 else 0
         if self._is_clint(addr):
             dw = self._clint_dword(addr & 0xFFF8)
             return (dw >> ((addr & 7) * 8)) & ((1 << (size * 8)) - 1)
@@ -556,6 +689,10 @@ class RV64:
                 self.tohost = value & MASK32
             elif addr == SIGOUT:
                 self.signature.append(value & MASK32)
+            elif addr >> 26 == PLIC >> 26:
+                self.plic.write(addr & 0x3FF_FFFF, value & MASK32)
+            elif addr >> 6 == UART >> 6 and not addr & 7:
+                self.uart.write(addr >> 3 & 7, value & 0xFF)
             return
         a = addr & self.ram_mask
         self.ram[a:a + size] = value.to_bytes(size, "little")
@@ -591,6 +728,8 @@ class RV64:
             return False
         if a == 0x180 and self.priv == PRV_S and self.mstatus & MS_TVM:
             return False
+        if a in FP_CSRS and not self.mstatus & MS_FS:
+            return False
         if 0xC00 <= a <= 0xC1F and self.priv < PRV_M:
             bit = 1 << (a - 0xC00)
             if not self.mcounteren & bit or (self.priv == PRV_U and not self.scounteren & bit):
@@ -601,17 +740,17 @@ class RV64:
         # MSIP exact. MTIP depends on real time, which the ISS lacks: it is
         # modelled as pending only for mtimecmp = 0 (always due) and as
         # clear otherwise, so tests read mip only when that is certain
-        # (e.g. right after re-arming the timer). MEIP is not modelled.
+        # (e.g. right after re-arming the timer). MEIP: only the PLIC's part.
         mtip = int(self.mtimecmp == 0)
-        return (self.msip << 3) | (mtip << 7) | self.mip_sw
+        return (self.msip << 3) | (mtip << 7) | self.mip_sw | self.plic.irq(0) << 11 | self.plic.irq(1) << 9
 
     def csr_read(self, a: int) -> int:
         if a == 0x301:
-            return MISA
+            return MISA | (MISA_FD if self.fpu else 0)
         if a == 0x300:
-            return self.mstatus | MS_XL
+            return self.mstatus | MS_XL | self._sd()
         if a == 0x100:
-            return (self.mstatus & SSTATUS_W) | (2 << 32)
+            return (self.mstatus & self._ss_w) | (2 << 32) | self._sd()
         if a == 0x302:
             return self.medeleg
         if a == 0x303:
@@ -656,16 +795,25 @@ class RV64:
             return self.mcycle
         if a in (0xB02, 0xC02):
             return self.minstret
+        if a == 0x001:
+            return self.fflags
+        if a == 0x002:
+            return self.frm
+        if a == 0x003:
+            return self.frm << 5 | self.fflags
         return 0
+
+    def _sd(self) -> int:
+        return MS_SD if self.mstatus & MS_FS == MS_FS else 0
 
     def csr_write(self, a: int, v: int) -> None:
         v &= MASK
         if a == 0x300:
             if (v >> MS_MPP_SHIFT) & 3 == 2:          # reserved: becomes U
                 v &= ~MS_MPP
-            self.mstatus = v & MSTATUS_W
+            self.mstatus = v & self._ms_w
         elif a == 0x100:
-            self.mstatus = (self.mstatus & ~SSTATUS_W) | (v & SSTATUS_W)
+            self.mstatus = (self.mstatus & ~self._ss_w) | (v & self._ss_w)
         elif a == 0x302:
             self.medeleg = v & MEDELEG_W
         elif a == 0x303:
@@ -712,6 +860,12 @@ class RV64:
             self.mcycle = v
         elif a == 0xB02:
             self.minstret = v
+        elif a in FP_CSRS:
+            if a != 0x002:
+                self.fflags = v & 0x1F
+            if a != 0x001:
+                self.frm = (v >> 5 if a == 0x003 else v) & 7
+            self.mstatus |= MS_FS
 
     # --------------------------------------------------------------- execution
     def _delegated(self, cause: int) -> bool:
@@ -760,7 +914,7 @@ class RV64:
             raise Divergence(f"RTL took interrupt {cause:#x} at pc={pc:#x} while it was disabled")
         if code == 3 and not self.msip:
             raise Divergence(f"software interrupt at pc={pc:#x} but msip=0")
-        if code in (1, 5, 9) and not (self.mip_sw >> code) & 1:
+        if code in (1, 5, 9) and not (self._mip() >> code) & 1:
             raise Divergence(f"supervisor interrupt {code} at pc={pc:#x} but its mip bit is 0")
         self.irq_schedule.pop(0)
         self._enter_trap(pc, cause, 0)
@@ -776,11 +930,12 @@ class RV64:
         counters_written = set()
         self._wb = None
         self._st = None
+        self._raised = 0
         raw = 0
         try:
             low = self.fetch16(pc)
             if low & 3 != 3:                          # 16-bit (C) instruction
-                inst = rvc_expand(low)
+                inst = rvc_expand(low, self.fpu)
                 if inst is None:
                     raise Trap(CAUSE_ILLEGAL_INST, low)
                 raw = low
@@ -826,6 +981,8 @@ class RV64:
             st = (-1, 0, 0)
         ok = rtl is not None and rtl[0] == pc and (rtl[1] == 0 or rtl[1] == raw) and \
             rtl[2] == rd and (rd < 0 or rtl[3] == val) and rtl[4] == st[0]
+        if ok and self.fpu:                           # (an entry without flags: a log without FP)
+            ok = len(rtl) > 7 and rtl[7] == self._raised
         if ok and st[0] >= 0:
             mask = int.from_bytes(bytes(0xFF if (st[1] >> i) & 1 else 0 for i in range(8)),
                                   "little")
@@ -836,11 +993,13 @@ class RV64:
                     return "nothing (RTL retired fewer instructions)"
                 out = f"pc={e[0]:#x} " + (f"inst={e[1]:#010x}" if e[1] else "(lane 1)")
                 if e[2] >= 0:
-                    out += f" x{e[2]}={e[3]:#x}"
+                    out += f" {'xf'[e[2] >> 5]}{e[2] & 31}={e[3]:#x}"
+                if len(e) > 7 and e[7]:
+                    out += f" fflags|={e[7]:#04x}"
                 if e[4] >= 0:
                     out += f" store [{e[4]:#x}] be={e[5]:#04x} data={e[6]:#x}"
                 return out
-            mine = [pc, raw, rd, val, st[0], st[1], st[2]]
+            mine = [pc, raw, rd, val, st[0], st[1], st[2], self._raised]
             lo = max(0, self.commit_idx - 4)
             ctx = "\n".join(f"      #{i} {fmt(self.rtl_commits[i])}"
                             for i in range(lo, self.commit_idx))
@@ -1066,7 +1225,8 @@ class RV64:
                 addr = inst >> 20
                 src = rs1 if f3 & 4 else a
                 write = (f3 & 3) == 1 or rs1 != 0
-                if not self.csr_exists(addr) or not self.csr_allowed(addr, write):
+                exists = self.csr_exists(addr) or (self.fpu and addr in FP_CSRS)
+                if not exists or not self.csr_allowed(addr, write):
                     illegal()
                 old = self.csr_read(addr)
                 rtl = self._rtl_entry()
@@ -1074,6 +1234,8 @@ class RV64:
                         and rtl[0] == pc and rtl[2] == rd:
                     old = rtl[3]                      # take the RTL's value
                 if write:
+                    if addr == 0x344:                 # (the SEIP pin isn't written back)
+                        old = old & ~(1 << 9) | self.mip_sw & 1 << 9
                     new = {1: src, 2: old | src, 3: old & ~src}[f3 & 3]
                     self.csr_write(addr, new)
                     if addr == 0xB00:
@@ -1081,6 +1243,8 @@ class RV64:
                     if addr == 0xB02:
                         written.add("instret")
                 result = old
+        elif self.fpu and opcode in (0x07, 0x27, 0x43, 0x47, 0x4B, 0x4F, 0x53):
+            result = self._execute_fp(inst, raw)
         else:
             illegal()
 
@@ -1089,6 +1253,102 @@ class RV64:
             self.x[rd] = result & MASK
         self.pc = next_pc
         return written
+
+    # ---------------------------------------------------------- floating point
+    def _unbox(self, f: sf.Format, r: int) -> int:
+        """Operand f[r] in format f: a single that isn't NaN-boxed reads as
+        the canonical NaN."""
+        v = self.f[r]
+        if f is sf.F64:
+            return v
+        return v & MASK32 if v >= FP_BOX else sf.F32.nan
+
+    def _set_f(self, rd: int, v: int) -> None:
+        self.f[rd] = v
+        self._wb = (32 + rd, v)
+        self.mstatus |= MS_FS
+
+    def _execute_fp(self, inst: int, raw: int) -> int | None:
+        """The F and D instructions. Writes f[rd] itself; returns the value
+        for x[rd] if the instruction has one."""
+        opcode = inst & 0x7F
+        rd, f3, rs1, rs2 = (inst >> 7) & 0x1F, (inst >> 12) & 7, (inst >> 15) & 0x1F, (inst >> 20) & 0x1F
+        illegal = Trap(CAUSE_ILLEGAL_INST, raw)
+        if not self.mstatus & MS_FS:
+            raise illegal
+
+        if opcode in (0x07, 0x27):                    # FLW / FLD, FSW / FSD
+            if f3 not in (2, 3):
+                raise illegal
+            size = 1 << f3
+            imm = inst >> 20 if opcode == 0x07 else (inst >> 25) << 5 | rd
+            addr = (self.x[rs1] + sext(imm, 12)) & MASK
+            if addr % size:
+                raise Trap(CAUSE_MISALIGNED_LOAD if opcode == 0x07 else CAUSE_MISALIGNED_STORE, addr)
+            if opcode == 0x07:
+                v = self.load(addr, size, False)
+                self._set_f(rd, v if size == 8 else FP_BOX | v)
+            else:                                     # the raw low bits, boxed or not
+                self.store(addr, size, self.f[rs2] & ((1 << 8 * size) - 1))
+            return None
+
+        fmt = {0: sf.F32, 1: sf.F64}.get((inst >> 25) & 3)
+        if fmt is None:
+            raise illegal
+        op = inst >> 27
+
+        def rounding() -> int:
+            rm = self.frm if f3 == 7 else f3
+            if rm > sf.RMM:
+                raise illegal
+            return rm
+
+        flags = 0
+        xres = None                                   # result for x[rd] ...
+        fres = None                                   # ... or for f[rd]
+        a, b = self._unbox(fmt, rs1), self._unbox(fmt, rs2)
+        if opcode != 0x53:                            # fused multiply-add, rs3 = op
+            c = self._unbox(fmt, op)
+            if opcode in (0x4B, 0x4F):                # FNMSUB, FNMADD: negated product
+                a ^= fmt.sign
+            if opcode in (0x47, 0x4F):                # FMSUB, FNMADD: minus rs3
+                c ^= fmt.sign
+            fres, flags = sf.fma(fmt, a, b, c, rounding())
+        elif op < 4:
+            fres, flags = (sf.add, sf.sub, sf.mul, sf.div)[op](fmt, a, b, rounding())
+        elif op == 0x0B and rs2 == 0:
+            fres, flags = sf.sqrt(fmt, a, rounding())
+        elif op == 0x04 and f3 < 3:
+            fres = (sf.sgnj, sf.sgnjn, sf.sgnjx)[f3](fmt, a, b)
+        elif op == 0x05 and f3 < 2:
+            fres, flags = (sf.fmin, sf.fmax)[f3](fmt, a, b)
+        elif op == 0x14 and f3 < 3:
+            xres, flags = (sf.le, sf.lt, sf.eq)[f3](fmt, a, b)
+        elif op == 0x08 and rs2 == (1 if fmt is sf.F32 else 0):       # FCVT.S.D, FCVT.D.S
+            src = sf.F64 if fmt is sf.F32 else sf.F32
+            fres, flags = sf.convert(src, fmt, self._unbox(src, rs1), rounding())
+        elif op == 0x18 and rs2 < 4:                  # FCVT.{W,WU,L,LU}.fmt
+            bits = 64 if rs2 & 2 else 32
+            xres, flags = sf.to_int(fmt, a, rounding(), bits, not rs2 & 1)
+            xres = sext(xres, bits)                   # WU too
+        elif op == 0x1A and rs2 < 4:                  # FCVT.fmt.{W,WU,L,LU}
+            fres, flags = sf.from_int(fmt, self.x[rs1], rounding(), 64 if rs2 & 2 else 32, not rs2 & 1)
+        elif op == 0x1C and rs2 == 0 and f3 == 0:     # FMV.X.W / FMV.X.D: the raw bits
+            xres = sext(self.f[rs1], fmt.bits)
+        elif op == 0x1C and rs2 == 0 and f3 == 1:
+            xres = sf.classify(fmt, a)
+        elif op == 0x1E and rs2 == 0 and f3 == 0:     # FMV.W.X / FMV.D.X
+            fres = self.x[rs1] & fmt.mask
+        else:
+            raise illegal
+
+        if flags:
+            self._raised = flags
+            self.fflags |= flags
+            self.mstatus |= MS_FS
+        if fres is not None:
+            self._set_f(rd, fres if fmt is sf.F64 else FP_BOX | fres)
+        return xres
 
     @staticmethod
     def _div(f3: int, a: int, b: int, bits: int) -> int:
@@ -1143,7 +1403,10 @@ class RV64:
                                      f"were never reached, first {self.irq_schedule[0]}")
                 return IssResult(tohost=self.tohost, signature=self.signature, instret=n,
                                  halted_by="tohost", regs=list(self.x), traps=self.traps,
-                                 retired=self.retired)
+                                 retired=self.retired, **self._fp_state())
         return IssResult(tohost=self.tohost, signature=self.signature,
                          instret=max_instructions, halted_by="limit", regs=list(self.x),
-                         traps=self.traps, retired=self.retired)
+                         traps=self.traps, retired=self.retired, **self._fp_state())
+
+    def _fp_state(self) -> dict:
+        return {"fregs": list(self.f), "fcsr": self.frm << 5 | self.fflags} if self.fpu else {}

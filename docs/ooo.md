@@ -18,7 +18,7 @@ first version, whose priority is correctness.
 | Structure | Size (parameter) | Notes |
 |---|---|---|
 | Reorder buffer | 32 (`ROB`, power of two) | 2 dispatched, 2 committed per cycle |
-| Physical registers | 32 + ROB | p0 is x0; as many free ones as ROB entries, so they never run out first |
+| Physical registers | 64 + ROB (32 + ROB without F and D) | p0 is x0; as many free ones as ROB entries, so they never run out first |
 | Issue queue | 16 (`IQ`) | unified; 3 issue ports plus store data |
 | Rename checkpoints | 8 (`RCK`) | one per branch / jump in flight |
 | Store queue | 8 (`SQ`) | holds stores from dispatch until the D$ has them |
@@ -26,13 +26,13 @@ first version, whose priority is correctness.
 | D$ misses in flight | 4 (`MSHRS`) | |
 | Predictor checkpoints | 32 (`BP_CKPTS`) | one per fetch group, released at commit |
 
-**Latencies** (select to select of a dependent): ALU 1, MUL 2, load hit 2,
+**Latencies** (select to select of a dependent): ALU 1, MUL 2, load hit 2, FP 6,
 mispredicted branch to the first correct instruction's select 3 + 1.
 
 ## Rename
 
-- `RAT` (speculative map) and `ARAT` (committed map), 32 register numbers
-  each.
+- `RAT` (speculative map) and `ARAT` (committed map), a register number for each of
+  x0..x31 and f0..f31 (32..63).
 - Free registers sit in a ring of ROB entries. Dispatch takes from `head`; commit
   writes the *replaced* register into the slot at `chead` and advances it. An
   entry between `chead` and `head` belongs to an instruction in flight, so
@@ -58,6 +58,22 @@ mispredicted branch to the first correct instruction's select 3 + 1.
   that dependent is cancelled at the end of the same cycle and it stays in the
   queue. Nothing ever has to be replayed. The value comes from the load's
   align stage through a bypass in EX.
+
+## Floating point
+
+- x and f registers share the physical registers, so renaming, wakeup, recovery and commit
+  need nothing new: a compare that writes an x register, or FMV, is an ordinary result. The
+  price is a bigger register file; a separate one for f registers would need fewer ports.
+- Arithmetic issues through port 0. Only fused multiply-add has a third operand: one more
+  source tag per queue entry and one more read port.
+- The pipe (`rv64_fpu`) takes one operation per cycle and can't be stopped. A shift register
+  follows what is in it (`fs_v`), so a squash just takes away the valid bit. Its results share the
+  write port with MUL, integer divide and system instructions. The pipe comes first: a MUL
+  isn't selected when its result would clash, and both dividers wait.
+- Flags wait in the ROB and are ORed into `fflags` at commit, together with FS. CSR
+  instructions run alone, so they see exactly the flags of what is before them, and `frm` and
+  FS can't change under an instruction in flight: legality is decided at dispatch.
+- A squashed divide or square root is dropped at once; the unit is free again.
 
 ## Memory
 

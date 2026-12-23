@@ -30,54 +30,63 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 642 | 35 (31 OOO-only, 4 known) |
-| Out-of-order | 649 | 28 (24 in-order-only, 4 known) |
+| In-order | 1139 | 81 |
+| Out-of-order | 1148 | 72 |
 
-From full runs of 637 and 645, plus the 5 and 4 tests that surviving mutants led to
-afterwards (the in-order core's own tests were all run again with them).
+Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
+TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
 
 If the build fails with `clearEvalNeeded is not a member of VerilatedVpi`, an old
 Verilator comes first on `PATH`.
 
 ## Where things stand
 
-- Both cores pass everything. 320 injected bugs, all caught. The 98 in `rv64_core`,
-  `_forward_unit` and `_csr` were run after the redirect became registered, the others
-  before.
-- Last feature finished: speculative loads in the OOO core. Since then: `rv64_fetch`
-  keeps PC and target once per fetch group (16,441 -> 2,006 LUTs, same cycles).
+- Both cores have F and D, boot Linux, and run Ubuntu 24.04's own programs in simulation
+  (`linux/README.md`). Neither has run on a board.
+- **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
+  of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
+  wiring are. The ECP5 clocks in `fpga/README.md` only compare versions of this design; Vivado
+  has to say what the real one is.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- **Weak spot: FPGA.** Little has been tuned for one since v4. In-order SoC 25,743
-  Xilinx LUTs and about 21.5 MHz on ECP5 (routed); OOO about 97,000
-  LUTs, clock never measured. Neither has run on a board. Details: `fpga/README.md`.
-- Icarus has only run a subset of v7. `MUL_LATENCY=1` passes the directed,
-  random and timing tests.
+- 528 injected bugs, all caught. Those in files that floating point didn't change were last run
+  before it. Also not run on the final version: Icarus beyond a subset, and `MUL_LATENCY=1`
+  beyond directed, random and timing tests.
 
 ## Next steps, in the order I'd take them
 
-1. **`rv64_ooo_prf`** (33,900). LUT-RAM banks, one per write port, with a live-value
-   table, as `rv64_regfile` does. Banks can't be reset: use `initial` for simulation.
-2. **Payload arrays in `rv64_ooo_core`** (part of its 22,000). They have two write
-   ports; split them into odd and even ROB entries so each bank has one.
-3. **Clock speed.** The in-order core went from about 11 to about 19.5 MHz without
-   costing cycles, then to about 21.5 with a registered redirect (3 bubbles per
-   mispredict, not 2: 2% more cycles). Next, both needed for much more: let a load that
-   misses beside a store hit not decide the store's D$ write in the same cycle
-   (`st_clash`; shared with the OOO core), and split ID into align/expand and
-   decode/issue (another bubble per mispredict, about 2% more cycles again).
-   `rv64_ooo_rename`, `rv64_ooo_iq` and `rv64_ooo_lsu` still have the accidental
-   multipliers (see Lessons).
-   In the OOO core expect select + register read, and decode + rename, to need
-   separate stages. A pipeline stage costs IPC: benchmark each one.
-4. Several write-backs in flight, then early refills for waiting stores. Tried
-   alone, early refills gained 1-3% and were dropped; `scatter` needs both.
-5. Better branch prediction (qsort), jumps redirected at decode.
-6. Bigger: F/D extensions, and Linux (OpenSBI, UART, device tree, more RAM).
+1. **Bigger caches, the I$ first.** Measured on the in-order core over the first 100 million
+   cycles of an Ubuntu session: IPC 0.75 with zero-wait memory, 0.33 with 30 cycles before each
+   read. Fetch has nothing to deliver in 23% and 54% of all cycles. Page walks take 2.6% and 0.1%, so the
+   TLBs can wait. Misses per 1000 instructions, from the recorded line addresses (the model
+   matches the RTL's counts for 4 KiB within 1%):
 
-Steps 1-2 shouldn't change behaviour. Benchmarks must stay **cycle-identical**,
-which makes them quick to check. Baseline for the OOO core: matmul 17371,
-qsort 48825, crc32 90141, sieve 38764.
+   | | I$ | I$ with next-line prefetch, at best | D$ |
+   |---|---:|---:|---:|
+   | 4 KiB, 2-way (now) | 63 | 13 | 31 |
+   | 8 KiB, 2-way | 39 | 10 | 25 |
+   | 16 KiB, 4-way | 26 | 6 | 19 |
+   | 32 KiB, 4-way | 19 | 4 | 15 |
+   | 64 KiB, 8-way | 6 | 2 | 13 |
+
+   Both caches are indexed by the page offset, so a way can't be larger than 4 KiB: 8 KiB needs only
+   `SETS = 128`, 16 KiB needs 4 ways. "At best" assumes that a prefetched line arrives in time.
+2. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
+   UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
+   Its first report says what to do about the clock.
+3. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
+   store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
+   expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
+   more cycles). OOO: never measured. Expect select + register read, and decode + rename, to need
+   separate stages; `rv64_ooo_rename`, `_iq` and `_lsu` still have the accidental multipliers (see
+   Lessons). A pipeline stage costs IPC: benchmark each one.
+4. **Devices that write to memory**: caches that notice (or software flushes) and a `FENCE` that
+   does something. Needed for fast storage and network.
+5. Several write-backs in flight, then early refills for waiting stores. Tried
+   alone, early refills gained 1-3% and were dropped; `scatter` needs both.
+6. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
+   odd and even ROB entries each bank needs one. A register file of their own for f registers.
+7. Direct jumps redirected at decode; Sstc and hardware A/D updates (Svadu) for Linux.
 
 ## Decisions to keep, unless there's a reason
 
@@ -86,7 +95,10 @@ qsort 48825, crc32 90141, sieve 38764.
 - Misaligned accesses trap; A/D bits are set by software; no PMP entries.
 - OOO: CSR and system instructions run alone. A load that read too early is fetched
   again once it is the oldest instruction, not repaired in place.
-- One parameter, `ROB`, also sets the number of physical registers (32 + ROB).
+- One parameter, `ROB`, also sets the number of physical registers (64 + ROB, or 32 + ROB
+  without F and D).
+- x and f registers of the OOO core share their physical registers: simpler, but bigger.
+- FP results and flags are compared per instruction, never only at the end of a program.
 
 ## Lessons
 

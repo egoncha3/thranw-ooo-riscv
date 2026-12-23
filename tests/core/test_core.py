@@ -53,8 +53,9 @@ in_order_only = pytest.mark.skipif(sim.OOO, reason="in-order core only")
 def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
                  ext_irq: dict | None = None, max_cycles: int = 1_000_000,
                  ignore_words: tuple[int, ...] = (), mem_maxlat: int | None = None,
-                 bp_check: bool = False, mem_check: bool = False, mem_minlat: int = 0) -> dict:
-    hex_file, image = programs.build(name, asm, WORK / name)
+                 bp_check: bool = False, mem_check: bool = False, mem_minlat: int = 0,
+                 fp: bool = False) -> dict:
+    hex_file, image = programs.build(name, asm, WORK / name, fp)
     res = sim.run_program(name, hex_file, WORK / name, expect_tohost=1,
                           ext_irq=ext_irq, max_cycles=max_cycles, mem_maxlat=mem_maxlat,
                           commit_log=True, bp_check=bp_check, mem_check=mem_check,
@@ -62,7 +63,7 @@ def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
     irqs = [tuple(t) for t in res["traps"] if t[0] & IRQ_BIT]
     # The ISS checks every commit against the RTL's log as it runs, and
     # stops at the first difference with the surrounding commits
-    iss = check_commits(name, image, res)
+    iss = check_commits(name, image, res, fpu=fp or None)
     ref = iss.result
 
     rtl_traps = [(c, pc) for c, pc, _ in res["traps"]]
@@ -75,6 +76,7 @@ def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
         diff = [(i, hex(g), hex(e)) for i, (g, e) in enumerate(zip(got, exp)) if g != e]
         raise AssertionError(f"{name}: signature differs from ISS at "
                              f"(word, rtl, iss) {diff[:6]}")
+    assert res["uart"] == iss.uart.sent, f"{name}: sent {bytes(res['uart'])}, expected {bytes(iss.uart.sent)}"
     # Every instruction leaving WB must be one the ISS completed (trapped
     # instructions must not reach WB)
     assert res["instret"] == ref.retired, \
@@ -855,7 +857,7 @@ func:   li   x8, 42
         .option rvc
         li   x8, 0
         li   x9, 0
-        li   x5, 2
+        li   x5, 9              # (long enough for the counters to say "not taken" twice)
         j    5f                 # x8 = 0: trains 5 as a branch to 6
         .balign 8
 4:      .option norvc
@@ -1708,8 +1710,12 @@ def test_false_jump_and_interrupt(kind):
         li   x16, 0                  # (not modelled)
     """
     res = check_vs_iss(f"false_jump_{kind}", programs.wrap(body, irq={"timer_first": 100_000_000}),
-                       min_irqs=80, mem_maxlat=0)
-    assert res["mispredicts"] >= 90, res["mispredicts"]
+                       min_irqs=80, mem_maxlat=0, bp_check=kind == "illegal")
+    if kind == "illegal":              # (ends in a trap, which doesn't count as a mispredict)
+        seen = res["ooo_seen" if sim.OOO else "bp_seen"]
+        assert seen["illegal, predicted to jump"] >= 80, seen
+    else:
+        assert res["mispredicts"] >= 90, res["mispredicts"]
 
 
 def test_irq_software_and_masking():
@@ -1861,10 +1867,10 @@ def timed(body: str, warm: bool = True) -> str:
 LINE = 32          # cache line bytes (both caches)
 
 
-def cycles_of(name: str, body: str, warm: bool = True) -> dict:
+def cycles_of(name: str, body: str, warm: bool = True, fp: bool = False) -> dict:
     # Fixed, minimum memory latency: cycle counts must be deterministic
-    res = check_vs_iss(f"timing_{name}", programs.wrap(timed(body, warm)),
-                       ignore_words=UNMODELLED, mem_maxlat=0)
+    res = check_vs_iss(f"timing_{name}", programs.wrap(timed(body, warm), fp=fp),
+                       ignore_words=UNMODELLED, mem_maxlat=0, fp=fp)
     sig = res["signature"]
     return {"cycles": sig[SIG_X24], "instret": sig[SIG_X21], "mispredicts": sig[SIG_X22],
             "imiss": sig[SIG_X16], "dmiss": sig[SIG_X17]}
@@ -2116,6 +2122,25 @@ def test_timing_predictor_call_recovery():
     assert 100 < res["mispredicts"] < 250, res
 
 
+# Branches on pseudo-random bits: no predictor gets them right, so every program
+# that includes this has plenty of redirects
+RANDOM_BRANCHES = """
+        li   x20, 0x2F6E2B1
+        li   x21, 80
+21:     slli x22, x20, 13
+        xor  x20, x20, x22
+        srli x22, x20, 7
+        xor  x20, x20, x22
+        slli x22, x20, 17
+        xor  x20, x20, x22
+        andi x22, x20, 1
+        beqz x22, 22f
+        addi x23, x23, 3
+22:     addi x21, x21, -1
+        bnez x21, 21b
+"""
+
+
 @in_order_only
 @pytest.mark.parametrize("kind", ["random", "irq", "paged", "ras", "lane1", "lane1_groups", "straddle"])
 def test_predictor_checkpoints(kind):
@@ -2151,7 +2176,7 @@ def test_predictor_checkpoints(kind):
         j    3b
 7:      nop
         .option pop
-        """), bp_check=True)
+        """ + RANDOM_BRANCHES), bp_check=True)
         assert res["bp_seen"].get("lane 1 in another group"), res["bp_seen"]
     elif kind == "straddle":
         # A taken loop branch straddling two blocks; the 2nd block also holds
@@ -2176,7 +2201,7 @@ def test_predictor_checkpoints(kind):
         """), bp_check=True)
         assert res["bp_seen"]["straddle"] > 200, res["bp_seen"]
     elif kind == "lane1":                 # stale BTB entry on a lane-1 instruction
-        res = check_vs_iss(name, programs.wrap(DIRECTED["fence_i_selfmod_lane1"]), bp_check=True)
+        res = check_vs_iss(name, programs.wrap(DIRECTED["fence_i_selfmod_lane1"] + RANDOM_BRANCHES), bp_check=True)
         assert res["bp_seen"].get("redirect lane 1"), res["bp_seen"]
     elif kind == "irq":
         res = check_vs_iss(name, programs.random_program(7, irq={"timer_first": 300, "external": True,
@@ -2188,6 +2213,164 @@ def test_predictor_checkpoints(kind):
     seen = res["bp_seen"]
     print(name, seen)
     assert seen["instructions"] > 1000 and seen["redirect lane 0"] > 20, seen
+
+
+# ---------------------------------------------------------------- UART
+def test_uart_reads_only_when_due():
+    """A read of the UART's data register takes a byte out. In loop mode, reads behind
+    badly predicted branches (which wait for a divide) must not take any."""
+    res = check_vs_iss("uart_reads", programs.wrap("""
+        li   x5, 0xF0001000
+        li   x6, 0x07
+        sb   x6, 16(x5)         # FCR: on, clear both
+        li   x6, 0x10
+        sb   x6, 32(x5)         # MCR: loop
+        li   x7, 0x5EED1
+        li   x8, 60
+        li   x9, 1
+1:      slli x10, x7, 13        # x7: pseudo-random
+        xor  x7, x7, x10
+        srli x10, x7, 7
+        xor  x7, x7, x10
+        slli x10, x7, 17
+        xor  x7, x7, x10
+        sb   x8, 0(x5)
+        andi x11, x7, 1
+        divu x11, x11, x9
+        beqz x11, 2f            # half the time
+        lbu  x12, 0(x5)
+        lbu  x13, 0(x5)
+        add  x14, x14, x12
+2:      lbu  x15, 40(x5)        # LSR
+        addi x8, x8, -1
+        bnez x8, 1b
+        li   x8, 16
+3:      lbu  x12, 0(x5)
+        lbu  x15, 40(x5)
+        addi x8, x8, -1
+        bnez x8, 3b
+        # then out on the line
+        sb   x0, 32(x5)
+        li   x6, 0x0a6b4f       # "Ok\\n"
+        sb   x6, 0(x5)
+        srli x6, x6, 8
+        sw   x6, 0(x5)          # any size will do: the low byte counts
+        srli x6, x6, 8
+        sd   x6, 0(x5)
+    """))
+    assert bytes(res["uart"]) == b"Ok\n"
+    assert res["mispredicts"] >= 15
+
+
+def test_plic_interrupts():
+    """UART receive interrupts through the PLIC, to S mode and then to M mode. The
+    supervisor interrupt line shows in mip, but CSRRS / CSRRC must not store it there."""
+    wait = """
+        li   x13, 40
+2:      addi x13, x13, -1
+        divu x14, x13, x9
+        bnez x13, 2b
+    """
+    res = check_vs_iss("plic_interrupts", programs.wrap(f"""
+        li   x5, 0xF0001000     # UART
+        li   x6, 0xF4000000     # PLIC: priorities,
+        li   x10, 0xF4002000    # enables,
+        li   x7, 0xF4200000     # context 0 (M),
+        li   x8, 0xF4201000     # context 1 (S)
+        li   x9, 3
+        sw   x9, 4(x6)
+        lw   x11, 4(x6)
+        li   x9, 2
+        sw   x9, 0x80(x10)
+        lwu  x11, 0x80(x10)
+        li   x9, 7
+        sb   x9, 16(x5)         # FCR: on, clear both
+        li   x9, 0x10
+        sb   x9, 32(x5)         # MCR: loop
+        li   x9, 1
+        sb   x9, 8(x5)          # IER: receive
+
+        sb   x9, 0(x5)
+        {wait}
+        csrr x11, mip           # SEIP
+        lw   x11, 0(x8)         # reading the threshold is not a claim
+        li   x12, 0x20
+        csrs mip, x12
+        csrc mip, x12
+        csrrs x11, mip, x0
+        lw   x11, 4(x8)         # claim 1
+        lw   x12, 4(x8)         # nothing left
+        lbu  x12, 0(x5)
+        sw   x11, 4(x8)
+        {wait}
+        csrr x11, mip           # and gone
+
+        li   x12, 0x200
+        csrs mideleg, x12
+        csrs mie, x12
+        la   x12, 5f
+        csrw stvec, x12
+        csrr x22, mtvec
+        la   x12, 8f
+        csrw mtvec, x12
+        la   x12, 3f
+        csrw mepc, x12
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, 0x800
+        csrs mstatus, x12
+        mret
+3:      csrsi sstatus, 2
+        li   x15, 12
+4:      sb   x15, 0(x5)
+        {wait}
+        addi x15, x15, -1
+        bnez x15, 4b
+        csrci sstatus, 2
+        ecall                   # back to M
+        .balign 4
+8:      sw   x0, 0x80(x10)
+        li   x9, 2
+        sw   x9, 0(x10)
+        li   x9, 1
+        la   x12, 6f
+        csrw mtvec, x12
+        li   x12, 0x800
+        csrs mie, x12
+        csrsi mstatus, 8
+        li   x15, 12
+4:      sb   x15, 0(x5)
+        {wait}
+        addi x15, x15, -1
+        bnez x15, 4b
+        csrci mstatus, 8
+        csrw mtvec, x22
+        csrw mie, x0
+        csrw mideleg, x0
+        sb   x0, 8(x5)
+        sb   x0, 32(x5)
+        j    7f
+
+        .balign 4
+5:      csrr x16, scause
+        lw   x17, 4(x8)
+        lbu  x18, 0(x5)
+        sw   x17, 4(x8)
+        addi x20, x20, 1
+        add  x21, x21, x18
+        sret
+        .balign 4
+6:      csrr x16, mcause
+        lw   x17, 4(x7)
+        lbu  x18, 0(x5)
+        sw   x17, 4(x7)
+        addi x23, x23, 1
+        add  x24, x24, x18
+        mret
+7:
+    """))
+    causes = Counter(t[0] for t in res["traps"])
+    assert causes[IRQ_BIT | 9] == 12 and causes[IRQ_BIT | 11] == 12, causes
 
 
 # ------------------------------------------------ store buffer, missed loads

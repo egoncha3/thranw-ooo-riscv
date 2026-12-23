@@ -18,6 +18,7 @@ from collections import Counter
 from cocotb.triggers import ReadOnly, RisingEdge
 
 RAS_DEPTH = 4
+GHR, PATH = 0xFFF, 3                                     # history: 12 bits, 3 per indirect jump
 
 
 class Groups:
@@ -42,15 +43,20 @@ class Groups:
 
     def recovered(self, ck: int, after: int, jump=None, seen: Counter | None = None) -> tuple[int, int, int]:
         """Predictor state after a redirect by an instruction of group ck; jump
-        = (kind, taken, rd, rs1) if it was a mispredicted jump or branch."""
+        = (kind, taken, rd, rs1, target) if it was a mispredicted jump or branch."""
         seen = Counter() if seen is None else seen
         ghr, top, cnt = self.groups[ck][2]
-        if after:
-            ghr = (ghr << 1) & 0xFF
+        kind, taken, rd, rs1, target = jump or (None,) * 5
+        indirect = kind == "jalr" and rs1 != rd if rd in (1, 5) else kind == "jalr" and rs1 not in (1, 5)
+        if kind == "branch":                             # (one bit per group: replaces "after")
+            ghr = (ghr << 1 | taken) & GHR
+        elif indirect:
+            ghr = (ghr << PATH | (target >> 2) % (1 << PATH)) & GHR
+            seen["indirect"] += 1
+        elif after:
+            ghr = (ghr << 1) & GHR
         if jump:
-            kind, taken, rd, rs1 = jump
             if kind == "branch":
-                ghr = (ghr << 1 | taken) & 0xFF
                 seen["branch outcome"] += 1
             elif rd in (1, 5):
                 top, cnt = (top + 1) % RAS_DEPTH, min(cnt + 1, RAS_DEPTH)
@@ -68,15 +74,22 @@ class Groups:
         if not i(f.push) or i(f.redirect):
             return None
         ghr, top, cnt = state = self.state()
-        follows = i(b.hit) and not i(f.pend) and i(f.f_fault) == 0
-        nt = i(b.pred_off) if follows and not i(b.pred_taken) else None
+        taken = i(b.pred_taken)
+        follows = (taken or i(b.pred_nt)) and not i(f.pend) and i(f.f_fault) == 0
+        nt = i(b.pred_off) if follows and not taken else None
         self.groups[i(f.ck_id)] = (i(f.pc) >> 3, nt, state)
         if seen is not None:
             seen["straddle"] += i(f.pend)
         if follows:
             kind = i(b.k)                                # branch, jump, return, call
             if kind == 0:
-                ghr = (ghr << 1 | i(b.pred_taken)) & 0xFF
+                ghr = (ghr << 1 | taken) & GHR
+            elif i(b.ind):
+                ghr = (ghr << PATH | (i(b.pred_target) >> 2) % (1 << PATH)) & GHR
+            elif i(b.nt_before):                         # the other way's branch, before this jump
+                ghr = (ghr << 1) & GHR
+            if kind == 0:
+                pass
             elif kind == 2 and cnt:
                 top, cnt = (top - 1) % RAS_DEPTH, cnt - 1
             elif kind == 3:
@@ -109,6 +122,7 @@ async def monitor(dut, seen: Counter) -> None:
             if i(valid):
                 seen["after"] += g.check(i(pc), i(ck), i(after), f"lane {lane}")
                 seen["instructions"] += 1
+        seen["illegal, predicted to jump"] += i(core.x_exc) and i(core.ex0_illegal) and i(core.ex0_pt)
         if i(core.ex_redirect):
             # EX empty: the end of a walk, or a trap found earlier. Otherwise lane 0
             # unless only lane 1 redirects
@@ -125,7 +139,7 @@ async def monitor(dut, seen: Counter) -> None:
             if not one and i(core.mispredict0):
                 kind = "branch" if i(core.ex0_branch) else "jalr" if i(core.ex0_jalr) else \
                     "jal" if i(core.ex0_jal) else None
-                jump = kind and (kind, i(core.jump_taken), i(core.ex0_rd), i(core.ex0_rs1))
+                jump = kind and (kind, i(core.jump_taken), i(core.ex0_rd), i(core.ex0_rs1), i(core.jump_target))
             recovery = (g.recovered(ck, i(after), jump, seen),
                         f"recovery at pc={i(pc):#x}")
         pushed = g.push(seen)

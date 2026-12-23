@@ -29,6 +29,8 @@ from iss import RV64  # noqa: E402
 KERNELS = ["matmul", "qsort", "crc32", "sieve"]
 MEM_KERNELS = ["triad", "copy", "stride", "chase", "update",
                "histogram", "scatter"]                         # bench/membench.c
+BRANCH_KERNELS = ["lexer", "interp", "bsearch", "tree",
+                  "recurse", "match", "lz", "calls"]              # bench/branchbench.c
 MEM_LATENCY = 30
 WORK = sim.BUILD / "bench"
 ISAS = ["rv64im", "rv64imac_zba_zbb_zbs"]
@@ -74,6 +76,24 @@ def test_bench(latency, isa):
     print(f"\n{isa}, memory latency 0..{latency}:")
     for k, v in report.items():
         print(f"  {k:7s} cycles={v['cycles']:7d} instret={v['instret']:7d} IPC={v['ipc']:.3f}")
+
+
+def test_branchbench():
+    """Kernels that depend on branch prediction: mispredicts and cycles."""
+    isa = ISAS[1]
+    hex_file, image = build(isa, "branchbench")
+    ref = parse(RV64(image).run().signature, BRANCH_KERNELS)
+    work = WORK / isa / "branchbench"
+    res = sim.run_program("branchbench", hex_file, work / "run", expect_tohost=1, mem_maxlat=0,
+                          max_cycles=5_000_000, commit_log=True)
+    check_commits("branchbench", image, res)
+    got = parse(res["signature"], BRANCH_KERNELS)
+    print(f"\nmispredicts, all runs: {res['mispredicts']}")
+    for k in BRANCH_KERNELS:
+        assert got[k]["checksum"] == ref[k]["checksum"], f"{k}: wrong result"
+        print(f"  {k:9s} cycles={got[k]['cycles']:7d} instret={got[k]['instret']:7d} "
+              f"IPC={got[k]['instret'] / got[k]['cycles']:.3f}")
+    (work / "perf.json").write_text(json.dumps(got, indent=2))
 
 
 def test_membench():

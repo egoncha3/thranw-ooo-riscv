@@ -1,6 +1,7 @@
 // rv64_decoder.sv - instruction decoder / main control
 //                    (RV64IMA + Zba/Zbb/Zbs + Zicsr + Zifencei; C is
-//                    expanded to 32-bit encodings before it gets here)
+//                    expanded to 32-bit encodings before it gets here;
+//                    F and D with FPU = 1)
 //
 // Unknown encodings set `illegal`; the instruction then raises an
 // illegal-instruction exception when it reaches EX. CSR existence and
@@ -9,7 +10,9 @@
 
 module rv64_decoder
   import rv64_pkg::*;
-(
+#(
+  parameter logic FPU = 1'b0
+)(
   input  logic [31:0] inst,
 
   output logic [7:0]  alu_op,    // {uw, w, op}: see rv64_alu
@@ -36,6 +39,15 @@ module rv64_decoder
   output logic        amo,       // LR / SC / AMO*.W/.D (mem_re = 1; mem_we unless LR)
   output logic        uses_rs1,
   output logic        uses_rs2,
+  // Floating point (FPU = 1). FLW and FLD are loads (mem_re), FSW and FSD stores
+  output logic        fp_arith,  // for the FP units; reg_we if the result is for an x register
+  output logic [4:0]  fp_op,     // fpu_op_t (divide and square root: fp_div)
+  output logic        fp_div,
+  output logic        fp_sqrt,
+  output logic        fp_dbl,    // format: 0 S, 1 D
+  output logic        fp_we,     // writes f[rd]
+  output logic [2:0]  fp_use,    // reads f[rs3], f[rs2], f[rs1]
+  output logic        fp_rm,     // funct3 is a rounding mode
   output logic        pipe1_ok,  // may issue in the second (ALU-only) pipe
   output logic        illegal
 );
@@ -86,6 +98,14 @@ module rv64_decoder
     uses_rs1 = 1'b0;
     uses_rs2 = 1'b0;
     illegal  = 1'b0;
+    fp_arith = 1'b0;
+    fp_op    = 5'd0;
+    fp_div   = 1'b0;
+    fp_sqrt  = 1'b0;
+    fp_dbl   = inst[25];
+    fp_we    = 1'b0;
+    fp_use   = 3'b000;
+    fp_rm    = 1'b0;
 
     case (opcode)
       OP_LUI: begin
@@ -381,8 +401,107 @@ module rv64_decoder
         end
       end
 
+      OP_LOAD_FP: begin
+        if (FPU && (funct3 == F3_W || funct3 == F3_D)) begin
+          mem_re   = 1'b1;
+          imm_fmt  = IMM_I;
+          wb_sel   = WB_MEM;
+          uses_rs1 = 1'b1;
+          fp_we    = 1'b1;
+        end else illegal = 1'b1;
+      end
+
+      OP_STORE_FP: begin
+        if (FPU && (funct3 == F3_W || funct3 == F3_D)) begin
+          mem_we   = 1'b1;
+          imm_fmt  = IMM_S;
+          uses_rs1 = 1'b1;
+          fp_use   = 3'b010;
+        end else illegal = 1'b1;
+      end
+
+      OP_MADD, OP_MSUB, OP_NMSUB, OP_NMADD: begin
+        fp_arith = 1'b1;
+        fp_op    = {3'b001, opcode[3:2]};
+        fp_we    = 1'b1;
+        fp_use   = 3'b111;
+        fp_rm    = 1'b1;
+        illegal  = !FPU || inst[26];
+      end
+
+      OP_FP: begin                                 // funct5 = inst[31:27]
+        fp_arith = 1'b1;
+        fp_we    = 1'b1;
+        fp_use   = 3'b011;
+        illegal  = !FPU || inst[26];
+        case (f5)
+          5'b00000: begin fp_op = 5'd0; fp_rm = 1'b1; end             // fadd
+          5'b00001: begin fp_op = 5'd1; fp_rm = 1'b1; end             // fsub
+          5'b00010: begin fp_op = 5'd2; fp_rm = 1'b1; end             // fmul
+          5'b00011: begin fp_div = 1'b1; fp_rm = 1'b1; end            // fdiv
+          5'b01011: begin                                             // fsqrt
+            fp_div  = 1'b1;
+            fp_sqrt = 1'b1;
+            fp_rm   = 1'b1;
+            fp_use  = 3'b001;
+            if (rs2f != 5'd0) illegal = 1'b1;
+          end
+          5'b00100: begin                                             // fsgnj, fsgnjn, fsgnjx
+            fp_op = {3'b100, funct3[1:0]};
+            if (funct3[2] || funct3[1:0] == 2'b11) illegal = 1'b1;
+          end
+          5'b00101: begin                                             // fmin, fmax
+            fp_op = {4'b1010, funct3[0]};
+            if (funct3[2:1] != 2'b00) illegal = 1'b1;
+          end
+          5'b01000: begin                                             // fcvt.s.d, fcvt.d.s
+            fp_op  = 5'd3;
+            fp_rm  = 1'b1;
+            fp_use = 3'b001;
+            if (rs2f != {4'b0, !inst[25]}) illegal = 1'b1;
+          end
+          5'b10100: begin                                             // fle, flt, feq
+            fp_op  = {3'b110, funct3[1:0]};
+            fp_we  = 1'b0;
+            reg_we = 1'b1;
+            if (funct3[2] || funct3[1:0] == 2'b11) illegal = 1'b1;
+          end
+          5'b11000: begin                                             // fcvt to integer
+            fp_op  = {3'b010, rs2f[1:0]};
+            fp_rm  = 1'b1;
+            fp_use = 3'b001;
+            fp_we  = 1'b0;
+            reg_we = 1'b1;
+            if (rs2f[4:2] != 3'b000) illegal = 1'b1;
+          end
+          5'b11010: begin                                             // fcvt from integer
+            fp_op    = {3'b011, rs2f[1:0]};
+            fp_rm    = 1'b1;
+            fp_use   = 3'b000;
+            uses_rs1 = 1'b1;
+            if (rs2f[4:2] != 3'b000) illegal = 1'b1;
+          end
+          5'b11100: begin                                             // fmv.x, fclass
+            fp_op  = funct3[0] ? 5'd19 : 5'd22;
+            fp_use = 3'b001;
+            fp_we  = 1'b0;
+            reg_we = 1'b1;
+            if (rs2f != 5'd0 || funct3[2:1] != 2'b00) illegal = 1'b1;
+          end
+          5'b11110: begin                                             // fmv.w.x, fmv.d.x
+            fp_op    = 5'd23;
+            fp_use   = 3'b000;
+            uses_rs1 = 1'b1;
+            if (rs2f != 5'd0 || funct3 != 3'b000) illegal = 1'b1;
+          end
+          default: illegal = 1'b1;
+        endcase
+      end
+
       default: illegal = 1'b1;
     endcase
+    // Reserved rounding modes (a dynamic one is checked in EX)
+    if (fp_rm && (funct3 == 3'd5 || funct3 == 3'd6)) illegal = 1'b1;
 
     // Second issue slot: plain ALU work only (OP, OP-IMM, their -32 forms,
     // LUI, AUIPC)
@@ -406,6 +525,11 @@ module rv64_decoder
       amo      = 1'b0;
       uses_rs1 = 1'b0;
       uses_rs2 = 1'b0;
+      fp_arith = 1'b0;
+      fp_div   = 1'b0;
+      fp_we    = 1'b0;
+      fp_use   = 3'b000;
+      fp_rm    = 1'b0;
     end
   end
 
