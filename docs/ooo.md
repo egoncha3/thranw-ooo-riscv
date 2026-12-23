@@ -48,7 +48,8 @@ mispredicted branch to the first correct instruction's select 3 + 1.
 - Port 0 takes the oldest ready branch / MUL / DIV, or else a second ALU op.
   Port 1 takes the oldest ready ALU op. The memory port takes the oldest memory
   instruction whose address operand is ready (see Memory), and a fourth port
-  sends store data.
+  sends store data. All pairs of entries compare their ages at once: the oldest of a
+  group is the one with no older one in it.
 - **Stores are split:** address and data issue separately, each as soon as its
   register is ready.
 - Results are written at the end of EX through a write-through register file,
@@ -214,6 +215,5 @@ Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
    predictor: mispredicts are the largest loss on qsort.
 3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
-4. Splitting decode / rename and select / register read into separate stages
-   for clock speed; the issue queue and register file are written for
-   clarity, not FPGA timing.
+4. Clock speed: two cuts that cost no cycles, then separate stages for decode / rename
+   and select / register read. `fpga/README.md` lists the longest paths.

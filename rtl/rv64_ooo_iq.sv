@@ -160,55 +160,78 @@ module rv64_ooo_iq #(
   end
 
   // --------------------------------------------------------------- select
-  // Oldest of each group. a1 / a2: oldest and second oldest ready ALU op.
-  logic          a1_v, a2_v, b_v, m_v, s_v;
-  logic [EW-1:0] a1, a2, bi, mi, si;
-  always_comb begin
-    a1_v = 1'b0; a2_v = 1'b0; b_v = 1'b0; m_v = 1'b0; s_v = 1'b0;
-    a1 = '0; a2 = '0; bi = '0; mi = '0; si = '0;
-    for (int i = 0; i < ENTRIES; i++) begin
-      if (ready[i] && cls[i] == CLS_ALU) begin
-        if (!a1_v || age[i] < age[a1]) begin
-          a2_v = a1_v; a2 = a1;
-          a1_v = 1'b1; a1 = EW'(i);
-        end else if (!a2_v || age[i] < age[a2]) begin
-          a2_v = 1'b1; a2 = EW'(i);
-        end
-      end
-      if (ready[i] && cls[i] == CLS_P0 && !p0_wait[rob[i]] &&
-          (!b_v || age[i] < age[bi])) begin
-        b_v = 1'b1; bi = EW'(i);
-      end
-      if (may[i] && (!m_v || age[i] < age[mi])) begin
-        m_v = 1'b1; mi = EW'(i);
-      end
-      if (v[i] && st[i] && !dd[i] && ok2[i] && (!s_v || age[i] < age[si])) begin
-        s_v = 1'b1; si = EW'(i);
-      end
+  // The oldest of each group is the one with no older one in it. All entries compare at
+  // once, and the choice stays one-hot up to the reads: stepping through the entries and
+  // reading by number would take 16 comparisons in a row, with a multiplexer each.
+  // a1 / a2: oldest and second oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
+  logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
+  logic [ENTRIES-1:0]              a1, a2, bo, mo, so;
+  logic [ENTRIES-1:0][ENTRIES-1:0] older;                  // [g][h]: h is older than g
+  for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
+    logic [ENTRIES-1:0] ahead;                             // ready ALU ops before this one
+    for (genvar h = 0; h < ENTRIES; h++) begin : g_older
+      // Valid entries never have the same age, so one comparison does for both of a pair
+      if (h > g)      begin : g_lt assign older[g][h] = (age[h] < age[g]);  end
+      else if (h < g) begin : g_ge assign older[g][h] = !(age[g] < age[h]); end
+      else            begin : g_eq assign older[g][h] = 1'b0;               end
     end
+    assign alu[g] = ready[g] && (cls[g] == CLS_ALU);
+    assign own[g] = ready[g] && (cls[g] == CLS_P0) && !p0_wait[rob[g]];
+    assign sdt[g] = v[g] && st[g] && !dd[g] && ok2[g];
+    assign ahead  = alu & older[g];
+    assign a1[g]  = alu[g] && (ahead == '0);
+    assign a2[g]  = alu[g] && (ahead != '0) && ((ahead & (ahead - 1'b1)) == '0);  // exactly one
+    assign bo[g]  = own[g] && ((own & older[g]) == '0);
+    assign mo[g]  = may[g] && ((may & older[g]) == '0);
+    assign so[g]  = sdt[g] && ((sdt & older[g]) == '0);
   end
 
-  logic [3:0]         pk_v, pk_ok;
-  logic [3:0][EW-1:0] pk;
-  assign pk_v = {s_v, m_v && mem_ok, a1_v, b_v || a2_v};
-  assign pk   = {si,  mi,            a1,   b_v ? bi : a2};
-  assign i_ix = mi;
-  assign i_s3    = s3[pk[0]];
-  assign i_s3_ld = !r3[pk[0]];
+  logic [3:0]              pk_v, pk_ok;
+  logic [3:0][ENTRIES-1:0] pk;                             // one-hot, or nothing
+  assign pk_v = {sdt != '0, (may != '0) && mem_ok, alu != '0, (own != '0) || (a2 != '0)};
+  assign pk   = {so,        mo,                    a1,        (own != '0) ? bo : a2};
 
   for (genvar p = 0; p < 4; p++) begin : g_port
-    logic [EW-1:0] ix;
-    assign ix         = pk[p];
-    assign i_rob[p]   = rob[ix];
-    assign i_s1[p]    = s1[ix];
-    assign i_s2[p]    = s2[ix];
-    assign i_d[p]     = d[ix];
-    assign i_s1_ld[p] = !r1[ix];
-    assign i_s2_ld[p] = !r2[ix];
+    logic [ENTRIES-1:0] ix;
+    logic [RW-1:0]      q_rob;
+    logic [PW-1:0]      q_s1, q_s2, q_d;
+    logic               q_r1, q_r2, q_r3, q_st, q_young;
+    assign ix = pk[p];
+    always_comb begin
+      q_rob = '0;  q_s1 = '0;  q_s2 = '0;  q_d = '0;
+      for (int i = 0; i < ENTRIES; i++) begin
+        q_rob = q_rob | (rob[i] & {RW{ix[i]}});
+        q_s1  = q_s1  | (s1[i]  & {PW{ix[i]}});
+        q_s2  = q_s2  | (s2[i]  & {PW{ix[i]}});
+        q_d   = q_d   | (d[i]   & {PW{ix[i]}});
+      end
+    end
+    assign q_r1       = ((ix & r1) != '0);
+    assign q_r2       = ((ix & r2) != '0);
+    assign q_r3       = ((ix & r3) != '0);
+    assign q_st       = ((ix & st) != '0);
+    assign q_young    = ((ix & young) != '0);
+    assign i_rob[p]   = q_rob;
+    assign i_s1[p]    = q_s1;
+    assign i_s2[p]    = q_s2;
+    assign i_d[p]     = q_d;
+    assign i_s1_ld[p] = !q_r1;
+    assign i_s2_ld[p] = !q_r2;
     // cancelled if it counted on a load that missed, or squashed
-    assign pk_ok[p]   = ((r1[ix] || p == 3) && (r2[ix] || (p == 2 && st[ix])) && (r3[ix] || p != 0)) || ld_hit;
-    assign i_valid[p] = pk_v[p] && pk_ok[p] && !flush && !(kill && young[ix]);
+    assign pk_ok[p]   = ((q_r1 || p == 3) && (q_r2 || (p == 2 && q_st)) && (q_r3 || p != 0)) || ld_hit;
+    assign i_valid[p] = pk_v[p] && pk_ok[p] && !flush && !(kill && q_young);
   end
+
+  // Port 0's third operand, port 2's entry number
+  always_comb begin
+    i_s3 = '0;
+    i_ix = '0;
+    for (int i = 0; i < ENTRIES; i++) begin
+      i_s3 = i_s3 | (s3[i] & {PW{pk[0][i]}});
+      if (mo[i]) i_ix = i_ix | EW'(i);
+    end
+  end
+  assign i_s3_ld = ((pk[0] & r3) == '0);
 
   // ---------------------------------------------------------------- leave
   // ALU and P0 at issue, loads and atomics when done, stores when both halves are
@@ -217,10 +240,10 @@ module rv64_ooo_iq #(
     ad_n = ad;
     dd_n = dd;
     if (ag_done && st[ag_ix]) ad_n[ag_ix] = 1'b1;
-    if (i_valid[3])           dd_n[pk[3]] = 1'b1;
+    if (i_valid[3])           dd_n = dd_n | pk[3];
     gone = st & ad_n & dd_n;
-    if (i_valid[0]) gone[pk[0]] = 1'b1;
-    if (i_valid[1]) gone[pk[1]] = 1'b1;
+    if (i_valid[0]) gone = gone | pk[0];
+    if (i_valid[1]) gone = gone | pk[1];
     if (ag_done && !st[ag_ix]) gone[ag_ix] = 1'b1;
     if (lk_done)               gone[lk_ix] = 1'b1;
   end
@@ -253,18 +276,20 @@ module rv64_ooo_iq #(
       ad <= ad_n;
       dd <= dd_n;
       if (st_data)       hd        <= '0;
-      if (i_valid[2])    fl[mi]    <= 1'b1;
+      if (i_valid[2])    fl        <= fl | mo;
       if (ag_retry_old)  begin fl[ag_ix] <= 1'b0; ho[ag_ix] <= 1'b1; end
       if (lk_retry_data) begin fl[lk_ix] <= 1'b0; hd[lk_ix] <= !st_data; end
       for (int k = 0; k < 2; k++) begin
-        if (d_valid[k]) begin
-          v[al[k]]   <= 1'b1;     rob[al[k]] <= d_rob[k]; cls[al[k]] <= d_cls[k];
-          s1[al[k]]  <= d_s1[k];  s2[al[k]]  <= d_s2[k];  d[al[k]]   <= d_d[k];
-          r1[al[k]]  <= d_r1[k];  r2[al[k]]  <= d_r2[k];
-          s3[al[k]]  <= d_s3[k];  r3[al[k]]  <= d_r3[k];
-          st[al[k]]  <= d_st[k];  amo[al[k]] <= d_amo[k]; wt[al[k]]  <= d_wait[k];
-          fl[al[k]]  <= 1'b0;     ad[al[k]]  <= 1'b0;     dd[al[k]]  <= 1'b0;
-          ho[al[k]]  <= 1'b0;     hd[al[k]]  <= 1'b0;
+        for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
+          if (d_valid[k] && al[k] == EW'(i)) begin
+            v[i]   <= 1'b1;     rob[i] <= d_rob[k]; cls[i] <= d_cls[k];
+            s1[i]  <= d_s1[k];  s2[i]  <= d_s2[k];  d[i]   <= d_d[k];
+            r1[i]  <= d_r1[k];  r2[i]  <= d_r2[k];
+            s3[i]  <= d_s3[k];  r3[i]  <= d_r3[k];
+            st[i]  <= d_st[k];  amo[i] <= d_amo[k]; wt[i]  <= d_wait[k];
+            fl[i]  <= 1'b0;     ad[i]  <= 1'b0;     dd[i]  <= 1'b0;
+            ho[i]  <= 1'b0;     hd[i]  <= 1'b0;
+          end
         end
       end
     end

@@ -13,7 +13,7 @@
  "ooo_ren_x0_written": "tests/core/test_ooo.py::test_ooo_wrong_path[illegal]",
  "ooo_iq_miss_not_cancelled": "tests/core/test_ooo.py::test_ooo_wrong_path[stores]",
  "ooo_iq_load_bypass_lost": "tests/core/test_ooo.py::test_ooo_memory_order[dependents]",
- "ooo_iq_kill_misses_issuing": "tests/core/test_ooo.py::test_ooo_wrong_path[illegal]",
+ "ooo_iq_kill_misses_issuing": "tests/core/test_core.py::test_directed[jumps]",
  "ooo_iq_kill_keeps_entries": "tests/core/test_ooo.py::test_ooo_wrong_path[stores]",
  "ooo_iq_kill_hits_branch_too": "tests/core/test_ooo.py::test_ooo_wrong_path[illegal]",
  "ooo_iq_flush_keeps_entries": "tests/core/test_ooo.py::test_ooo_memory_order[missed_load]",

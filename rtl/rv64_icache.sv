@@ -86,7 +86,10 @@ module rv64_icache #(
   assign line   = paddr[31:5];
   assign idx    = vidx[IW+4:5];
   assign pf_idx = pf_line[IW-1:0];
-  assign f_line = m_line[bus_rid];
+  always_comb begin                              // (an index into 27-bit elements would be a multiplication)
+    f_line = '0;
+    for (int i = 0; i < MSHRS; i++) if (bus_rid == MW'(i)) f_line = m_line[i];
+  end
   assign f_way  = m_way[bus_rid];
   assign f_idx  = f_line[IW-1:0];
 
