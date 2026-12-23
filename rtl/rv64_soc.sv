@@ -194,6 +194,7 @@ module rv64_soc #(
     .clk (clk), .rst_n (rst_n),
     .awaddr (awaddr), .awlen (awlen), .awsize (awsize), .awvalid (awvalid), .awready (awready),
     .wdata (wdata), .wstrb (wstrb), .wlast (wlast), .wvalid (wvalid), .wready (wready),
+    .bvalid (bvalid), .bready (bready),
     .arid (arid), .araddr (araddr), .arlen (arlen), .arsize (arsize),
     .arvalid (arvalid), .arready (arready),
     .rid (rid), .rlast (rlast), .rvalid (rvalid), .rready (rready)

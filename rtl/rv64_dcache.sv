@@ -20,10 +20,12 @@
 //            looks at one set per cycle, and stays while it has a dirty line.
 //
 // Miss handling: the victim way is invalidated when the miss starts, and a
-// dirty victim's line moves to the write-back buffer in the same cycle (the
+// dirty victim's line moves to the write-back queue in the same cycle (the
 // four doubleword banks are read together), so the refill is requested at
-// once. A miss to the line in the write-back buffer waits until the write
-// has completed. Stores never write a line that is still being refilled.
+// once. The queue holds WBS lines until memory has confirmed them; they are
+// sent one after the other without waiting for that. A miss to a line in the
+// queue waits until its write is confirmed. Stores never write a line that is
+// still being refilled.
 //
 // Arrays: per way, 4 banks of doublewords with byte write enables, one read
 // and one write port each. Load lookups own the read port; refill beats own
@@ -38,6 +40,7 @@ module rv64_dcache #(
   parameter int SETS  = 128,                     // 128 sets x 4 ways x 32 B = 16 KiB
   parameter int WAYS  = 4,                       // 2 or 4
   parameter int MSHRS = 2,                       // 2..8
+  parameter int WBS   = 4,                       // write-back queue (power of two, >= 2)
   parameter int MW    = $clog2(MSHRS)            // (derived)
 )(
   input  logic          clk,
@@ -102,7 +105,8 @@ module rv64_dcache #(
   output logic [7:0]             wr_strb,
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
-  input  logic                   wr_ack
+  input  logic                   wr_sent,        // address and data are out: the next one
+  input  logic                   wr_ack          // confirmed (in order)
 );
 
   localparam int IW = $clog2(SETS);
@@ -129,10 +133,16 @@ module rv64_dcache #(
     assign m_set[g] = m_line[g][IW-1:0];
   end
 
-  // Write-back buffer (one line)
-  logic                   wb_v;
-  logic [26:0]            wb_line;
-  logic [3:0][63:0]       wb_data;
+  // Write-back queue. Between wb_head and wb_snd: sent, not confirmed yet
+  localparam int WW = $clog2(WBS);
+  logic [WBS-1:0]         wb_v;
+  logic [WBS-1:0][26:0]   wb_line;
+  logic [WW-1:0]          wb_head, wb_snd, wb_tail;
+  logic [WW:0]            wb_todo;                // lines not sent yet
+  logic                   wb_full, wb_push;
+  logic [26:0]            wb_new;
+  logic                   unc_sent;               // the uncached write is on its way
+  assign wb_full = wb_v[wb_tail];
 
   // Special-operation sequencer
   typedef enum logic [2:0] {S_IDLE, S_FLUSH, S_DRAIN, S_UNC, S_LOOK, S_AMO, S_DONE} state_t;
@@ -145,7 +155,7 @@ module rv64_dcache #(
   // Port 0: loads. Port 1: stores, atomics and the flush scan.
   logic [IW-1:0] p0_idx, p1_idx;
   logic [26:0]   p0_line, p1_line;
-  logic          p1_req;
+  logic          p1_req, p0_wbh, p1_wbh;          // (wbh: in the write-back queue)
   assign p0_line = ld_addr[31:5];
   assign p1_line = (state == S_IDLE) ? st_addr[31:5] : sp_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
@@ -205,6 +215,11 @@ module rv64_dcache #(
   always_comb begin
     p0_mm = 1'b0;  p1_mm = 1'b0;  p0_mid = '0;
     p0_pw = '0;    p1_pw = '0;    p0_mway = '0;
+    p0_wbh = 1'b0; p1_wbh = 1'b0;
+    for (int i = 0; i < WBS; i++) begin
+      if (wb_v[i] && wb_line[i] == p0_line) p0_wbh = 1'b1;
+      if (wb_v[i] && wb_line[i] == p1_line) p1_wbh = 1'b1;
+    end
     free_v = 1'b0; free_id = '0;
     for (int i = 0; i < MSHRS; i++) begin
       if (m_v[i]) begin
@@ -230,10 +245,10 @@ module rv64_dcache #(
   assign p1_vd = (p1_vw & p1_d) != '0;
   // A miss can start: free MSHR and way, room for a dirty victim, and the
   // line itself is not still on its way to memory
-  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_v) &&
-                 !(wb_v && wb_line == p0_line);
-  assign p1_ok = free_v && !p1_mm && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_v) &&
-                 !(wb_v && wb_line == p1_line);
+  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full) &&
+                 !p0_wbh;
+  assign p1_ok = free_v && !p1_mm && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_full) &&
+                 !p1_wbh;
 
   // Used: by a load (also one of a line on its way), by a store or atomic, and
   // a new line as its refill starts
@@ -293,7 +308,7 @@ module rv64_dcache #(
     end
   end
 
-  // One line for the write-back buffer: the victim's, or the flush scan's
+  // One line for the write-back queue: the victim's, or the flush scan's
   logic [WAYS-1:0]  v_way;
   logic [3:0][63:0] v_data;
   logic [TW-1:0]    p0_vt, p1_vt;
@@ -396,15 +411,28 @@ module rv64_dcache #(
     assign rd_addr[g] = {m_line[g], 5'b0};
   end
   assign ur_req   = (state == S_UNC) && !sp_we;
-  assign wr_req   = wb_v || (state == S_UNC && sp_we);
-  assign wr_burst = wb_v;
-  assign wr_addr  = wb_v ? {wb_line, 5'b0} : sp_addr;
+  assign wr_burst = (wb_todo != '0);
+  assign wr_req   = wr_burst || (state == S_UNC && sp_we && !unc_sent);
   assign wr_strb  = sp_be;
-  assign wr_data  = wb_v ? wb_data[wr_beat] : sp_wdata;
+  assign wb_push  = (go && go_dirty) || fl_wb;
+  assign wb_new   = (state == S_FLUSH) ? {p1_vt, f_set} : {go0 ? p0_vt : p1_vt, go_idx};
+  logic [26:0]      snd_line;
+  logic [3:0][63:0] snd_data;
+  always_comb begin                                // (loop: 27-bit elements)
+    snd_line = '0;
+    for (int i = 0; i < WBS; i++) if (wb_snd == WW'(i)) snd_line = wb_line[i];
+  end
+  for (genvar g = 0; g < 4; g++) begin : g_wb
+    logic [63:0] dat [WBS];                        // LUT-RAM, no reset
+    always_ff @(posedge clk) if (wb_push) dat[wb_tail] <= v_data[g];
+    assign snd_data[g] = dat[wb_snd];
+  end
+  assign wr_addr  = wr_burst ? {snd_line, 5'b0} : sp_addr;
+  assign wr_data  = wr_burst ? snd_data[wr_beat] : sp_wdata;
 
   // Flush scan: the first dirty line of the set
   assign fl_way = lowest(p1_d);
-  assign fl_wb  = (state == S_FLUSH) && p1_d != '0 && !wb_v;
+  assign fl_wb  = (state == S_FLUSH) && p1_d != '0 && !wb_full;
   assign sp_done = (state == S_DONE);
 
   // ================================================================= state
@@ -416,9 +444,13 @@ module rv64_dcache #(
       m_way      <= '0;
       m_line     <= '0;
       m_got      <= '0;
-      wb_v       <= 1'b0;
+      wb_v       <= '0;
       wb_line    <= '0;
-      wb_data    <= '0;
+      wb_head    <= '0;
+      wb_snd     <= '0;
+      wb_tail    <= '0;
+      wb_todo    <= '0;
+      unc_sent   <= 1'b0;
       f_set      <= '0;
       amo_way    <= '0;
       amo_dw     <= 64'b0;
@@ -428,8 +460,18 @@ module rv64_dcache #(
       sp_wrote   <= 1'b0;
       sp_new     <= 64'b0;
     end else begin
-      // ---- write-back done
-      if (wb_v && wr_ack) wb_v <= 1'b0;
+      // ---- write-back queue
+      if (wb_push) begin
+        for (int i = 0; i < WBS; i++) if (wb_tail == WW'(i)) wb_line[i] <= wb_new;
+        wb_v[wb_tail] <= 1'b1;
+        wb_tail       <= wb_tail + 1'b1;
+      end
+      if (wr_burst && wr_sent) wb_snd <= wb_snd + 1'b1;
+      if (wb_v[wb_head] && wr_ack) begin
+        wb_v[wb_head] <= 1'b0;
+        wb_head       <= wb_head + 1'b1;
+      end
+      wb_todo <= wb_todo + (WW+1)'(wb_push) - (WW+1)'(wr_burst && wr_sent);
 
       // ---- refills
       m_sent <= m_sent | (rd_sent & m_v);
@@ -445,37 +487,27 @@ module rv64_dcache #(
         m_got[{free_id, 2'b00} +: 4] <= 4'b0;
         m_way[free_id]  <= go_way;
         m_line[free_id] <= go_line;
-        if (go_dirty) begin
-          wb_v    <= 1'b1;
-          wb_line <= {go0 ? p0_vt : p1_vt, go_idx};
-          wb_data <= v_data;
-        end
       end
 
       // ---- special operations
       case (state)
-        S_IDLE: if (sp_req && m_v == '0 && !wb_v && !go) begin
+        S_IDLE: if (sp_req && m_v == '0 && wb_v == '0 && !go) begin
           sp_wrote <= 1'b0;
+          unc_sent <= 1'b0;
           f_set    <= '0;
           state    <= sp_flush ? S_FLUSH : sp_amo ? S_LOOK : S_UNC;
         end
 
-        S_FLUSH: begin                              // one set per cycle
-          if (fl_wb) begin
-            wb_v    <= 1'b1;
-            wb_line <= {p1_vt, f_set};
-            wb_data <= v_data;
-          end
-          if (p1_d == '0) begin
-            f_set <= f_set + 1'b1;
-            if (f_set == '1) state <= S_DRAIN;
-          end
+        S_FLUSH: if (p1_d == '0) begin              // one set per cycle
+          f_set <= f_set + 1'b1;
+          if (f_set == '1) state <= S_DRAIN;
         end
 
-        S_DRAIN: if (!wb_v) state <= S_DONE;
+        S_DRAIN: if (wb_v == '0) state <= S_DONE;
 
         S_UNC: begin
           if (ur_valid) sp_rdata <= rd_data;
+          if (wr_sent)  unc_sent <= 1'b1;
           if (ur_valid || (sp_we && wr_ack)) state <= S_DONE;
         end
 

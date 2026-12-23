@@ -189,6 +189,7 @@ module rv64_ooo_lsu
   output logic [7:0]             wr_strb,
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
+  input  logic                   wr_sent,
   input  logic                   wr_ack
 );
 
@@ -772,6 +773,7 @@ module rv64_ooo_lsu
     .wr_strb    (wr_strb),
     .wr_beat    (wr_beat),
     .wr_data    (wr_data),
+    .wr_sent    (wr_sent),
     .wr_ack     (wr_ack)
   );
 
