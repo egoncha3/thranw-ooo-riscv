@@ -38,6 +38,8 @@ package rv64_fpu_pkg;
     FPU_EQ    = 5'd26
   } fpu_op_t;
 
+  /* verilator lint_off UNUSEDPARAM */         // not every unit needs all of these
+
   // Rounding modes, encoded as in the instruction. DYN never reaches the units.
   localparam logic [2:0] RM_RNE = 3'd0;   // to nearest, ties to even
   localparam logic [2:0] RM_RTZ = 3'd1;   // towards zero
@@ -53,5 +55,7 @@ package rv64_fpu_pkg;
 
   // rv64_fpu: out_valid comes this many cycles after in_valid, for every operation
   localparam int FPU_LATENCY = 5;
+
+  /* verilator lint_on UNUSEDPARAM */
 
 endpackage

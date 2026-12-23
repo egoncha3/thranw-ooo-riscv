@@ -20,9 +20,13 @@ PYTEST_ARGS = -q $(if $(filter-out 1,$(JOBS)),-n $(JOBS))
 CORE     ?= inorder
 export SIM CORE
 
+FPU_RTL = rtl/rv64_fpu_pkg.sv rtl/rv64_fpu_unpack.sv rtl/rv64_fpu_round.sv rtl/rv64_fpu.sv \
+          rtl/rv64_fdivsqrt.sv
+
 RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
       rtl/rv64_decoder.sv rtl/rv64_branch_unit.sv rtl/rv64_forward_unit.sv \
       rtl/rv64_lsu.sv rtl/rv64_mul.sv rtl/rv64_div.sv rtl/rv64_csr.sv rtl/rv64_bpu.sv \
+      $(FPU_RTL) \
       rtl/rv64_rvc_expand.sv rtl/rv64_icache.sv rtl/rv64_dcache.sv rtl/rv64_dmem.sv \
       rtl/rv64_tlb.sv rtl/rv64_pte_perm.sv rtl/rv64_ptw.sv rtl/rv64_fetch.sv rtl/rv64_biu.sv \
       rtl/rv64_ooo_rename.sv rtl/rv64_ooo_prf.sv rtl/rv64_ooo_iq.sv rtl/rv64_ooo_lsu.sv \
@@ -64,6 +68,7 @@ mutation: suites
 lint:
 	verilator --lint-only -Wall --top-module rv64_soc $(RTL)
 	verilator --lint-only -Wall --top-module rv64_soc -GOOO=1 $(RTL)
+	for top in rv64_fpu rv64_fdivsqrt; do verilator --lint-only -Wall --top-module $$top $(FPU_RTL) || exit 1; done
 	for ooo in 0 1; do verilator --lint-only -Wall --top-module rv64_fpga_top -GOOO=$$ooo $(FPGA_RTL) || exit 1; done
 
 synth:

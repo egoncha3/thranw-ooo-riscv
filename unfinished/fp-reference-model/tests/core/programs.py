@@ -16,6 +16,9 @@ Every program built here:
     x26, streams the registers (each as two 32-bit words, low first; see
     sig_index) and the 64-word scratch buffer out through SIGOUT, then
     writes 1 to TOHOST.
+With fp=True (cores with F and D) the prologue also turns the FPU on and
+fills f0..f31, and the epilogue streams mstatus, fcsr and the f registers.
+
 The RTL's stream is compared against the reference ISS running the same
 binary, so any architectural difference (registers, memory, CSRs, trap
 behaviour, instruction count) is caught.
@@ -24,7 +27,7 @@ Register conventions inside generated programs:
   x19 base of the 16 KiB `big` array (cache capacity/conflict traffic),
   x25 interrupt count, x26 minstret snapshot, x27 trap accumulator, x28 loop counter,
   x29 jump-target / handler temp, x30 MMIO base, x31 scratch-buffer base.
-Random code only writes x1..x10 (and x0).
+Random code only writes x1..x10 (and x0), and f0..f11.
 """
 
 from __future__ import annotations
@@ -173,6 +176,45 @@ dump:
     sw   x29, 0(x30)
 2:  j    2b
 """
+
+
+# Floating-point state. The f registers start as doubles and boxed singles of
+# small numbers, so that the first operations on them aren't all NaNs.
+FP_INIT = [0x3FF0_0000_0000_0000, 0xC000_0000_0000_0000, 0x3FD5_5555_5555_5555, 0x4059_0CCC_CCCC_CCCD,
+           0xFFFF_FFFF_3F80_0000, 0xFFFF_FFFF_C049_0FDB, 0xFFFF_FFFF_3EAA_AAAB, 0xFFFF_FFFF_4B7F_FFFF]
+
+
+def fp_setup(fs: int = 1) -> str:
+    """M-mode prologue fragment: mstatus.FS = fs (1 Initial, 3 Dirty), fcsr
+    and all f registers defined. (Writing them leaves FS Dirty.)"""
+    asm = f"    li   x29, 0x6000\n    csrc mstatus, x29\n    li   x29, {fs << 13:#x}\n    csrs mstatus, x29\n"
+    asm += "    csrwi fcsr, 0\n"
+    for i in range(32):
+        asm += f"    li   x29, {FP_INIT[i % len(FP_INIT)] + (i << 13 if i % 8 < 4 else i // 8):#x}\n"
+        asm += f"    fmv.d.x f{i}, x29\n"
+    return asm
+
+
+# After the integer part of the epilogue: mstatus as the body left it (FS, SD),
+# then fcsr and f0..f31, the FPU turned on if the body had turned it off.
+FP_DUMP = """
+    csrr x28, mstatus
+    sw   x28, 8(x30)
+    srli x28, x28, 32
+    sw   x28, 8(x30)
+    li   x28, 0x6000
+    csrs mstatus, x28
+    csrr x28, fcsr
+    sw   x28, 8(x30)
+""" + "".join(f"    fmv.x.d x28, f{r}\n    sw   x28, 8(x30)\n    srli x28, x28, 32\n    sw   x28, 8(x30)\n"
+             for r in range(32))
+FP_DUMP_WORDS = 3 + 64                               # the last words of the signature
+
+
+def epilogue(fp: bool = False) -> str:
+    end = "    li   x29, 1\n    sw   x29, 0(x30)\n"
+    assert EPILOGUE.count(end) == 1
+    return EPILOGUE.replace(end, FP_DUMP.lstrip("\n") + end) if fp else EPILOGUE
 
 
 def data_section(rng: random.Random | None = None, paged: bool = False) -> str:
@@ -339,25 +381,31 @@ def irq_setup(timer_first: int | None = None, external: bool = False,
 
 
 def wrap(body: str, rng: random.Random | None = None, irq: dict | None = None,
-         paged: dict | None = None) -> str:
+         paged: dict | None = None, fp: bool = False) -> str:
     """A complete test program. paged: run the body in S or U under Sv39,
-    {"mode": "S" | "U", "pages": "4k" | "mega", "medeleg": .., "mideleg": ..}."""
+    {"mode": "S" | "U", "pages": "4k" | "mega", "medeleg": .., "mideleg": ..}.
+    fp: the body uses F and D (build it with fp=True as well)."""
     # Paged: MIE stays 0 in the M-mode prologue (an interrupt there would
     # overwrite the MPP it sets up); M-level interrupts are enabled anyway
     # once the body runs below M.
-    setup = irq_setup(**irq, global_enable=not paged) if irq else ""
+    setup = fp_setup() if fp else ""
+    setup += irq_setup(**irq, global_enable=not paged) if irq else ""
     if paged:
         setup += paged_setup(**paged)
         body += "    ecall                        # back to M for the epilogue\n"
-    return (PROLOGUE + setup + body + EPILOGUE + trap_handler(bool(paged)) +
+    return (PROLOGUE + setup + body + epilogue(fp) + trap_handler(bool(paged)) +
             data_section(rng, bool(paged)))
 
 
-def build(name: str, asm: str, work: Path) -> tuple[Path, bytes]:
+FP_MARCH = "rv64imafdc_zba_zbb_zbs_zicsr_zifencei"
+
+
+def build(name: str, asm: str, work: Path, fp: bool = False) -> tuple[Path, bytes]:
     work.mkdir(parents=True, exist_ok=True)
     src = work / f"{name}.S"
     src.write_text(asm)
-    elf = toolchain.compile_asm(src, work / f"{name}.elf")
+    elf = toolchain.compile_asm(src, work / f"{name}.elf",
+                                march=FP_MARCH if fp else toolchain.DEFAULT_MARCH)
     image = toolchain.elf_to_image(elf)
     return toolchain.image_to_hex(image, work / f"{name}.hex"), image
 
@@ -404,13 +452,164 @@ TRAPS = [
 ]
 
 
+# F and D
+FP_RM = ["", "", "", ", rne", ", rtz", ", rdn", ", rup", ", rmm"]        # "": dynamic (frm)
+FP_VALUES = {                                        # the interesting ends of each format
+    "d": [0, 1 << 63, 0x3FF << 52, 0xBFF << 52, 0x7FF << 52, 0xFFF << 52, 0x7FF8 << 48, 0x7FF0_0000_0000_0001,
+          0xFFF7_FFFF_FFFF_FFFF, 1, (1 << 63) | 1, 0x000F_FFFF_FFFF_FFFF, 0x0010_0000_0000_0000,
+          0x7FEF_FFFF_FFFF_FFFF, 0xFFEF_FFFF_FFFF_FFFF, 0x3FEF_FFFF_FFFF_FFFF, 0x3FF0_0000_0000_0001,
+          0x3FE0_0000_0000_0000, 0x4330_0000_0000_0001, 0x41DF_FFFF_FFC0_0000, 0x41E0_0000_0000_0000,
+          0xC1E0_0000_0020_0000, 0x43E0_0000_0000_0000, 0xC3E0_0000_0000_0000, 0x43EF_FFFF_FFFF_FFFF,
+          0x47EF_FFFF_F000_0000, 0x47EF_FFFF_E000_0000, 0x3690_0000_0000_0000, 0x380F_FFFF_FFFF_FFFF],
+    "s": [0, 1 << 31, 0x3F80_0000, 0xBF80_0000, 0x7F80_0000, 0xFF80_0000, 0x7FC0_0000, 0x7F80_0001, 0xFFBF_FFFF,
+          1, 0x8000_0001, 0x007F_FFFF, 0x0080_0000, 0x7F7F_FFFF, 0xFF7F_FFFF, 0x3F7F_FFFF, 0x3F80_0001,
+          0x3F00_0000, 0x3FC0_0000, 0x4B00_0001, 0x4F00_0000, 0xCF00_0000, 0xCF00_0001, 0x4F7F_FFFF,
+          0x5F00_0000, 0xDF00_0000, 0x5F7F_FFFF, 0x0C00_0000, 0x7E80_0000],
+}
+
+
+def fp_reg(rng: random.Random, t: str) -> str:
+    """f0..f5 hold doubles and f6..f11 singles, with some exceptions: a
+    register read in the other format is nearly always a NaN."""
+    if rng.random() < 0.06:
+        t = "s" if t == "d" else "d"
+    return f"f{rng.randrange(6) + (6 if t == 's' else 0)}"
+
+
+def fp_op(rng: random.Random, x) -> str:
+    """One computational instruction, any of them. x: picks an x register."""
+    t = rng.choice("sd")
+    r = lambda fmt=t: fp_reg(rng, fmt)  # noqa: E731
+    rm = rng.choice(FP_RM)
+    kind = rng.choices(["arith", "muladd", "div", "sqrt", "sign", "minmax", "compare", "class", "to int",
+                        "from int", "format", "move"], [24, 14, 5, 3, 5, 5, 7, 2, 8, 10, 5, 5])[0]
+    if kind == "arith":
+        return f"{rng.choice(['fadd', 'fsub', 'fmul'])}.{t} {r()}, {r()}, {r()}{rm}"
+    if kind == "muladd":
+        return f"{rng.choice(['fmadd', 'fmsub', 'fnmadd', 'fnmsub'])}.{t} {r()}, {r()}, {r()}, {r()}{rm}"
+    if kind == "div":
+        return f"fdiv.{t} {r()}, {r()}, {r()}{rm}"
+    if kind == "sqrt":
+        return f"fsqrt.{t} {r()}, {r()}{rm}"
+    if kind == "sign":
+        return f"{rng.choice(['fsgnj', 'fsgnjn', 'fsgnjx'])}.{t} {r()}, {r()}, {r()}"
+    if kind == "minmax":
+        return f"{rng.choice(['fmin', 'fmax'])}.{t} {r()}, {r()}, {r()}"
+    if kind == "compare":
+        return f"{rng.choice(['feq', 'flt', 'fle'])}.{t} {x()}, {r()}, {r()}"
+    if kind == "class":
+        return f"fclass.{t} {x()}, {r()}"
+    if kind == "to int":
+        return f"fcvt.{rng.choice(['w', 'wu', 'l', 'lu'])}.{t} {x()}, {r()}{rm}"
+    if kind == "from int":
+        i = rng.choice(["w", "wu", "l", "lu"])
+        return f"fcvt.{t}.{i} {r()}, {x()}" + ("" if t == "d" and i[0] == "w" else rm)
+    if kind == "format":
+        return f"fcvt.s.d {r('s')}, {r('d')}{rm}" if t == "s" else f"fcvt.d.s {r('d')}, {r('s')}"
+    m = "w" if t == "s" else "d"
+    return rng.choice([f"fmv.x.{m} {x()}, {r()}", f"fmv.{m}.x {r()}, {x()}"])
+
+
+def fp_value(rng: random.Random, t: str) -> int:
+    """A bit pattern: often an ordinary number, else a special one, or any."""
+    c = rng.random()
+    if c < 0.35:
+        return rng.choice(FP_VALUES[t])
+    if c < 0.45:
+        return rng.getrandbits(32 if t == "s" else 64)
+    mbits, bias, bits = (23, 127, 32) if t == "s" else (52, 1023, 64)
+    fraction = rng.getrandbits(mbits) & (-1 << rng.choice([0, 0, mbits // 2, mbits - 3]))
+    return rng.getrandbits(1) << (bits - 1) | (bias + rng.randint(-6, 28)) << mbits | fraction
+
+
+def fp_encoding(rng: random.Random) -> int:
+    """An OP-FP or multiply-add encoding with random fields: often reserved
+    (format, rounding mode, function, rs2), so illegal. x results go to x0-x7."""
+    opcode = rng.choice([0x53, 0x53, 0x53, 0x43, 0x47, 0x4B, 0x4F])
+    f5 = rng.choice([0, 1, 2, 3, 4, 5, 8, 0x0B, 0x14, 0x18, 0x1A, 0x1C, 0x1E, rng.randrange(32)])
+    fmt = rng.choice([0, 1, 0, 1, 2, 3])
+    rs2 = rng.choice([0, 1, 2, 3, rng.randrange(32)])
+    return (f5 << 27 | fmt << 25 | rs2 << 20 | rng.randrange(12) << 15 | rng.randrange(8) << 12 |
+            rng.randrange(8) << 7 | opcode)
+
+
+FP_KINDS = {"fp_op": 90, "fp_load": 16, "fp_store": 12, "fp_far": 8, "fp_rvc": 6, "fp_value": 24, "fp_csr": 7,
+            "fp_state": 3, "fp_trap": 3, "fp_encoding": 4, "fp_chain": 4}
+
+
+def fp_item(rng: random.Random, kind: str, x, paged: dict | None, misaligned: bool) -> str:
+    """One item of the random FP kinds. x: picks an x register."""
+    r = lambda m: fp_reg(rng, "s" if m == "w" else m)  # noqa: E731
+    mem = lambda: rng.choice([("w", 4), ("d", 8)])  # noqa: E731
+    status = "sstatus" if paged else "mstatus"       # (U mode: illegal)
+    if kind == "fp_op":
+        return fp_op(rng, x)
+    if kind in ("fp_load", "fp_store"):
+        t, size = mem()
+        return f"f{'l' if kind == 'fp_load' else 's'}{t} {r(t)}, {rng.randrange(0, BUF_WORDS * 4, size)}(x31)"
+    if kind == "fp_far":                             # misses, evictions; paged: every fault
+        t, size = mem()
+        off = rng.randrange(0, BIG_BYTES, size)
+        if paged and rng.random() < 0.6:
+            off += alias_va(rng.choice(ALIAS_KINDS)[0]) - 0x8000_0000
+        return f"li x28, {off}\n    add x28, x28, x19\n    f{rng.choice('ls')}{t} {r(t)}, 0(x28)"
+    if kind == "fp_rvc":
+        fp8 = f"f{rng.randint(8, 11)}"
+        return rng.choice([
+            f"addi x8, x31, {rng.randrange(0, 128, 8)}\n    c.fld {fp8}, {rng.randrange(0, 128, 8)}(x8)",
+            f"addi x9, x31, {rng.randrange(0, 128, 8)}\n    c.fsd {fp8}, {rng.randrange(0, 128, 8)}(x9)",
+            f"mv x2, x31\n    c.fldsp {r('d')}, {rng.randrange(0, 256, 8)}(x2)",
+            f"mv x2, x31\n    c.fsdsp {r('d')}, {rng.randrange(0, 256, 8)}(x2)"])
+    if kind == "fp_value":
+        t = rng.choice("sd")
+        v = fp_value(rng, t)
+        if t == "s" and rng.random() < 0.08:         # a single that isn't boxed
+            return f"li x28, {v | rng.getrandbits(32) << 32:#x}\n    fmv.d.x {r('s')}, x28"
+        return f"li x28, {v:#x}\n    fmv.{'w' if t == 's' else 'd'}.x {r(t)}, x28"
+    if kind == "fp_csr":
+        csr = rng.choice(["fflags", "fflags", "frm", "fcsr"])
+        # mostly a legal frm: with 5..7 every dynamic operation is illegal
+        rm = rng.choice([0, 1, 2, 3, 4, 0, 1, 2, 3, 4, rng.randrange(8)])
+        return rng.choice([
+            f"csrr {x()}, {csr}", f"csrwi frm, {rm}", f"csrrwi {x()}, frm, {rm}",
+            f"li x28, {rm << 5 | rng.randrange(32)}\n    csrrw {x()}, fcsr, x28",
+            f"csrrci {x()}, fflags, {rng.randrange(32)}", f"csrrsi {x()}, fflags, {rng.randrange(32)}",
+            f"csrrw {x()}, fflags, {x()}"])
+    if kind == "fp_state":                           # FS: any state, then On again
+        op = "\n    ".join(rng.choice([fp_op(rng, x), f"fld {r('d')}, 0(x31)", f"fsw {r('s')}, 4(x31)",
+                                       f"csrr {x()}, fcsr", "nop"]) for _ in range(rng.randint(1, 3)))
+        return (f"li x28, 0x6000\n    csrc {status}, x28\n    li x28, {rng.randrange(4) << 13:#x}\n"
+                f"    csrs {status}, x28\n    {op}\n    csrr {x()}, {status}\n"
+                f"    li x28, {rng.choice([1, 2, 3]) << 13:#x}\n    csrs {status}, x28")
+    if kind == "fp_trap":
+        t, size = mem()
+        load = rng.choice("ls")
+        bad = ["li x28, 1\n    slli x28, x28, 32", "li x28, -8"]     # above the physical address space
+        if misaligned:
+            bad += [f"addi x28, x31, {rng.randrange(1, size)}"] * 4
+        return f"{rng.choice(bad)}\n    f{load}{t} {r(t)}, 0(x28)"
+    if kind == "fp_encoding":
+        return f".word {fp_encoding(rng):#010x}"
+    # fp_chain: a loop that loads, accumulates and stores
+    n, t = rng.randint(2, 6), rng.choice("sd")
+    m, a, b = "w" if t == "s" else "d", r(t), r(t)
+    return (f"li x28, {n}\n    addi x29, x31, {rng.randrange(0, 64, 8)}\n1:  fl{m} {a}, 0(x29)\n"
+            f"    fmadd.{t} {b}, {a}, {r(t)}, {b}\n    fs{m} {b}, 8(x29)\n    addi x29, x29, 8\n"
+            f"    addi x28, x28, -1\n    bnez x28, 1b")
+
+
 def random_program(seed: int, length: int = 400, irq: dict | None = None,
-                   paged: dict | None = None) -> str:
+                   paged: dict | None = None, fp: bool = False, portable: bool = False) -> str:
     """paged: see wrap(). The body then also makes accesses and jumps through
     the alias megapages (every kind of translation fault), runs SFENCE.VMA
-    and flips SUM / MXR (U mode: these trap as illegal)."""
+    and flips SUM / MXR (U mode: these trap as illegal).
+    fp: F and D instructions as well (about half of the items).
+    portable: nothing that another RISC-V implementation may do differently
+    (instruction counts, misa, traps on misaligned accesses, LR / SC)."""
     rng = random.Random(seed)
     traps = [t for t in TRAPS if not (paged and t == "ecall")]   # ECALL ends a paged body
+    if portable:
+        traps = [t for t in traps if not t.endswith("(x31)")]     # the misaligned ones
     rd = lambda: "x0" if rng.random() < 0.03 else rng.choice(HAZARD_RD)  # noqa: E731
     rs = lambda: rng.choice(HAZARD_RS)  # noqa: E731
 
@@ -421,18 +620,22 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
     init = "".join(f"    li   x{i}, 0x{initval():016x}\n" for i in range(1, 11))
 
     for i in range(length):
+        atomics = 0 if portable else 1
         kind = rng.choices(
             ["alu_r", "alu_i", "shift_i", "upper", "load", "store", "branch",
              "jal", "jalr", "loop", "muldiv", "div_edge", "csr", "trap",
              "fence_i", "sw_irq", "far_load", "far_store",
              "b_r", "b_unary", "b_imm", "amo", "lrsc", "amo_trap", "rvc_mix",
-             "alu_w", "b_w", "muldivw", "alias", "fetch_pf", "sfence", "sstatus_bits"],
+             "alu_w", "b_w", "muldivw", "alias", "fetch_pf", "sfence", "sstatus_bits"] + (list(FP_KINDS) if fp else []),
             weights=[20, 14, 5, 3, 12, 9, 10, 3, 3, 2, 10, 1, 4, 3, 1,
-                     2 if irq and irq.get("software") else 0, 5, 5, 8, 4, 4, 5, 3, 1, 4,
-                     10, 5, 5] + ([8, 2, 2, 2] if paged else [0, 0, 0, 0]))[0]
+                     2 if irq and irq.get("software") else 0, 5, 5, 8, 4, 4, 5, 3 * atomics, atomics, 4,
+                     10, 5, 5] + ([8, 2, 2, 2] if paged else [0, 0, 0, 0]) +
+            (list(FP_KINDS.values()) if fp else []))[0]
         fwd = lambda: f"L{min(length, i + rng.randint(1, 4))}"  # noqa: E731
 
-        if kind == "alu_r":
+        if kind in FP_KINDS:
+            items.append(fp_item(rng, kind, lambda: rng.choice(HAZARD_RD), paged, not portable))
+        elif kind == "alu_r":
             m = rng.choice(["add", "sub", "sll", "slt", "sltu", "xor",
                             "srl", "sra", "or", "and"])
             items.append(f"{m} {rd()}, {rs()}, {rs()}")
@@ -514,7 +717,8 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
             elif rng.random() < 0.5:
                 items.append(f"{m}i {rd()}, {scratch}, {rng.randrange(32)}")
             else:
-                items.append(f"csrr {rd()}, {rng.choice(['minstret', 'instret', 'misa', 'mhartid'])}")
+                items.append(f"csrr {rd()}, "
+                             f"{rng.choice(['minstret', 'instret', 'misa', 'mhartid'] if not portable else ['mhartid'])}")
         elif kind == "trap":
             items.append(rng.choice(traps))
         elif kind == "alias":
@@ -522,7 +726,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
             k = rng.choice(ALIAS_KINDS)[0]
             m, size = rng.choice([("ld", 8), ("lw", 4), ("lbu", 1), ("sd", 8), ("sw", 4),
                                   ("sb", 1), ("amoadd.w", 4), ("amoswap.d", 8), ("lr.d", 8),
-                                  ("sc.w", 4)])
+                                  ("sc.w", 4)][:8 if portable else 10])
             off = rng.randrange(0, BIG_BYTES, size)
             base = (f"li x28, {alias_va(k) - 0x8000_0000 + off}\n    add x28, x28, x19")
             if m.startswith("l") and not m.startswith("lr"):
@@ -614,7 +818,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
 
     body = init + "".join(f"L{i}:\n    {item}\n" for i, item in enumerate(items))
     body += f"L{length}:\n"
-    return wrap(body, rng, irq, paged)
+    return wrap(body, rng, irq, paged, fp)
 
 
 def random_memory(seed: int, length: int = 500) -> str:

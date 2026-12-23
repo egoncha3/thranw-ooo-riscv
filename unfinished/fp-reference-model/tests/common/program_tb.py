@@ -104,13 +104,17 @@ async def run_program(dut):
     last_commit = 0
 
     late: dict[int, int] = {}          # late-load number -> index in commits
+    # a core with F and D also logs the FP flags (see commit_check.py)
+    log_fp = want_log and "retire_fflags" in {h._name for h in dut}
 
     def log_commits() -> None:
         """Commit trace, oldest first: [pc, inst, rd (-1: none), wdata,
-        store dword address (-1: none), byte enables, data]. Lane 1 holds
-        ALU instructions only (inst 0: not traced)."""
+        store dword address (-1: none), byte enables, data] and, with F and
+        D, the flags raised. Lane 1 holds ALU instructions only (inst 0: not
+        traced)."""
         if not want_log:
             return
+        first = len(commits)
         if int(dut.retire_valid.value):
             st = int(dut.retire_st.value)
             commits.append([int(dut.retire_pc.value), int(dut.retire_inst.value),
@@ -127,8 +131,16 @@ async def run_program(dut):
                             int(dut.retire_wdata1.value),
                             int(dut.retire_st_addr1.value) if st else -1,
                             int(dut.retire_st_be1.value), int(dut.retire_st_data1.value)])
+        if log_fp:
+            lanes = [dut.retire_fflags] * int(dut.retire_valid.value) + \
+                [dut.retire_fflags1] * int(dut.retire_valid1.value)
+            for entry, flags in zip(commits[first:], lanes):
+                entry.append(int(flags.value))
         if int(dut.late_wb_valid.value) and int(dut.late_wb_lid.value) in late:
-            commits[late.pop(int(dut.late_wb_lid.value))][3] = int(dut.late_wb_data.value)
+            entry = commits[late.pop(int(dut.late_wb_lid.value))]
+            entry[3] = int(dut.late_wb_data.value)
+            if log_fp:
+                entry[7] |= int(dut.late_wb_fflags.value)
 
     while cycles < max_cycles:
         await RisingEdge(dut.clk)

@@ -53,8 +53,9 @@ in_order_only = pytest.mark.skipif(sim.OOO, reason="in-order core only")
 def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
                  ext_irq: dict | None = None, max_cycles: int = 1_000_000,
                  ignore_words: tuple[int, ...] = (), mem_maxlat: int | None = None,
-                 bp_check: bool = False, mem_check: bool = False, mem_minlat: int = 0) -> dict:
-    hex_file, image = programs.build(name, asm, WORK / name)
+                 bp_check: bool = False, mem_check: bool = False, mem_minlat: int = 0,
+                 fp: bool = False) -> dict:
+    hex_file, image = programs.build(name, asm, WORK / name, fp)
     res = sim.run_program(name, hex_file, WORK / name, expect_tohost=1,
                           ext_irq=ext_irq, max_cycles=max_cycles, mem_maxlat=mem_maxlat,
                           commit_log=True, bp_check=bp_check, mem_check=mem_check,
@@ -62,7 +63,7 @@ def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
     irqs = [tuple(t) for t in res["traps"] if t[0] & IRQ_BIT]
     # The ISS checks every commit against the RTL's log as it runs, and
     # stops at the first difference with the surrounding commits
-    iss = check_commits(name, image, res)
+    iss = check_commits(name, image, res, fpu=fp or None)
     ref = iss.result
 
     rtl_traps = [(c, pc) for c, pc, _ in res["traps"]]

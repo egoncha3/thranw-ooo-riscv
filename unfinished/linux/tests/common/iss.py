@@ -28,6 +28,7 @@ PA_BITS = 32                                         # physical address width
 TOHOST = 0xF000_0000                                 # low word of doubleword 0
 SIGOUT = 0xF000_0008                                 # low word of doubleword 1
 IRQACK = 0xF000_0010
+UART = 0xF000_1000                                   # 8 registers, 8 bytes apart
 MISA = (2 << 62) | 0x141107                          # MXL=2, I, M, A, B, C, S, U
 INT_BIT = 1 << 63
 
@@ -106,6 +107,28 @@ class IssResult:
     retired: int = 0           # instructions that completed (not trapped)
     regs: list[int] = field(default_factory=list)
     traps: list[tuple[int, int, int]] = field(default_factory=list)  # (pc, cause, tval)
+
+
+class Uart:
+    """rv64_uart.sv without its timing: bytes move at once. So a program may read
+    LSR or RBR only when that makes no difference (tests/unit/tb_uart.py has the rest).
+    Bytes only arrive in loop mode."""
+
+    def __init__(self):
+        self.regs = [0, 0, 0, 3, 0, 0, 0, 0]
+        self.sent: list[int] = []
+        self.rx: list[int] = []
+
+    def read(self, r: int) -> int:
+        if r == 0:
+            return self.rx.pop(0) if self.rx else 0
+        return {2: 0xC1 if self.regs[2] & 1 else 1, 5: 0x60 | bool(self.rx), 6: 0xB0}.get(r, self.regs[r])
+
+    def write(self, r: int, v: int) -> None:
+        if r == 0:
+            (self.rx if self.regs[4] & 0x10 else self.sent).append(v)
+        else:
+            self.regs[r] = v
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +445,7 @@ class RV64:
         self.x = [0] * 32
         self.pc = reset_pc
         self.signature: list[int] = []
+        self.uart = Uart()
         self.tohost: int | None = None
         self.traps: list[tuple[int, int, int]] = []
         self.retired = 0
@@ -531,7 +555,7 @@ class RV64:
     def pload(self, addr: int, size: int) -> int:
         """Physical load, zero-extended."""
         if self._is_mmio(addr):
-            return 0
+            return self.uart.read(addr >> 3 & 7) if addr >> 6 == UART >> 6 and not addr & 7 else 0
         if self._is_clint(addr):
             dw = self._clint_dword(addr & 0xFFF8)
             return (dw >> ((addr & 7) * 8)) & ((1 << (size * 8)) - 1)
@@ -556,6 +580,8 @@ class RV64:
                 self.tohost = value & MASK32
             elif addr == SIGOUT:
                 self.signature.append(value & MASK32)
+            elif addr >> 6 == UART >> 6 and not addr & 7:
+                self.uart.write(addr >> 3 & 7, value & 0xFF)
             return
         a = addr & self.ram_mask
         self.ram[a:a + size] = value.to_bytes(size, "little")

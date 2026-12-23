@@ -75,6 +75,7 @@ def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
         diff = [(i, hex(g), hex(e)) for i, (g, e) in enumerate(zip(got, exp)) if g != e]
         raise AssertionError(f"{name}: signature differs from ISS at "
                              f"(word, rtl, iss) {diff[:6]}")
+    assert res["uart"] == iss.uart.sent, f"{name}: sent {bytes(res['uart'])}, expected {bytes(iss.uart.sent)}"
     # Every instruction leaving WB must be one the ISS completed (trapped
     # instructions must not reach WB)
     assert res["instret"] == ref.retired, \
@@ -2098,6 +2099,53 @@ def test_predictor_checkpoints(kind):
     seen = res["bp_seen"]
     print(name, seen)
     assert seen["instructions"] > 1000 and seen["redirect lane 0"] > 20, seen
+
+
+# ---------------------------------------------------------------- UART
+def test_uart_reads_only_when_due():
+    """A read of the UART's data register takes a byte out. In loop mode, reads behind
+    badly predicted branches (which wait for a divide) must not take any."""
+    res = check_vs_iss("uart_reads", programs.wrap("""
+        li   x5, 0xF0001000
+        li   x6, 0x07
+        sb   x6, 16(x5)         # FCR: on, clear both
+        li   x6, 0x10
+        sb   x6, 32(x5)         # MCR: loop
+        li   x7, 0x5EED1
+        li   x8, 60
+        li   x9, 1
+1:      slli x10, x7, 13        # x7: pseudo-random
+        xor  x7, x7, x10
+        srli x10, x7, 7
+        xor  x7, x7, x10
+        slli x10, x7, 17
+        xor  x7, x7, x10
+        sb   x8, 0(x5)
+        andi x11, x7, 1
+        divu x11, x11, x9
+        beqz x11, 2f            # half the time
+        lbu  x12, 0(x5)
+        lbu  x13, 0(x5)
+        add  x14, x14, x12
+2:      lbu  x15, 40(x5)        # LSR
+        addi x8, x8, -1
+        bnez x8, 1b
+        li   x8, 16
+3:      lbu  x12, 0(x5)
+        lbu  x15, 40(x5)
+        addi x8, x8, -1
+        bnez x8, 3b
+        # then out on the line
+        sb   x0, 32(x5)
+        li   x6, 0x0a6b4f       # "Ok\\n"
+        sb   x6, 0(x5)
+        srli x6, x6, 8
+        sw   x6, 0(x5)          # any size will do: the low byte counts
+        srli x6, x6, 8
+        sd   x6, 0(x5)
+    """))
+    assert bytes(res["uart"]) == b"Ok\n"
+    assert res["mispredicts"] >= 15
 
 
 # ------------------------------------------------ store buffer, missed loads

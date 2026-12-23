@@ -8,6 +8,8 @@
 #   make mutation   prove the tests catch injected pipeline bugs
 #   make lint       Verilator -Wall lint
 #   make synth      FPGA resources and clock estimate, both cores (fpga/synth.py)
+#   make linux      build Linux, firmware and a root file system (linux/README.md)
+#   make linux-boot boot it on CORE
 #
 # Options:  CORE=inorder|ooo   SIM=verilator|icarus   JOBS=N   WAVES=1   N_RANDOM=100
 #           N_RANDOM_IRQ=50   MEM_MAXLAT=15 (random memory latency, default 6)
@@ -33,7 +35,8 @@ RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
 FPGA_RTL = $(filter-out rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_soc.sv,$(RTL)) \
            fpga/rv64_axi_bram.sv fpga/rv64_fpga_top.sv
 
-.PHONY: all test unit core compliance riscv-tests arch-test bench mutation lint synth suites clean
+.PHONY: all test unit core compliance riscv-tests arch-test bench mutation lint synth suites clean \
+        linux linux-boot print-rtl
 
 all: test
 
@@ -76,6 +79,16 @@ third_party/riscv-tests/isa third_party/riscv-arch-test/riscv-test-suite:
 
 clean:
 	rm -rf build .pytest_cache tests/**/__pycache__ results.xml
+
+linux:
+	JOBS=$(JOBS) linux/build.sh
+
+LINUX_BUILD ?= build/linux
+linux-boot:
+	test -e $(LINUX_BUILD)/image.hex || $(MAKE) linux
+	linux/sim.sh $(CORE) > $(LINUX_BUILD)/sim_$(CORE).log
+	$(LINUX_BUILD)/sim_$(CORE)/Vrv64_soc +hex=$(LINUX_BUILD)/image.hex \
+	    +type='cat /proc/cpuinfo\nps\nmd5sum /bin/busybox\npoweroff -f\n'
 
 print-rtl:
 	@echo $(RTL)

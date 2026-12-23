@@ -63,11 +63,13 @@ async def run_program(dut):
 
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     dut.ext_irq.value = 0
+    dut.uart_rx_valid.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 3)
     dut.rst_n.value = 1
 
     sig: list[int] = []
+    uart: list[int] = []               # bytes sent
     traps: list[list[int]] = []        # [cause, mepc, minstret_lo]
     mispredicts = 0
     tohost = None
@@ -170,6 +172,8 @@ async def run_program(dut):
                 dut.ext_irq.value = drive
         if int(dut.sig_valid.value):
             sig.append(int(dut.sig_data.value))
+        if int(dut.uart_tx_valid.value):
+            uart.append(int(dut.uart_tx_data.value))
         if int(dut.tohost_valid.value):
             tohost = int(dut.tohost_data.value)
             if tohost != 0:
@@ -199,7 +203,7 @@ async def run_program(dut):
     if case.get("result_json"):
         with open(case["result_json"], "w") as fh:
             json.dump({"cycles": cycles, "instret": instret, "tohost": tohost,
-                       "stop": stop_reason, "signature": sig,
+                       "stop": stop_reason, "signature": sig, "uart": uart,
                        "traps": traps, "mispredicts": mispredicts,
                        "ext_irq_raised": irq_raised,
                        "bp_seen": dict(bp_seen), "ooo_seen": ooo_seen, "mem_seen": dict(mem_seen),

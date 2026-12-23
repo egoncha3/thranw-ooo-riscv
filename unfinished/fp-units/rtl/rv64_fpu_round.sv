@@ -11,11 +11,13 @@
 // it would round up to that number with one more bit of precision. That is why
 // the first two bits below the last place come in separately from the rest.
 
-module rv64_fpu_round (
+module rv64_fpu_round
+  import rv64_fpu_pkg::*;
+(
   input  logic        dbl,       // result format
   input  logic [2:0]  rm,        // RM_*
   input  logic        sign,
-  input  logic        exp_big,   // exponent too large for the format already
+  input  logic        exp_big,   // the exponent does not even fit its field
   input  logic [10:0] exp,       // biased for the result format
   input  logic [52:0] sig,
   input  logic        guard,     // the first bit below sig,
@@ -27,7 +29,6 @@ module rv64_fpu_round (
   output logic        uf,
   output logic        nx
 );
-  import rv64_fpu_pkg::*;
 
   // Last place, first and second bit below it, and the rest
   logic l, g, r, s;
@@ -54,7 +55,9 @@ module rv64_fpu_round (
   assign packed_up = {exp, sig[51:29], dbl ? sig[28:0] : 29'h1FFF_FFFF} + {62'b0, inc};
 
   logic too_big, to_inf;
-  assign too_big = exp_big || (dbl ? (packed_up[62:52] == 11'h7FF) : (packed_up[59:52] == 8'hFF));
+  assign too_big = exp_big ||                    // or is all ones, before or after rounding
+                   (dbl ? (exp       == 11'h7FF) : (exp[7:0]         == 8'hFF)) ||
+                   (dbl ? (packed_up[62:52] == 11'h7FF) : (packed_up[59:52] == 8'hFF));
   assign to_inf  = (rm == RM_RNE) || (rm == RM_RMM) || away;
 
   always_comb begin

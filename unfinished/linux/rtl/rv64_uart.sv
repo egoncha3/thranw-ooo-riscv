@@ -12,7 +12,8 @@
 // they are, a board needs a serialiser behind it that uses `divisor` (baud
 // rate = clock / (16 x divisor)). Frames are always 8N1; LCR is only stored.
 // MCR.LOOP connects transmitter to receiver and MCR to MSR.
-// No receive timeout: with FIFOs on, any received byte raises the interrupt.
+// No receive timeout: any received byte raises the interrupt. The FIFOs are always
+// in use; FCR only clears them and shows in IIR.
 
 module rv64_uart #(
   parameter int DEPTH = 16                       // both FIFOs, power of two
@@ -90,8 +91,8 @@ module rv64_uart #(
   end
 
   // ------------------------------------------------------------- registers
-  // "Transmitter empty" interrupt: raised when the FIFO runs empty or is
-  // enabled while empty; reading IIR when it says so, or writing data, clears it
+  // "Transmitter empty" interrupt: raised when the FIFO runs empty, is cleared, or
+  // when enabled while empty; reading IIR when it says so, or writing data, clears it
   logic [7:0] iir;
   logic       tx_last, ier_we;
   assign tx_last = tx_pop && (tx_wp - tx_rp == (AW+1)'(1)) && !tx_push;
@@ -110,7 +111,7 @@ module rv64_uart #(
       fifo_en <= 1'b0;  thre_irq <= 1'b0;  divisor <= 16'd1;
     end else begin
       if (tx_push)                                       thre_irq <= 1'b0;
-      else if (tx_last || (ier_we && wdata[1] && !ier[1] && tx_empty))
+      else if (tx_last || (fcr_we && wdata[2]) || (ier_we && wdata[1] && !ier[1] && tx_empty))
                                                          thre_irq <= 1'b1;
       else if (re && addr == 3'd2 && iir[3:0] == 4'b0010) thre_irq <= 1'b0;
       if (we) begin

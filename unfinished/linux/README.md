@@ -15,7 +15,8 @@ Both have:
 - Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages)
   and a hardware page-table walker; A/D bits are managed by software
   (Svade-style page faults)
-- CLINT timer, software and external interrupts
+- CLINT timer, software and external interrupts; a 16550-compatible UART
+- **boots Linux** to a shell in simulation, on both cores ([linux/README.md](linux/README.md))
 - a gshare + block-based BTB + return-stack branch predictor
 - 4 KiB I- and D-caches with 64-bit datapaths; the D$ is non-blocking
 - a 64-bit AXI4 master port (32-bit physical addresses)
@@ -419,6 +420,8 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_decoder.sv`, `rv64_imm_gen.sv`, `rv64_branch_unit.sv`, `rv64_lsu.sv` | datapath pieces |
 | `rtl/rv64_mul.sv`, `rv64_div.sv`, `rv64_csr.sv`, `rv64_clint.sv` | M extension, CSRs and privilege state, CLINT |
 | `rtl/rv64_axi_xbar.sv`, `rv64_axi_regs.sv` | 1→3 interconnect, AXI→register adapter |
+| `rtl/rv64_uart.sv` | 16550-compatible UART: registers and FIFOs |
+| `linux/` | builds and boots Linux on the simulated SoC |
 | `rtl/rv64_axi_mem_sim.sv` | simulation RAM: random latency (`+mem_maxlat`, `+mem_minlat`, `+mem_seed`), 4 overlapping reads |
 | `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule |
 | `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS` parameters) |
@@ -609,9 +612,9 @@ From v6:
 
 ## Limitations / possible next steps
 
-* Not yet booted Linux: needs an SBI firmware (OpenSBI), a device tree,
-  a UART and more RAM in the SoC; Sstc or an SBI timer path; and ideally
-  hardware A/D updates (Svadu) for speed.
+* Linux boots in simulation (`linux/README.md`), with a polled UART. Missing for
+  more: an interrupt controller (PLIC) with a supervisor external interrupt,
+  storage; for speed Sstc and hardware A/D updates (Svadu).
 * No F/D: a standard Linux userland (rv64gc) needs them.
 * 0 PMP entries (OpenSBI works without them, but warns); no ASIDs; no
   debug triggers; no Zcb/Zbc/Zbkb.
