@@ -17,6 +17,7 @@ so they now apply unchanged.)
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -63,7 +64,12 @@ def patched_env() -> Path:
     assert patched != text, "arch_test.h layout changed; update the LA patch"
     marker = "#ifndef RVMODEL_SET_MSW_INT"
     patched = patched.replace(marker, LA_FIX_MACRO + "\n" + marker, 1)
-    (dst_dir / "arch_test.h").write_text(patched)
+    # Other pytest workers may be compiling with it: never leave it half written
+    dst = dst_dir / "arch_test.h"
+    if not dst.exists() or dst.read_text() != patched:
+        tmp = dst_dir / f"arch_test.{os.getpid()}.tmp"
+        tmp.write_text(patched)
+        os.replace(tmp, dst)
     return dst_dir
 
 

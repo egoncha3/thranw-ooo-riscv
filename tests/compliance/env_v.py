@@ -14,6 +14,7 @@ upstream code.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def patched_env(riscv_tests: Path, work: Path) -> Path:
     dst = work / "env"
     if (dst / "v" / "vm.c").exists():
         return dst / "v"
-    tmp = work / "env.tmp"
+    tmp = work / f"env.{os.getpid()}.tmp"              # (several pytest workers may get here at once)
     shutil.rmtree(tmp, ignore_errors=True)
     shutil.copytree(riscv_tests / "env", tmp)
     vm = tmp / "v" / "vm.c"
@@ -70,8 +71,10 @@ def patched_env(riscv_tests: Path, work: Path) -> Path:
         "#pragma once\nstatic inline int isspace(int c)"
         " { return c == ' ' || (c >= '\\t' && c <= '\\r'); }\n"
         "static inline int isdigit(int c) { return c >= '0' && c <= '9'; }\n")
-    shutil.rmtree(dst, ignore_errors=True)
-    tmp.rename(dst)
+    try:
+        tmp.rename(dst)
+    except OSError:                                    # another worker was first
+        shutil.rmtree(tmp)
     return dst / "v"
 
 
