@@ -65,7 +65,7 @@ class Groups:
         state expected after it, and a label."""
         f, b = self.f, self.b
         i = lambda h: int(h.value)  # noqa: E731
-        if not i(f.push):
+        if not i(f.push) or i(f.redirect):
             return None
         ghr, top, cnt = state = self.state()
         follows = i(b.hit) and not i(f.pend) and i(f.f_fault) == 0

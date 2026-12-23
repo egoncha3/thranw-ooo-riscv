@@ -126,10 +126,13 @@ module rv64_icache #(
     end else begin
       if (invalidate) inv_pending <= 1'b1;
 
+      // (`start` is late: the address is taken whenever no refill needs it)
+      if (!refilling) begin
+        r_addr <= {paddr[31:5], 5'b0};
+        r_way  <= !valid0[idx] ? 1'b0 : (!valid1[idx] ? 1'b1 : lru[idx]);
+      end
       if (start) begin
         refilling <= 1'b1;
-        r_addr    <= {paddr[31:5], 5'b0};
-        r_way     <= !valid0[idx] ? 1'b0 : (!valid1[idx] ? 1'b1 : lru[idx]);
         // the victim way is invalid until its refill completes
         if (!valid0[idx])      valid0[idx] <= 1'b0;
         else if (!valid1[idx]) valid1[idx] <= 1'b0;

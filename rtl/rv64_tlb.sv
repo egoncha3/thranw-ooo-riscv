@@ -97,10 +97,13 @@ module rv64_tlb
   // entry contents: no reset needed (guarded by valid)
   always_ff @(posedge clk) begin
     if (fill && !flush) begin
-      e_vpn[32'(next)*27 +: 27]  <= fill_vpn;
-      e_level[32'(next)*2 +: 2]  <= fill_level;
-      e_ppn[32'(next)*20 +: 20]  <= fill_ppn;
-      e_perm[32'(next)*5 +: 5]   <= {fill_d, fill_u, fill_x, fill_w, fill_r};
+      for (int i = 0; i < ENTRIES; i++)          // (an index times 27 would be a multiplier)
+        if (next == IW'(i)) begin
+          e_vpn[i*27 +: 27] <= fill_vpn;
+          e_level[i*2 +: 2] <= fill_level;
+          e_ppn[i*20 +: 20] <= fill_ppn;
+          e_perm[i*5 +: 5]  <= {fill_d, fill_u, fill_x, fill_w, fill_r};
+        end
     end
   end
 

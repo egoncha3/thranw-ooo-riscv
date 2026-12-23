@@ -34,7 +34,7 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
-make mutation          # inject 300 realistic bugs, check every one is caught
+make mutation          # inject 307 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -70,7 +70,7 @@ instruction is compared with the reference ISS (see Verification).
 |---|---:|---|
 | Unit (ALU incl. W/B forms, LVT regfile, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive, branch predictor vs model) | 9 | pass |
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings, expansion) | 2 | pass |
-| Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 43 | pass |
+| Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 44 | pass |
 | Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk) | 16 | pass |
 | Interrupt programs | 3 | pass |
 | Swept corner cases: an interrupt in every cycle around a wrongly predicted jump (6 kinds) and around atomic / device accesses (2); a branch resolving in every cycle of a wrong-path page walk (3) | 11 | pass |
@@ -89,7 +89,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `p` env: `rv64ui` `rv64um` `rv64ua` `rv64uc` `rv64mi` `rv64si` `rv64uzba` `rv64uzbb` `rv64uzbs` | 149 (+3 skipped) | pass |
 | riscv-tests `v` env (Sv39, demand paging): the 7 user suites | 127 (+1 skipped) | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
-| Mutation check | 300/300 bugs caught (99 in the out-of-order modules) | |
+| Mutation check | 307/307 bugs caught (99 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round (23 tests there, 31 here).
@@ -125,7 +125,7 @@ zero-wait memory. Cycles:
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup |
 |---|---:|---:|---:|---:|---:|
 | matmul 16×16 | 31444 | 1.02 | 17371 | 1.85 | 1.81x |
-| quicksort 512 | 52767 | 1.11 | 48932 | 1.20 | 1.08x |
+| quicksort 512 | 52765 | 1.11 | 48825 | 1.20 | 1.08x |
 | CRC32 2 KiB | 98329 | 1.54 | 90141 | 1.68 | 1.09x |
 | sieve 4096 | 56211 | 1.22 | 38764 | 1.76 | 1.45x |
 
@@ -175,8 +175,8 @@ before each read reaches the bus):
 ### Fetch and RVC
 - IF looks up the aligned 8-byte block holding `pc` (four 16-bit parcels) in
   the I$ (even/odd word banks per way) and the predictor, and pushes the
-  parcels from `pc` on into an **8-entry parcel buffer**. It fetches whenever
-  the buffer will have room for a whole block.
+  parcels from `pc` on into a **16-entry parcel buffer**. It fetches whenever
+  the buffer has room for a whole block, not counting what ID takes that cycle.
 - Parcels fetched together share one entry of a small **group table**: block
   address, predicted target and predictor checkpoint. A parcel only holds the
   group's number and its place in the block.
@@ -236,6 +236,10 @@ before each read reaches the bus):
 - EX is the commit point. Everything past EX completes, so M1/M2 never
   squash. Lane 0 detects all exceptions (including AMO address faults) and
   takes interrupts. Any lane-0 redirect squashes lane 1.
+- An exception is found in one cycle and taken in the next, from a register, so
+  the address checks don't reach the redirect: 3 bubbles instead of 2. Loads and
+  stores normally commit in the cycle they are checked. Only when one also has to
+  redirect (a stale prediction on it, or on lane 1 beside it) does it wait a cycle.
 
 ### Predictor state and checkpoints
 - Global history and the return stack are purely speculative: they advance as
@@ -560,7 +564,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 300 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 307 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in

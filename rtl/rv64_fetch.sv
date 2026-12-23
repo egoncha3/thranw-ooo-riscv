@@ -2,7 +2,7 @@
 //
 // IF: each cycle looks up the aligned 8-byte block holding `pc` (four 16-bit
 // parcels) in the I$ and the predictor, and pushes the parcels from pc[2:1]
-// on into an 8-entry parcel buffer:
+// on into a 16-entry parcel buffer:
 //   * no prediction: the rest of the block; fetch continues at the next block
 //   * predicted taken at parcel k (BTB): parcels up to the end of that
 //     instruction (k, or k+1 if the BTB says it is 32-bit); fetch continues
@@ -10,8 +10,9 @@
 //     A predicted 32-bit instruction in the last parcel straddles into the
 //     next block: fetch first takes just parcel 0 of that block (`pend`),
 //     then goes to the target.
-// IF proceeds when the buffer will have room for a whole block after this
-// cycle's pops.
+// IF proceeds when the buffer has room for a whole block, not counting what ID
+// takes in this cycle: that is known late, and with 16 entries it doesn't
+// matter.
 //
 // All parcels pushed in one cycle (a fetch group) come from one 8-byte block
 // and share its address, the predicted target and the predictor checkpoint.
@@ -131,7 +132,7 @@ module rv64_fetch
   input  logic         bus_ack
 );
 
-  localparam int PB = 8;                          // parcel buffer entries
+  localparam int PB = 16;                         // parcel buffer entries
 
   logic [63:0] pc;                                // halfword aligned
   logic        after_taken;                       // pc came from a prediction
@@ -142,12 +143,12 @@ module rv64_fetch
   // ------------------------------------------------------- parcel buffer
   logic [PB-1:0][15:0]       pb_data;
   logic [PB-1:0][1:0]        pb_off;               // pc[2:1]
-  logic [PB-1:0][2:0]        pb_grp;               // fetch group
+  logic [PB-1:0][3:0]        pb_grp;               // fetch group
   logic [PB-1:0]             pb_pt, pb_tgt;
   logic [PB-1:0][1:0]        pb_flt;               // fault kind
   logic [PB-1:0]             pb_after;
-  logic [2:0]                head;
-  logic [3:0]                count;
+  logic [3:0]                head;
+  logic [4:0]                count;
   logic [3:0]                ppop;                // parcels popped this cycle
 
   // Fetch groups. No reset (distributed RAM): an entry is only used once a
@@ -155,7 +156,7 @@ module rv64_fetch
   logic [60:0]               g_blk [PB];          // pc[63:3]
   logic [63:0]               g_tgt [PB];          // predicted target
   logic [CK_IW-1:0]          g_ck  [PB];          // predictor checkpoint
-  logic [2:0]                grp;                 // the next one
+  logic [3:0]                grp;                 // the next one
 
   initial
     for (int i = 0; i < PB; i++) begin
@@ -169,10 +170,12 @@ module rv64_fetch
   logic [63:0] ic_blk;
   logic        want;
 
-  // Room for a whole block after this cycle's pops (ppop depends only on
-  // the buffer head and the ID issue decision: no loop through IF)
   logic ck_full;
-  assign want = !redirect && !block && !fault_hold && !ck_full && ((count - ppop) <= 4'(PB - 4));
+  // (`want` and `push` ignore a redirect in the same cycle, which comes very
+  // late: it overrides everything they do, except in the I$)
+  logic room;
+  assign room = (count <= 5'(PB - 4));
+  assign want = !block && !fault_hold && !ck_full && room;
 
   // Address translation
   logic        itlb_hit, it_r, it_w, it_x, it_u, it_d;
@@ -218,7 +221,7 @@ module rv64_fetch
     .rst_n      (rst_n),
     .vidx       (pc[11:0]),
     .paddr      (f_paddr),
-    .fetch_req  (want && f_fault == 2'd0),
+    .fetch_req  (want && !redirect && f_fault == 2'd0),
     .hit        (ic_hit),
     .blk        (ic_blk),
     .invalidate (icache_invalidate),
@@ -302,21 +305,21 @@ module rv64_fetch
   /* verilator lint_off UNUSEDSIGNAL */          // not every field of every slot is used
   logic [4:0][15:0]       hd;
   logic [4:0][1:0]        hoff;
-  logic [4:0][2:0]        hgr;
+  logic [4:0][3:0]        hgr;
   logic [4:0]             hpt;
   logic [4:0][1:0]        hfl;
   logic [4:0]             haf;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [4:0]             hv, htg;
   for (genvar i = 0; i < 5; i++) begin : g_head
-    assign hd[i]   = pb_data[head + 3'(i)];
-    assign hoff[i] = pb_off[head + 3'(i)];
-    assign hgr[i]  = pb_grp[head + 3'(i)];
-    assign hv[i]   = (4'(i) < count);
-    assign hpt[i]  = pb_pt[head + 3'(i)];
-    assign htg[i]  = pb_tgt[head + 3'(i)];
-    assign hfl[i]  = pb_flt[head + 3'(i)];
-    assign haf[i]  = pb_after[head + 3'(i)];
+    assign hd[i]   = pb_data[head + 4'(i)];
+    assign hoff[i] = pb_off[head + 4'(i)];
+    assign hgr[i]  = pb_grp[head + 4'(i)];
+    assign hv[i]   = (5'(i) < count);
+    assign hpt[i]  = pb_pt[head + 4'(i)];
+    assign htg[i]  = pb_tgt[head + 4'(i)];
+    assign hfl[i]  = pb_flt[head + 4'(i)];
+    assign haf[i]  = pb_after[head + 4'(i)];
   end
 
   // Instruction A at parcel 0
@@ -375,7 +378,7 @@ module rv64_fetch
 
   // Group table reads: the group of each instruction's first parcel, of the
   // parcel that carries its prediction, and of a faulting parcel
-  logic [2:0] ga, gb, gat, gbt, gf;
+  logic [3:0] ga, gb, gat, gbt, gf;
   assign ga  = hgr[0];
   assign gb  = a16 ? hgr[1] : hgr[2];
   assign gat = hpt[0] ? hgr[0] : hgr[1];
@@ -413,11 +416,17 @@ module rv64_fetch
                                 {1'b0, a_len} + {1'b0, b_len} + {3'b0, b_stray};
 
   // ---------------------------------------------------------- registers
-  logic [2:0] tail;
-  assign tail = head + count[2:0];
+  logic [3:0] tail;
+  assign tail = head + count[3:0];
+  logic [PB-1:0][3:0] w_k;                        // its distance from the tail
+  logic [PB-1:0][1:0] w_o;                        // place in the block it would get
+  for (genvar i = 0; i < PB; i++) begin : g_slot
+    assign w_k[i]    = 4'(i) - tail;
+    assign w_o[i]    = s + w_k[i][1:0];
+  end
 
   always_ff @(posedge clk)
-    if (push) begin                               // (never with redirect)
+    begin                                         // (unused until `grp` moves on)
       g_blk[grp] <= pc[63:3];
       g_tgt[grp] <= bp_target;
       g_ck[grp]  <= ck_id;
@@ -448,30 +457,26 @@ module rv64_fetch
       head        <= '0;
       count       <= '0;
     end else begin
-      head  <= head + ppop[2:0];
-      count <= count - ppop + (push ? {1'b0, npush} : 4'd0);
-      if (push) grp <= grp + 3'd1;
+      head  <= head + ppop;
+      count <= count - {1'b0, ppop} + (push ? {2'b0, npush} : 5'd0);
+      if (push) grp <= grp + 4'd1;
+      // Each slot picks its parcel: number w_k of the group, w_o of the block.
+      // Slots past the ones pushed are free and may take anything, so whether
+      // this cycle pushes at all (known late) only decides `count`.
+      for (int i = 0; i < PB; i++) begin
+        if (room && w_k[i] < 4'd4) begin   // (in the 4 slots from the tail on)
+          pb_data[i]  <= fpush ? 16'h0000 : p[w_o[i]];
+          pb_off[i]   <= w_o[i];
+          pb_grp[i]   <= grp;
+          pb_pt[i]    <= !fpush && taken && (w_o[i] == bp_off);
+          pb_tgt[i]   <= (w_k[i] == 4'd0) && after_taken;
+          pb_flt[i]   <= f_fault;
+          pb_after[i] <= !fpush && bp_nt && !pend && (w_o[i] > bp_off);
+        end
+      end
       if (fpush) begin
-        pb_data[tail] <= 16'h0000;
-        pb_off[tail]  <= s;
-        pb_grp[tail]  <= grp;
-        pb_pt[tail]   <= 1'b0;
-        pb_tgt[tail]  <= after_taken;
-        pb_flt[tail]  <= f_fault;
-        pb_after[tail] <= 1'b0;
         fault_hold    <= 1'b1;
       end else if (push) begin
-        for (int k = 0; k < 4; k++) begin
-          if (3'(k) < npush) begin
-            pb_data[tail + 3'(k)] <= p[s + 2'(k)];
-            pb_off[tail + 3'(k)]  <= s + 2'(k);
-            pb_grp[tail + 3'(k)]  <= grp;
-            pb_pt[tail + 3'(k)]   <= taken && (s + 2'(k) == bp_off);
-            pb_tgt[tail + 3'(k)]  <= (k == 0) && after_taken;
-            pb_flt[tail + 3'(k)]  <= 2'd0;
-            pb_after[tail + 3'(k)] <= bp_nt && !pend && (s + 2'(k) > bp_off);
-          end
-        end
         after_taken <= pend || (taken && !straddle);
         pend        <= straddle;
         if (straddle) pend_tgt <= bp_target;

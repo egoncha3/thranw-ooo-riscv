@@ -354,9 +354,13 @@ module rv64_core
                       a_illegal || q_refetch0 || (q_fault0 != 2'd0);
 
   assign ex_hold = mem_stall || ex_opwait || ex_busy;
-  assign issue_a = q_valid0 && !a_load_use && !ex_hold && !ex_redirect;
-  assign issue_b = issue_a && q_valid1 && b_pipe1 && !b_raw_on_a && !b_load_use && !a_serial;
-  assign pop     = {1'b0, issue_a} + {1'b0, issue_b};
+  // pop doesn't look at ex_redirect, which is late: fetch drops everything then
+  logic        pop_a, pop_b;
+  assign pop_a   = q_valid0 && !a_load_use && !ex_hold;
+  assign pop_b   = pop_a && q_valid1 && b_pipe1 && !b_raw_on_a && !b_load_use && !a_serial;
+  assign issue_a = pop_a && !ex_redirect;
+  assign issue_b = pop_b && !ex_redirect;
+  assign pop     = {1'b0, pop_a} + {1'b0, pop_b};
 
   // ===========================================================================
   // ID/EX
@@ -576,7 +580,7 @@ module rv64_core
                               .taken (br_taken));
 
   assign jump_taken  = ex0_jal || ex0_jalr || (ex0_branch && br_taken);
-  assign jump_target = ex0_jalr ? ((ex0_rs1_val + ex0_imm) & ~64'd1) : (ex0_pc + ex0_imm);
+  assign jump_target = ex0_jalr ? (mem_va & ~64'd1) : (ex0_pc + ex0_imm);
 
   // ---- lane 1 ALU ----------------------------------------------------------
   logic [63:0] alu1_a, alu1_b, alu1_y;
@@ -645,6 +649,10 @@ module rv64_core
                         (ex0_sfence && (priv == PRV_U || (priv == PRV_S && tvm)));
 
   // ---- MMU: D-TLB lookup on the EX address, page-table walker --------------
+  // The address has its own adder: going through the whole ALU would be slower
+  logic [63:0] mem_va;
+  assign mem_va = ex0_rs1_val + ex0_imm;           // (atomics: the immediate is 0)
+
   logic        ex0_mem, ex0_itlb;
   logic [1:0]  d_acc;
   assign ex0_mem  = ex0_mem_re || ex0_mem_we;       // loads, stores, atomics
@@ -659,7 +667,7 @@ module rv64_core
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (tlb_flush),
-    .vpn        (alu0_y[38:12]),
+    .vpn        (mem_va[38:12]),
     .hit        (dtlb_hit),
     .ppn        (dtlb_ppn),
     .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .d (dt_d),
@@ -671,11 +679,11 @@ module rv64_core
     .fill_u (ptw_fill_perm[3]), .fill_d (ptw_fill_perm[4])
   );
 
-  assign d_canon   = (alu0_y[63:38] == {26{alu0_y[38]}});
+  assign d_canon   = (mem_va[63:38] == {26{mem_va[38]}});
   rv64_pte_perm u_dperm (.acc (d_acc), .priv (d_priv), .sum (sum), .mxr (mxr),
                          .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .a (1'b1), .d (dt_d),
                          .ok (d_perm_ok));
-  assign paddr     = dtrans ? {dtlb_ppn, alu0_y[11:0]} : alu0_y[31:0];
+  assign paddr     = dtrans ? {dtlb_ppn, mem_va[11:0]} : mem_va[31:0];
 
   // Walk result for the instruction in EX (kept until it leaves EX)
   logic        ptw_start, ptw_busy, ptw_done, ptw_for_fetch;
@@ -689,11 +697,11 @@ module rv64_core
 
   // A data access that needs a walk (none for a misaligned one: that
   // exception comes first)
-  logic mem_misaligned, d_miss, walk_wait;
+  logic mem_misaligned, d_miss, d_wait;
   assign d_miss    = dtrans && ex0_mem && d_canon && !dtlb_hit && !mem_misaligned;
   // Held in EX: walk pending / running, or done but the TLB fill is only
   // visible next cycle. A walk that faulted lets the exception through.
-  assign walk_wait = ex0_valid && ((d_miss && !(res_v && res_f != 2'd0)) || (ex0_itlb && !res_v));
+  assign d_wait    = d_miss && !(res_v && res_f != 2'd0);
 
   // ---- exceptions (lane 0) -------------------------------------------------
   logic        ld_misaligned, st_misaligned, mem_beyond_pa;
@@ -711,15 +719,22 @@ module rv64_core
     endcase
   endfunction
 
-  assign ld_misaligned  = ex0_mem_re && !ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);
-  assign st_misaligned  = ex0_mem_we && !ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);
+  assign ld_misaligned  = ex0_mem_re && !ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);
+  assign st_misaligned  = ex0_mem_we && !ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);
   // Untranslated loads / stores above the 32-bit physical address space
-  assign mem_beyond_pa  = !dtrans && ex0_mem && (alu0_y[63:PA_W] != '0);
+  assign mem_beyond_pa  = !dtrans && ex0_mem && (mem_va[63:PA_W] != '0);
   // Atomics: naturally aligned, in cacheable RAM only (physical address)
   assign amo_is_lr      = (ex0_inst[31:27] == 5'b00010);
-  assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);
+  assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);
   assign amo_uncached   = ex0_amo && (!paddr[31] || paddr[31:28] == 4'hF);
   assign mem_misaligned = amo_misaligned || ld_misaligned || st_misaligned;
+
+  // The exceptions that don't depend on a memory address (all there are, except
+  // for loads and stores)
+  logic exc_early;
+  assign exc_early = (ex0_fault == 2'd1) || (ex0_fault == 2'd2) ||
+                     (ex0_itlb ? (res_v && res_f != 2'd0) :
+                      (ex0_illegal || csr_illegal || priv_illegal || ex0_ecall || ex0_ebreak));
 
   // Priority: fetch faults, illegal, ECALL / EBREAK, misaligned, then
   // translation (page fault, walk access fault), then physical-address
@@ -744,12 +759,12 @@ module rv64_core
       exc_tval = ex0_pc;
     end else if (amo_misaligned || ld_misaligned) begin
       exc_code = (amo_misaligned && !amo_is_lr) ? CAUSE_MISALIGNED_STORE : CAUSE_MISALIGNED_LOAD;
-      exc_tval = alu0_y;
+      exc_tval = mem_va;
     end else if (st_misaligned) begin
       exc_code = CAUSE_MISALIGNED_STORE;
-      exc_tval = alu0_y;
+      exc_tval = mem_va;
     end else if (dtrans && ex0_mem) begin
-      exc_tval = alu0_y;
+      exc_tval = mem_va;
       if (!d_canon || (dtlb_hit && !d_perm_ok) || (res_v && res_f == 2'd2))
         exc_code = ex0_mem_we ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;
       else if ((res_v && res_f == 2'd1) || (dtlb_hit && amo_uncached))
@@ -758,12 +773,19 @@ module rv64_core
         exc = 1'b0;                                // hit, or walk pending
     end else if (amo_uncached || mem_beyond_pa) begin
       exc_code = ex0_mem_we ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
-      exc_tval = alu0_y;
+      exc_tval = mem_va;
     end else begin
       exc = 1'b0;
     end
   end
-  assign exc_cause = {59'b0, exc_code};
+
+  // An exception is taken from a register, in the cycle after it was found (the
+  // instruction waits in EX): the trap vector, the CSRs and fetch would come too
+  // late otherwise.
+  logic        exc_q;
+  logic [63:0] exc_tval_q;
+  logic [4:0]  exc_code_q;
+  assign exc_cause = {59'b0, exc_code_q};
 
   // ---- commit / redirect ---------------------------------------------------
   // Nothing leaves EX while M1/M2 are stalled or an operand is missing.
@@ -777,38 +799,69 @@ module rv64_core
 
   // Interrupts are taken on the lane-0 instruction (it becomes mepc and does
   // not execute), never while a divide or a page-table walk is in flight.
-  assign irq_take    = ex_adv && ex0_valid && irq_pending && !div_active && !ptw_busy;
-  assign ex_busy     = ((ex0_valid && ex0_div && !div_ready) || walk_wait) && !irq_take;
-  assign exc_take    = ex_adv && ex0_valid && exc && !irq_take;
+  logic irq_sel;
+  assign irq_sel     = irq_pending && !div_active && !ptw_busy;
+  assign irq_take    = ex_adv && ex0_valid && irq_sel;
+  assign exc_take    = ex_adv && ex0_valid && exc_q && !irq_take;
   assign trap_take   = irq_take || exc_take;
-  assign mret_take   = ex_adv && ex0_valid && ex0_mret && !trap_take;
-  assign sret_take   = ex_adv && ex0_valid && ex0_sret && !trap_take;
-  assign sfence_take = ex_adv && ex0_valid && ex0_sfence && !trap_take;
+
+  // Whether a load or store may commit is known late (D-TLB, exceptions). To
+  // keep that out of the redirect, everything that redirects uses `go`, which
+  // is right for all other instructions. Only a stale prediction makes a load
+  // or store redirect (its own, or lane 1's beside it): it then waits a cycle,
+  // until `chk_q` says that it passed.
+  logic busy_e, busy_m, chk_q, chk_need, go;
+  assign busy_e   = !exc_q && ((ex0_div && !div_ready) || (ex0_itlb && !res_v) || exc_early);
+  assign chk_need = ex0_pt || (ex1_valid && ex1_pt);
+  assign busy_m   = ex0_mem && !exc_q && !chk_q && (d_wait || exc || chk_need);
+  assign ex_busy  = ex0_valid && (busy_e || busy_m) && !irq_take;
+  assign go       = ex_adv && ex0_valid && !irq_take && !exc_q && !busy_e && !(ex0_mem && !chk_q);
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      exc_q      <= 1'b0;
+      chk_q      <= 1'b0;
+      exc_code_q <= 5'd0;
+      exc_tval_q <= 64'b0;
+    end else if (ex_redirect || commit0) begin
+      exc_q <= 1'b0;                               // the instruction left EX
+      chk_q <= 1'b0;
+    end else if (ex_adv && ex0_valid && !exc_q) begin
+      exc_q      <= exc;
+      chk_q      <= ex0_mem && !exc && !d_wait;
+      exc_code_q <= exc_code;
+      exc_tval_q <= exc_tval;
+    end
+  end
+
+  assign mret_take   = go && ex0_mret;
+  assign sret_take   = go && ex0_sret;
+  assign sfence_take = go && ex0_sfence;
   // After a walk for an I-TLB miss filled the I-TLB: fetch again from here
-  assign itlb_refetch_take = ex_adv && ex0_valid && ex0_itlb && res_v && res_f == 2'd0 &&
-                             !irq_take;
-  assign fencei_take = ex_adv && ex0_valid && ex0_fencei && !trap_take;
+  assign itlb_refetch_take = go && ex0_itlb;
+  assign fencei_take = go && ex0_fencei;
   // An instruction the fetch unit could not complete (stale BTB entry):
   // nothing executes, fetch restarts at its pc and the entry is dropped
-  assign refetch_take = ex_adv && ex0_valid && ex0_refetch && !trap_take;
+  assign refetch_take = go && ex0_refetch;
 
   assign ex0_seq      = ex0_pc + (ex0_c ? 64'd2 : 64'd4);
   assign ex1_seq      = ex1_pc + (ex1_c ? 64'd2 : 64'd4);
   assign pred_next0   = ex0_pt ? ex0_ptgt : ex0_seq;
   assign actual_next0 = jump_taken ? jump_target : ex0_seq;
-  assign mispredict0  = ex_adv && ex0_valid && !trap_take && !ex_busy && !ex0_mret &&
-                        !ex0_sret && !ex0_refetch && !ex0_itlb && (pred_next0 != actual_next0);
+  assign mispredict0  = go && !ex0_mret && !ex0_sret && !ex0_refetch && !ex0_itlb &&
+                        (pred_next0 != actual_next0);
 
   assign commit0        = ex_adv && ex0_valid && !ex_busy && !trap_take && !ex0_refetch &&
                           !ex0_itlb;
   // A satp write changes the translation of everything fetched after it
-  assign satp_take      = commit0 && ex0_csr && csr_write_req && csr_addr == 12'h180;
+  assign satp_take      = go && ex0_csr && csr_write_req && csr_addr == 12'h180;
   assign lane0_redirect = trap_take || mret_take || sret_take || fencei_take || sfence_take ||
                           satp_take || mispredict0 || refetch_take || itlb_refetch_take;
   // Lane 1 is younger: it commits only if lane 0 commits without redirecting
   assign commit1        = ex1_valid && commit0 && !lane0_redirect;
   // Lane 1 never jumps, so a taken prediction on it is always wrong
-  assign mispredict1    = commit1 && ex1_pt;
+  // (commit1, with `go` instead of commit0)
+  assign mispredict1    = go && !ex0_refetch && !ex0_itlb && ex1_valid && ex1_pt && !lane0_redirect;
 
   assign ex_redirect = lane0_redirect || mispredict1;
 
@@ -843,7 +896,7 @@ module rv64_core
     .clk        (clk),
     .rst_n      (rst_n),
     .start      (ptw_start),
-    .vpn        (ex0_itlb ? ex0_ftval[38:12] : alu0_y[38:12]),
+    .vpn        (ex0_itlb ? ex0_ftval[38:12] : mem_va[38:12]),
     .acc        (ptw_acc),
     .priv       (ptw_priv),
     .sum        (sum),
@@ -882,7 +935,7 @@ module rv64_core
 
   // Predictor training (lane 0 control flow) and BTB cleanup for
   // non-control-flow instructions that were predicted taken
-  assign bp_upd_valid  = commit0 && (ex0_branch || ex0_jal || ex0_jalr);
+  assign bp_upd_valid  = go && (ex0_branch || ex0_jal || ex0_jalr);
   assign bp_kill_valid = (mispredict0 && !(ex0_branch || ex0_jal || ex0_jalr)) || mispredict1 ||
                          refetch_take;
   // The stale BTB entry belongs to the block of the parcel that carried the
@@ -894,7 +947,7 @@ module rv64_core
   // lane-0 branch / jump. EX is the commit point, so everything older has
   // committed and the same checkpoint is also the oldest one still needed.
   logic bp_from1;
-  assign bp_from1     = lane0_redirect ? 1'b0 : commit1;
+  assign bp_from1     = !lane0_redirect && ex1_valid;   // (only used with a commit or redirect)
   assign bp_rec_ck    = bp_from1 ? ex1_ck    : ex0_ck;
   assign bp_rec_after = bp_from1 ? ex1_after : ex0_after;
   assign bp_rec_apply = mispredict0 && bp_upd_valid;
@@ -908,12 +961,12 @@ module rv64_core
     .wr_check        (csr_write_req),
     .rdata           (csr_rdata),
     .access_ok       (csr_access_ok),
-    .we              (commit0 && ex0_csr && csr_write_req),
+    .we              (go && ex0_csr && csr_write_req),
     .wdata           (csr_wdata),
     .trap            (trap_take),
     .trap_pc         (ex0_pc),
-    .trap_cause      (irq_take ? irq_cause : exc_cause),
-    .trap_tval       (irq_take ? 64'b0 : exc_tval),
+    .trap_cause      (irq_sel ? irq_cause : exc_cause),  // (irq_take, but earlier)
+    .trap_tval       (irq_sel ? 64'b0 : exc_tval_q),
     .trap_vec        (trap_vec),
     .mret            (mret_take),
     .sret            (sret_take),
@@ -977,7 +1030,7 @@ module rv64_core
   always_comb begin
     if (ex0_csr)                   ex0_result = csr_rdata;
     else if (ex0_div)              ex0_result = div_result;
-    else if (ex0_mul)              ex0_result = mul_y;          // MUL_LATENCY = 1
+    else if (ex0_mul && MUL_LATENCY == 1) ex0_result = mul_y;
     else if (ex0_wb_sel == WB_PC4) ex0_result = ex0_seq;      // link: pc + 2 / 4
     else if (ex0_mem)              ex0_result = {32'b0, paddr}; // physical address
     else                           ex0_result = alu0_y;

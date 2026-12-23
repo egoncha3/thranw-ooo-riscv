@@ -816,14 +816,14 @@ func:   li   x8, 42
         .option pop
     """,
     # Jumps to jumps: once trained, every fetch group is a single parcel. Behind
-    # an instruction that holds up ID the buffer fills with five of them, the
+    # an instruction that holds up ID the buffer fills with 13 of them, the
     # most there can be (in-order: a divide in EX; out-of-order: a CSR read
     # waiting for a divide)
     "rvc_jump_chain": """
         .option push
         .option rvc
         .macro chain
-        .rept 8
+        .rept 16
         c.j  9f
         .balign 8
 9:
@@ -931,6 +931,30 @@ func:   li   x8, 42
         li   x9, 1
         li   x5, 1
         j    4b                  # A = addi x7, B = patched: predicted taken
+7:      nop
+        .option pop
+    """,
+    # The same beside a load, whose own checks come too late for a redirect in
+    # the same cycle: the pair has to wait for them
+    "fence_i_selfmod_lane1_load": """
+        .option push
+        .option norvc
+        li   x5, 2
+        .align 3
+4:      ld   x7, 8(x31)         # slot A
+5:      j    6f                 # slot B: trained, then patched to an addi
+        lw   x12, 1(x31)        # first after that redirect: its own check must trap
+        addi x6, x6, 1
+6:      addi x5, x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        li   x10, 0x00168693     # addi x13, x13, 1
+        sw   x10, 0(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 2
+        j    4b
 7:      nop
         .option pop
     """,
@@ -2105,7 +2129,7 @@ def test_random_order(seed):
 def test_memory_corner_cases():
     """The stress programs do reach every corner case of the memory pipe."""
     seen = Counter()
-    for k, (lat, extra) in enumerate([(None, 0), (0, 0), (2, 10)]):
+    for k, (lat, extra) in enumerate([(None, 0), (0, 0), (2, 10)] * 3):
         res = check_vs_iss(f"memory_corners_{k}", programs.random_memory(1000 + k, length=1200),
                            mem_check=True, mem_maxlat=lat, mem_minlat=extra)
         seen.update(res["mem_seen"])

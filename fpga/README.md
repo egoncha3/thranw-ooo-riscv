@@ -22,21 +22,30 @@ side by side; results go to `fpga/build/report.md`.
 
 ## v7, first look
 
-Whole SoC, Yosys 0.72. The clock estimate is nextpnr's after placement, before
-routing; expect the final value to differ a little.
+Whole SoC, Yosys 0.72. The clock is nextpnr-ecp5 0.6's after routing (`--router
+router2`), seeds 2 and 3.
 
 | | In-order | Out-of-order |
 |---|---:|---:|
-| Xilinx LUT | 30,199 | about 97,000 (sum of the modules) |
-| FF | 6,564 | about 23,400 |
-| DSP48E1 / BRAM | 30 / 16 | same units |
-| ECP5 logic cells (LFE5U-85F) | 60,418 of 83,640 | not measured |
-| ECP5 clock | about 10 MHz | not measured |
+| Xilinx LUT | 25,227 | about 97,000 (sum of the modules) |
+| FF | 6,860 | about 23,400 |
+| DSP48E1 / BRAM | 16 / 16 | same units |
+| ECP5 logic cells (LFE5U-85F) | 50,555 of 83,640 | not measured |
+| ECP5 clock, routed | 19.5 / 19.6 MHz | not measured |
 
 `rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
 target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
 16,441 -> 2,006 LUTs (in-order), with the same cycles. The in-order SoC was 43,070
-LUTs before (80,564 ECP5 cells); the clock didn't change.
+LUTs before (80,564 ECP5 cells).
+
+The clock was 11.4 / 10.8 MHz before these changes, which cost practically no cycles
+(benchmarks within 0.1%):
+- packed arrays indexed with a variable no longer turn into multipliers (11 of the 12
+  in the SoC were that, one in the middle of the critical path)
+- exceptions are taken from a register, a cycle after they are found
+- loads and stores have their own address adder instead of the whole ALU
+- the parcel buffer has 16 entries, so fetch needn't know what ID takes this cycle
+- the redirect no longer gates work that it throws away anyway
 
 Little else has been tuned for an FPGA since v4, and it shows. Where the
 out-of-order core's logic goes (LUTs, Xilinx, by module):

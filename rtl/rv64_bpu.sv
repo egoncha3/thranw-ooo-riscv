@@ -177,7 +177,14 @@ module rv64_bpu #(
   assign pred_off    = off;
   assign pred_c      = cc;
   logic [37:0] tsel;
-  assign tsel        = (k == K_RET && ras_ok) ? ras[top] : tt;
+  // (loops over the entries here and below: an index into 38-bit elements would
+  // become a multiplication)
+  logic [37:0] tos;
+  always_comb begin
+    tos = 38'b0;
+    for (int i = 0; i < RAS_DEPTH; i++) tos = tos | (ras[i] & {38{top == RAS_PW'(i)}});
+  end
+  assign tsel        = (k == K_RET && ras_ok) ? tos : tt;
   assign pred_target = {{25{tsel[37]}}, tsel, 1'b0};
 
   // ------------------------------------------------------------- training
@@ -258,20 +265,33 @@ module rv64_bpu #(
   assign rec_push = rec_apply && is_call;
   assign rec_pop  = rec_apply && is_ret && (r_cnt != '0);
 
+  // RAS contents
+  logic [RAS_PW-1:0] r_top1, top1;
+  assign r_top1 = r_top + 1'b1;
+  assign top1   = top + 1'b1;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) ras <= '0;
+    else for (int i = 0; i < RAS_DEPTH; i++) begin
+      if (rec_valid) begin
+        if (r_top == RAS_PW'(i))              ras[i] <= r_tos;
+        if (rec_push && r_top1 == RAS_PW'(i)) ras[i] <= upd_link[38:1];
+      end else if (spec_push && top1 == RAS_PW'(i)) begin
+        ras[i] <= spec_link[38:1];
+      end
+    end
+  end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       ghr <= '0;
-      ras <= '0;
       top <= '0;
       cnt <= '0;
     end else if (rec_valid) begin
       ghr        <= (rec_apply && upd_branch) ? {r_ghr[GHR_BITS-2:0], upd_taken} : r_ghr;
-      ras[r_top] <= r_tos;
       top        <= r_top;
       cnt        <= r_cnt;
       if (rec_push) begin
-        ras[r_top + 1'b1] <= upd_link[38:1];
-        top               <= r_top + 1'b1;
+        top <= r_top1;
         if (r_cnt != (RAS_PW+1)'(RAS_DEPTH)) cnt <= r_cnt + 1'b1;
       end else if (rec_pop) begin
         top <= r_top - 1'b1;
@@ -280,8 +300,7 @@ module rv64_bpu #(
     end else begin
       if (spec_valid && hit && k == K_BRANCH) ghr <= {ghr[GHR_BITS-2:0], ctr[1]};
       if (spec_push) begin
-        ras[top + 1'b1] <= spec_link[38:1];
-        top             <= top + 1'b1;
+        top <= top1;
         if (cnt != (RAS_PW+1)'(RAS_DEPTH)) cnt <= cnt + 1'b1;
       end else if (spec_pop) begin
         top <= top - 1'b1;
@@ -309,12 +328,13 @@ module rv64_bpu #(
   end
 
   // Contents need no reset (guarded by the pointers): LUT-RAM friendly
+  // (with a redirect in the same cycle the entry written is a free one)
   always_ff @(posedge clk) begin
-    if (alloc && !rec_valid) begin
+    if (alloc) begin
       ck_ghr[ck_id] <= ghr;
       ck_top[ck_id] <= top;
       ck_cnt[ck_id] <= cnt;
-      ck_tos[ck_id] <= ras[top];
+      ck_tos[ck_id] <= tos;
     end
   end
 

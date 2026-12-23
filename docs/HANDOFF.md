@@ -30,28 +30,29 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 636 | 35 (31 OOO-only, 4 known) |
-| Out-of-order | 644 | 27 (23 in-order-only, 4 known) |
+| In-order | 637 | 35 (31 OOO-only, 4 known) |
+| Out-of-order | 645 | 27 (23 in-order-only, 4 known) |
 
-From full runs of exactly this RTL (634 / 642), plus two directed tests added after them
-and run on their own (`rvc_jump_chain`, `fence_i_selfmod_straddle`).
+From full runs. After them, one line of `rv64_fetch` was rewritten for Icarus and one
+directed test extended; a 105-test subset per core then gave identical cycles.
 
 If the build fails with `clearEvalNeeded is not a member of VerilatedVpi`, an old
 Verilator comes first on `PATH`.
 
 ## Where things stand
 
-- Both cores pass everything. 300 injected bugs, 300 caught. The 16 in
-  `rv64_fetch` were run after its rewrite, the others before it; of those, the ones
-  outside the OOO files were last run before speculative loads.
+- Both cores pass everything. 307 injected bugs, 307 caught. The 108 in
+  `rv64_core`, `_fetch`, `_bpu`, `_tlb`, `_dmem` and `_icache` were run after the clock
+  speed work, the others before the `rv64_fetch` rewrite.
 - Last feature finished: speculative loads in the OOO core. Since then: `rv64_fetch`
   keeps PC and target once per fetch group (16,441 -> 2,006 LUTs, same cycles).
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- **Weak spot: FPGA.** Little has been tuned for one since v4. In-order SoC 30,199
-  Xilinx LUTs and about 10 MHz on ECP5 (estimate before routing); OOO about 97,000
+- **Weak spot: FPGA.** Little has been tuned for one since v4. In-order SoC 25,227
+  Xilinx LUTs and 19.5 MHz on ECP5 (routed); OOO about 97,000
   LUTs, clock never measured. Neither has run on a board. Details: `fpga/README.md`.
-- Icarus has only run a subset of v7. `MUL_LATENCY=1` was last checked in v6.
+- Icarus has only run a subset of v7. `MUL_LATENCY=1` passes the directed,
+  random and timing tests.
 
 ## Next steps, in the order I'd take them
 
@@ -59,7 +60,12 @@ Verilator comes first on `PATH`.
    table, as `rv64_regfile` does. Banks can't be reset: use `initial` for simulation.
 2. **Payload arrays in `rv64_ooo_core`** (part of its 22,000). They have two write
    ports; split them into odd and even ROB entries so each bank has one.
-3. **Clock speed.** Route the in-order core, read the critical path, cut it, repeat.
+3. **Clock speed.** The in-order core went from about 11 to about 19.5 MHz without
+   costing cycles. What is left is real work in one cycle: forwarding -> ALU / branch
+   compare -> redirect -> fetch, and forwarding -> address -> D-TLB -> stall -> issue.
+   Next: a pipeline stage (register the redirect: 3 bubbles per mispredict, not 2).
+   `rv64_ooo_rename`, `rv64_ooo_iq` and `rv64_ooo_lsu` still have the accidental
+   multipliers (see Lessons).
    In the OOO core expect select + register read, and decode + rename, to need
    separate stages. A pipeline stage costs IPC: benchmark each one.
 4. Several write-backs in flight, then early refills for waiting stores. Tried
@@ -69,7 +75,7 @@ Verilator comes first on `PATH`.
 
 Steps 1-2 shouldn't change behaviour. Benchmarks must stay **cycle-identical**,
 which makes them quick to check. Baseline for the OOO core: matmul 17371,
-qsort 48932, crc32 90141, sieve 38764.
+qsort 48825, crc32 90141, sieve 38764.
 
 ## Decisions to keep, unless there's a reason
 
@@ -82,6 +88,12 @@ qsort 48932, crc32 90141, sieve 38764.
 
 ## Lessons
 
+- **An index into packed elements whose width isn't a power of two becomes a
+  multiplier** in Yosys (`arr[i]` with 38-bit elements). Use a loop with
+  `if (idx == i)`, or an AND-OR read.
+- **Route before believing a clock number.** The estimate after placement was 8.6-13
+  MHz where the routed result was 11-20. Compare at least two seeds: they differ by
+  up to 15%. `--router router2` finishes; now and then a seed never does.
 - **Trust a measurement only once something moves.** A size sweep once gave the
   same cycles everywhere; the parameters were fine, another limit hid them all.
   Trace a steady-state stretch before explaining a number.

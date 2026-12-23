@@ -553,8 +553,8 @@ MUTATIONS = {
         "ghr        <= (1'b0) ?"),
     "ck_top_entry_not_repaired": (
         'rv64_bpu.sv',
-        'ras[r_top] <= r_tos;',
-        'ras[r_top] <= ras[r_top];'),
+        "if (r_top == RAS_PW'(i))              ras[i] <= r_tos;",
+        "if (r_top == RAS_PW'(i))              ras[i] <= ras[i];"),
     "ck_call_not_applied": (
         'rv64_bpu.sv',
         'assign rec_push = rec_apply && is_call;',
@@ -585,8 +585,8 @@ MUTATIONS = {
         'assign u_ghr       = ghr;'),
     "bp_after_bit_off_by_one": (
         'rv64_fetch.sv',
-        "(s + 2'(k) > bp_off);",
-        "(s + 2'(k) >= bp_off);"),
+        "(w_o[i] > bp_off);",
+        "(w_o[i] >= bp_off);"),
     "bp_straddler_updates_history": (
         'rv64_fetch.sv',
         'assign spec_valid = push && !fpush && !pend;',
@@ -666,7 +666,7 @@ MUTATIONS = {
         'assign d_priv = priv;'),
     "va_canonical_not_checked": (
         'rv64_core.sv',
-        'assign d_canon   = (alu0_y[63:38] == {26{alu0_y[38]}});',
+        'assign d_canon   = (mem_va[63:38] == {26{mem_va[38]}});',
         "assign d_canon   = 1'b1;"),
     "dtlb_hit_perm_not_checked": (
         'rv64_core.sv',
@@ -755,7 +755,7 @@ MUTATIONS = {
         'assign result = r;'),
     "beyond_pa_not_faulted": (
         'rv64_core.sv',
-        "assign mem_beyond_pa  = !dtrans && ex0_mem && (alu0_y[63:PA_W] != '0);",
+        "assign mem_beyond_pa  = !dtrans && ex0_mem && (mem_va[63:PA_W] != '0);",
         "assign mem_beyond_pa  = 1'b0;"),
     "fetch_beyond_pa_not_faulted": (
         'rv64_fetch.sv',
@@ -828,7 +828,7 @@ MUTATIONS = {
     # ------------------------------------------------------ issue / hazards
     "no_load_use_stall": (
         "rv64_core.sv",
-        "assign issue_a = q_valid0 && !a_load_use &&", "assign issue_a = q_valid0 &&"),
+        "assign pop_a   = q_valid0 && !a_load_use &&", "assign pop_a   = q_valid0 &&"),
     "mul_not_late": (
         "rv64_core.sv",
         "assign ex0_late = ex0_valid && (ex0_mem_re || (ex0_mul && MUL_LATENCY == 2)) &&",
@@ -844,7 +844,7 @@ MUTATIONS = {
         "q_valid1 && b_pipe1 && !b_raw_on_a", "q_valid1 && !b_raw_on_a"),
     "div_no_stall": (
         'rv64_core.sv',
-        '(ex0_valid && ex0_div && !div_ready)',
+        '(ex0_div && !div_ready)',
         "(1'b0)"),
     "dcache_miss_no_stall": (
         'rv64_dmem.sv',
@@ -860,14 +860,14 @@ MUTATIONS = {
         "assign commit1        = ex1_valid && commit0;"),
     "lane1_mispredict_ignored": (
         "rv64_core.sv",
-        "assign mispredict1    = commit1 && ex1_pt;", "assign mispredict1    = 1'b0;"),
+        "assign mispredict1    = go && !ex0_refetch && !ex0_itlb && ex1_valid && ex1_pt && !lane0_redirect;", "assign mispredict1    = 1'b0;"),
     "instret_counts_lane0_only": (
         "rv64_core.sv",
         ".instret_inc     ({1'b0, commit0} + {1'b0, commit1}),", ".instret_inc     ({1'b0, commit0}),"),
     # --------------------------------------------------------- fetch / RVC
-    "fetch_space_ignores_pops": (
+    "fetch_overfills_buffer": (
         "rv64_fetch.sv",
-        "((count - ppop) <= 4'(PB - 4))", "(count <= 4'(PB - 4))"),
+        "(count <= 5'(PB - 4))", "(count <= 5'(PB - 3))"),
     "aligner_pairs_after_taken": (
         "rv64_fetch.sv",
         "(!a_pt || b_lo_tg) &&", "1'b1 &&"),
@@ -879,7 +879,7 @@ MUTATIONS = {
         "assign a_ref  = hv[0] && !a16 && hv[1] && htg[1];", "assign a_ref  = 1'b0;"),
     "fetch_no_target_marker": (
         "rv64_fetch.sv",
-        "pb_tgt[tail + 3'(k)]  <= (k == 0) && after_taken;", "pb_tgt[tail + 3'(k)]  <= 1'b0;"),
+        "pb_tgt[i]   <= (w_k[i] == 4'd0) && after_taken;", "pb_tgt[i]   <= 1'b0;"),
     "fetch_lane1_pc_of_wrong_group": (
         "rv64_fetch.sv",
         "assign gb  = a16 ? hgr[1] : hgr[2];", "assign gb  = hgr[1];"),
@@ -893,9 +893,9 @@ MUTATIONS = {
     "fetch_fault_address_of_first_half": (
         "rv64_fetch.sv",
         "assign gf  = a_flt_lo ? hgr[0] : hgr[1];", "assign gf  = hgr[0];"),
-    "fetch_groups_run_out": (                    # only 4 of them: a live one is overwritten
+    "fetch_groups_run_out": (                    # only 8 of them: a live one is overwritten
         "rv64_fetch.sv",
-        "if (push) grp <= grp + 3'd1;", "if (push) grp <= {1'b0, grp[1:0] + 2'd1};"),
+        "if (push) grp <= grp + 4'd1;", "if (push) grp <= {1'b0, grp[2:0] + 3'd1};"),
     "fetch_straddle_jumps_early": (
         "rv64_fetch.sv",
         "assign straddle = taken && !bp_c && bp_off == 2'd3;", "assign straddle = 1'b0;"),
@@ -936,23 +936,23 @@ MUTATIONS = {
         "assign ex_redirect = lane0_redirect || mispredict1;", "assign ex_redirect = 1'b0;"),
     "jalr_keeps_lsb": (
         'rv64_core.sv',
-        "((ex0_rs1_val + ex0_imm) & ~64'd1)",
-        '(ex0_rs1_val + ex0_imm)'),
+        "(mem_va & ~64'd1)",
+        'mem_va'),
     "jalr_uses_stale_rs1": (
         'rv64_core.sv',
-        "((ex0_rs1_val + ex0_imm) & ~64'd1)",
+        "(mem_va & ~64'd1)",
         "((ex0_rs1_data + ex0_imm) & ~64'd1)"),
     "branch_compares_stale_operands": (
         "rv64_core.sv",
         ".a (ex0_rs1_val), .b (ex0_rs2_val),", ".a (ex0_rs1_data), .b (ex0_rs2_val),"),
     "mispredict_ignores_target": (
         'rv64_core.sv',
-        '!ex0_itlb && (pred_next0 != actual_next0);',
-        '!ex0_itlb && (ex0_pt != jump_taken);'),
+        '(pred_next0 != actual_next0);',
+        '(ex0_pt != jump_taken);'),
     "prediction_never_checked_off_branches": (
         "rv64_core.sv",
-        "assign mispredict0  = ex_adv && ex0_valid && !trap_take",
-        "assign mispredict0  = ex_adv && ex0_valid && (ex0_branch || ex0_jal || ex0_jalr) && !trap_take"),
+        "assign mispredict0  = go &&",
+        "assign mispredict0  = go && (ex0_branch || ex0_jal || ex0_jalr) &&"),
     # ----------------------------------------------------------------- ALU/LSU
     "sra_is_srl": (
         'rv64_alu.sv',
@@ -1059,7 +1059,7 @@ MUTATIONS = {
         'assign m1_sp = m1_flush || (m1_req && !m1_cacheable);'),
     "amo_misaligned_not_trapped": (
         'rv64_core.sv',
-        'assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], alu0_y[2:0]);',
+        'assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);',
         "assign amo_misaligned = 1'b0;"),
     "amo_uncached_not_trapped": (
         'rv64_core.sv',
@@ -1111,9 +1111,25 @@ MUTATIONS = {
         "12'h305: mtvec    <= {wdata[63:2], 2'b00};",
         "12'h305: mtvec    <= wdata;"),
     # ---------------------------------------------------------------- Zifencei
+    # An exception is taken a cycle after it was found; a load or store that
+    # redirects waits until its own checks have passed
+    "exc_commits_before_trap": (
+        "rv64_core.sv", "|| exc_early);", ");"),
+    "exc_flag_not_cleared": (
+        "rv64_core.sv", "exc_q <= 1'b0;                               //", "exc_q <= exc_q;                              //"),
+    "ldst_stale_prediction_missed": (
+        "rv64_core.sv", "assign chk_need = ex0_pt || (ex1_valid && ex1_pt);", "assign chk_need = 1'b0;"),
+    "ldst_beside_stale_prediction": (
+        "rv64_core.sv", "assign chk_need = ex0_pt || (ex1_valid && ex1_pt);", "assign chk_need = ex0_pt;"),
+    "ldst_check_kept_for_next": (
+        "rv64_core.sv", "      chk_q <= 1'b0;\n    end else if (ex_adv", "    end else if (ex_adv"),
+    "ldst_check_passes_during_walk": (
+        "rv64_core.sv", "ex0_mem && !exc && !d_wait;", "ex0_mem && !exc;"),
+    "irq_over_exception_keeps_cause": (
+        "rv64_core.sv", "(irq_sel ? irq_cause : exc_cause),  //", "(exc_q ? exc_cause : irq_cause),  //"),
     "fencei_no_flush": (
         "rv64_core.sv",
-        "assign fencei_take = ex_adv && ex0_valid && ex0_fencei && !trap_take;",
+        "assign fencei_take = go && ex0_fencei;",
         "assign fencei_take = 1'b0;"),
     "fencei_no_icache_invalidate": (
         "rv64_core.sv",

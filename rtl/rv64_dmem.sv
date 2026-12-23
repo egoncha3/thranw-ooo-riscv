@@ -113,6 +113,8 @@ module rv64_dmem #(
   logic [SW-1:0]             sb_head;
   logic [SW:0]               sb_cnt;
   logic                      sb_push, sb_pop;
+  logic [SW-1:0]             sb_tail;
+  assign sb_tail = sb_head + sb_cnt[SW-1:0];
   assign sb_full = (sb_cnt == (SW+1)'(SB_DEPTH));
   assign sb_push = m1_st && !stall;
 
@@ -124,11 +126,13 @@ module rv64_dmem #(
       sb_head <= '0;
       sb_cnt  <= '0;
     end else begin
-      if (sb_push) begin
-        sb_addr[sb_head + sb_cnt[SW-1:0]] <= m1_addr[31:3];
-        sb_data[sb_head + sb_cnt[SW-1:0]] <= m1_wdata;
-        sb_be[sb_head + sb_cnt[SW-1:0]]   <= m1_be;
-      end
+      // (loops: an index into 29-bit elements would become a multiplication)
+      for (int i = 0; i < SB_DEPTH; i++)
+        if (sb_push && sb_tail == SW'(i)) begin
+          sb_addr[i] <= m1_addr[31:3];
+          sb_data[i] <= m1_wdata;
+          sb_be[i]   <= m1_be;
+        end
       if (sb_pop) sb_head <= sb_head + 1'b1;
       sb_cnt <= sb_cnt + (SW+1)'(sb_push) - (SW+1)'(sb_pop);
     end
@@ -220,15 +224,16 @@ module rv64_dmem #(
           q_data[i] <= merge(fill_data, q_data[i], q_mask[i]);
         end
       if (late_valid && late_ready) q_v[late_lid] <= 1'b0;
-      if (lk && dc_wait) begin
-        q_v[lmq_free]    <= 1'b1;
-        q_got[lmq_free]  <= 1'b0;
-        q_mshr[lmq_free] <= dc_mshr;
-        q_beat[lmq_free] <= lk_addr[4:3];
-        q_mask[lmq_free] <= fw_mask;
-        q_data[lmq_free] <= fw_data;
-        q_id[lmq_free]   <= lk_id;
-      end
+      for (int i = 0; i < LMQ; i++)
+        if (lk && dc_wait && lmq_free == LW'(i)) begin
+          q_v[i]    <= 1'b1;
+          q_got[i]  <= 1'b0;
+          q_mshr[i] <= dc_mshr;
+          q_beat[i] <= lk_addr[4:3];
+          q_mask[i] <= fw_mask;
+          q_data[i] <= fw_data;
+          q_id[i]   <= lk_id;
+        end
     end
   end
 
