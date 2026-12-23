@@ -540,5 +540,15 @@
  "icache_never_prefetches": "tests/core/test_core.py::test_cache_icache_prefetch",
  "icache_invalidation_lost_in_refill": "tests/core/test_core.py::test_icache_corner_cases",
  "icache_hits_while_invalidating": "tests/core/test_core.py::test_random_fetch[0]",
- "biu_icache_beats_shared_between_ids": "tests/core/test_core.py::test_random_fetch[0]"
+ "biu_icache_beats_shared_between_ids": "tests/core/test_core.py::test_random_fetch[0]",
+ "fencei_overwrites_writeback_queue": "tests/core/test_core.py::test_random_memory[0]",
+ "fencei_done_before_the_writes": "tests/core/test_core.py::test_random_fetch[0]",
+ "dcache_writeback_forgotten_when_sent": "tests/core/test_core.py::test_memory_corner_cases",
+ "dcache_sends_oldest_line_again": "tests/core/test_core.py::test_random_memory[0]",
+ "dcache_uncached_write_twice": "tests/core/test_core.py::test_uart_reads_only_when_due",
+ "biu_next_write_before_address_taken": "tests/core/test_core.py::test_random_memory[0]",
+ "dcache_store_hits_with_later_stores_line": "tests/core/test_core.py::test_random_memory[0]",
+ "dcache_no_refill_for_later_stores": "tests/core/test_core.py::test_timing_store_misses_overlap",
+ "sb_later_stores_lost_track_of": "tests/core/test_core.py::test_timing_store_misses_overlap",
+ "ooo_sq_later_stores_lost_track_of": "tests/core/test_core.py::test_timing_store_misses_overlap"
 }
