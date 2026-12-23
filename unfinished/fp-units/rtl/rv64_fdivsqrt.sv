@@ -174,10 +174,10 @@ module rv64_fdivsqrt
   end
 
   // ------------------------------------------------------------------ ROUND
-  logic        exp_big, sticky, r_of, r_uf, r_nx;
+  logic        sticky, r_of, r_uf, r_nx;
   logic [63:0] r_result;
   rv64_fpu_round u_round (
-    .dbl(dbl), .rm(rm), .sign(sign), .exp_big(exp_big), .exp(ea[10:0]),
+    .dbl(dbl), .rm(rm), .sign(sign), .exp(ea),
     .sig(q[55:3]), .guard(q[2]), .next(q[1]), .sticky(sticky),
     .result(r_result), .of(r_of), .uf(r_uf), .nx(r_nx));
 
@@ -248,7 +248,6 @@ module rv64_fdivsqrt
         q       <= qs;
         sticky  <= lost || qs[0] || (rem != 58'b0);
         ea      <= subnormal ? 13'd0 : field;
-        exp_big <= !subnormal && ((field[12:11] != 2'b0) || (!dbl && field[10:8] != 3'b0));
       end
       ROUND: begin
         result <= r_result;

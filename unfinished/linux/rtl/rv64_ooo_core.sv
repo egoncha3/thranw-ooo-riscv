@@ -102,7 +102,8 @@ module rv64_ooo_core
 
   input  logic        irq_software,
   input  logic        irq_timer,
-  input  logic        irq_external,
+  input  logic        irq_external,     // to machine mode
+  input  logic        irq_external_s,   // to supervisor mode (mip.SEIP)
   input  logic [63:0] mtime
 );
 
@@ -786,7 +787,7 @@ module rv64_ooo_core
   logic [MW-1:0]          dl_rid;
   logic [1:0]             dl_rbeat, dw_beat;
   logic [31:0]            du_addr, dw_addr;
-  logic [7:0]             dw_strb;
+  logic [7:0]             dw_strb, du_be;
   logic [63:0]            dw_data;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [SW+KW:0]         i_pos, s_pos;
@@ -896,6 +897,7 @@ module rv64_ooo_core
     .rd_data      (bus_rdata),
     .ur_req       (du_req),
     .ur_addr      (du_addr),
+    .ur_be        (du_be),
     .ur_valid     (du_rvalid),
     .wr_req       (dw_req),
     .wr_burst     (dw_burst),
@@ -952,7 +954,7 @@ module rv64_ooo_core
 
   // ---- CSR access and legality, as in the in-order core's EX
   logic [11:0] csr_addr;
-  logic [63:0] csr_rdata, csr_src, csr_wdata, trap_vec, mepc, sepc;
+  logic [63:0] csr_rdata, csr_rmw, csr_src, csr_wdata, trap_vec, mepc, sepc;
   logic        csr_ok, csr_wr, sy_bad, satp_wr;
   assign csr_addr = sy_inst[31:20];
   assign csr_src  = sy_inst[14] ? {59'b0, sy_inst[19:15]} : sy_op;
@@ -961,8 +963,8 @@ module rv64_ooo_core
   always_comb begin
     case (sy_inst[13:12])
       2'b01:   csr_wdata = csr_src;
-      2'b10:   csr_wdata = csr_rdata | csr_src;
-      default: csr_wdata = csr_rdata & ~csr_src;
+      2'b10:   csr_wdata = csr_rmw | csr_src;
+      default: csr_wdata = csr_rmw & ~csr_src;
     endcase
   end
   assign sy_bad = sy_illegal || (sy_csr && !csr_ok) ||
@@ -1181,6 +1183,7 @@ module rv64_ooo_core
     .addr            (csr_addr),
     .wr_check        (csr_wr),
     .rdata           (csr_rdata),
+    .rdata_rmw       (csr_rmw),
     .access_ok       (csr_ok),
     .we              (sy_commit && sy_csr && csr_wr),
     .wdata           (csr_wdata),
@@ -1200,6 +1203,7 @@ module rv64_ooo_core
     .irq_software    (irq_software),
     .irq_timer       (irq_timer),
     .irq_external    (irq_external),
+    .irq_external_s  (irq_external_s),
     .mtime           (mtime),
     .irq_pending     (irq_pending),
     .irq_cause       (irq_cause),
@@ -1253,7 +1257,7 @@ module rv64_ooo_core
     .clk (clk), .rst_n (rst_n),
     .d_req (dl_req), .d_addr (dl_addr), .d_sent (dl_sent),
     .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),
-    .u_req (du_req), .u_addr (du_addr), .u_rvalid (du_rvalid),
+    .u_req (du_req), .u_addr (du_addr), .u_be (du_be), .u_rvalid (du_rvalid),
     .w_req (dw_req), .w_burst (dw_burst), .w_addr (dw_addr), .w_strb (dw_strb),
     .w_beat (dw_beat), .w_data (dw_data), .w_ack (dw_ack),
     .i_req (ic_req), .i_addr (ic_addr),

@@ -12,6 +12,7 @@
 //   0xF000_0010  (W)  IRQACK  - pulses irq_ack (testbench drops ext_irq)
 //   0xF000_1000 ... 0xF000_103F : UART (rv64_uart, 8 bytes per register); the
 //                                 testbench gets and sends whole bytes
+//   0xF400_0000 ... 0xF7FF_FFFF : PLIC (rv64_plic). Source 1 is the UART
 // The core caches RAM; CLINT and 0xF... accesses are uncached.
 
 module rv64_soc #(
@@ -86,7 +87,7 @@ module rv64_soc #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   logic [63:0] mtime;
-  logic        msip, mtip;
+  logic        msip, mtip, plic_m, plic_s;
 
   // 2-flop synchronizer for the asynchronous external interrupt pin
   logic [1:0]  ext_irq_sync;
@@ -120,7 +121,8 @@ module rv64_soc #(
       .retire_st_be1 (retire_st_be1), .retire_st_data1 (retire_st_data1),
       .trap_valid (trap_valid), .trap_cause (trap_cause), .trap_pc (trap_pc),
       .trap_instret (trap_instret), .bp_mispredict (bp_mispredict),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1]),
+      .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1] || plic_m),
+      .irq_external_s (plic_s),
       .mtime (mtime)
     );
     assign retire_late   = 1'b0;                 // values are known at commit
@@ -152,7 +154,8 @@ module rv64_soc #(
       .retire_rd1 (retire_rd1), .retire_wdata1 (retire_wdata1),
       .trap_valid (trap_valid), .trap_cause (trap_cause), .trap_pc (trap_pc),
       .trap_instret (trap_instret), .bp_mispredict (bp_mispredict),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1]),
+      .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1] || plic_m),
+      .irq_external_s (plic_s),
       .mtime (mtime)
     );
     assign retire_inst1    = 32'b0;              // lane 1 is ALU only: not traced
@@ -223,7 +226,7 @@ module rv64_soc #(
     .s_awready (s_awready[1]), .s_wdata (s_wdata[1]), .s_wstrb (s_wstrb[1]),
     .s_wlast (s_wlast[1]), .s_wvalid (s_wvalid[1]), .s_wready (s_wready[1]),
     .s_bresp (s_bresp[1]), .s_bvalid (s_bvalid[1]), .s_bready (s_bready[1]),
-    .s_arid (s_arid[1]), .s_araddr (s_araddr[1]), .s_arlen (s_arlen[1]), .s_arvalid (s_arvalid[1]),
+    .s_arid (s_arid[1]), .s_araddr (s_araddr[1]), .s_arlen (s_arlen[1]), .s_arsize (arsize), .s_arvalid (s_arvalid[1]),
     .s_arready (s_arready[1]), .s_rid (s_rid[1]), .s_rdata (s_rdata[1]), .s_rresp (s_rresp[1]),
     .s_rlast (s_rlast[1]), .s_rvalid (s_rvalid[1]), .s_rready (s_rready[1]),
     .reg_addr (c_addr), .reg_we (c_we), .reg_re (c_re), .reg_wdata (c_wdata), .reg_be (c_be),
@@ -241,10 +244,10 @@ module rv64_soc #(
   );
 
   // ----------------------------------------------------- slave 2: test I/O
-  logic        t_we, t_re, t_uart;
+  logic        t_we, t_re, t_plic, t_uart, t_test;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [63:0] t_wdata;                        // low word used
-  logic [31:0] t_addr;                         // only [12], [5:3] decoded
+  logic [31:0] t_addr;                         // only [26], [21:12], [11:3] decoded
   logic [7:0]  t_be;
   /* verilator lint_on UNUSEDSIGNAL */
 
@@ -254,25 +257,34 @@ module rv64_soc #(
     .s_awready (s_awready[2]), .s_wdata (s_wdata[2]), .s_wstrb (s_wstrb[2]),
     .s_wlast (s_wlast[2]), .s_wvalid (s_wvalid[2]), .s_wready (s_wready[2]),
     .s_bresp (s_bresp[2]), .s_bvalid (s_bvalid[2]), .s_bready (s_bready[2]),
-    .s_arid (s_arid[2]), .s_araddr (s_araddr[2]), .s_arlen (s_arlen[2]), .s_arvalid (s_arvalid[2]),
+    .s_arid (s_arid[2]), .s_araddr (s_araddr[2]), .s_arlen (s_arlen[2]), .s_arsize (arsize), .s_arvalid (s_arvalid[2]),
     .s_arready (s_arready[2]), .s_rid (s_rid[2]), .s_rdata (s_rdata[2]), .s_rresp (s_rresp[2]),
     .s_rlast (s_rlast[2]), .s_rvalid (s_rvalid[2]), .s_rready (s_rready[2]),
     .reg_addr (t_addr), .reg_we (t_we), .reg_re (t_re), .reg_wdata (t_wdata), .reg_be (t_be),
-    .reg_rdata (t_uart ? {56'b0, uart_rdata} : 64'b0)
+    .reg_rdata (t_plic ? plic_rdata : t_uart ? {56'b0, uart_rdata} : 64'b0)
   );
 
   logic [7:0]  uart_rdata;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic        uart_irq;                       // (no interrupt controller yet: polled)
   logic [15:0] uart_divisor;
   /* verilator lint_on UNUSEDSIGNAL */
-  assign t_uart = t_addr[12];
+  logic        uart_irq;
+  logic [63:0] plic_rdata;
+  assign t_plic = t_addr[26];
+  assign t_uart = !t_plic && t_addr[12];
+  assign t_test = !t_plic && !t_addr[12];
 
   rv64_uart u_uart (
     .clk (clk), .rst_n (rst_n), .addr (t_addr[5:3]), .we (t_we && t_uart && t_be[0]),
-    .re (t_re && t_uart), .wdata (t_wdata[7:0]), .rdata (uart_rdata), .irq (uart_irq),
+    .re (t_re && t_uart && t_be[0]), .wdata (t_wdata[7:0]), .rdata (uart_rdata), .irq (uart_irq),
     .tx_valid (uart_tx_valid), .tx_data (uart_tx_data), .tx_ready (1'b1), .tx_idle (1'b1),
     .rx_valid (uart_rx_valid), .rx_data (uart_rx_data), .divisor (uart_divisor)
+  );
+
+  rv64_plic #(.SOURCES(8)) u_plic (
+    .clk (clk), .rst_n (rst_n), .src ({6'b0, uart_irq, 1'b0}),
+    .addr (t_addr[21:3]), .we (t_we && t_plic), .re (t_re && t_plic), .be (t_be),
+    .wdata (t_wdata), .rdata (plic_rdata), .irq_m (plic_m), .irq_s (plic_s)
   );
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -284,11 +296,11 @@ module rv64_soc #(
       irq_ack      <= 1'b0;
     end else begin
       // registers are the low words of doublewords 0, 1, 2
-      tohost_valid <= t_we && t_be[0] && !t_uart && (t_addr[4:3] == 2'd0);
-      sig_valid    <= t_we && t_be[0] && !t_uart && (t_addr[4:3] == 2'd1);
-      irq_ack      <= t_we && t_be[0] && !t_uart && (t_addr[4:3] == 2'd2);
-      if (t_we && t_be[0] && !t_uart && t_addr[4:3] == 2'd0) tohost_data <= t_wdata[31:0];
-      if (t_we && t_be[0] && !t_uart && t_addr[4:3] == 2'd1) sig_data    <= t_wdata[31:0];
+      tohost_valid <= t_we && t_be[0] && t_test && (t_addr[4:3] == 2'd0);
+      sig_valid    <= t_we && t_be[0] && t_test && (t_addr[4:3] == 2'd1);
+      irq_ack      <= t_we && t_be[0] && t_test && (t_addr[4:3] == 2'd2);
+      if (t_we && t_be[0] && t_test && t_addr[4:3] == 2'd0) tohost_data <= t_wdata[31:0];
+      if (t_we && t_be[0] && t_test && t_addr[4:3] == 2'd1) sig_data    <= t_wdata[31:0];
     end
   end
 

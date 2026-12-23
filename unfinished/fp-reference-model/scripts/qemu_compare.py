@@ -35,12 +35,13 @@ for d in ("tests/common", "tests/core"):
 
 import programs  # noqa: E402
 import test_fp  # noqa: E402
-from iss import RV64  # noqa: E402
+from iss import MS_FS, RV64  # noqa: E402
 
 STREAM = 0x8010_0000                                 # beyond every program, inside the 2 MiB
 QEMU = "qemu-system-riscv64"
-CPU = "rv64,h=false,v=false,svadu=false,pmp=false,sstc=false"
-# directed programs that can't agree: misaligned accesses, the CLINT
+CPU = "rv64,h=false,v=false,svadu=false,pmp=false,sstc=false,zfa=false,zfh=false,zfhmin=false"
+# directed programs that can't agree: misaligned accesses, the CLINT, and FS
+# after an instruction that only raises a flag (see QemuFS)
 SKIP = {"fp_flags_after_long_op", "fp_device", "fp_fs_on", "fp_compressed", "fp_fault_state", "fp_faults_M",
         "fp_faults_S", "fp_faults_U", "fp_faults_int_M", "fp_faults_int_S", "fp_faults_int_U", "fp_fs_dirty"}
 
@@ -70,30 +71,51 @@ def to_ram(asm: str) -> str:
     epilogue = epilogue.replace("csrr x26, minstret", "li   x26, 0")
     epilogue = epilogue.replace("li   x30, 0xF0000000", f"li   x30, {STREAM:#x}")
     epilogue = re.sub(r"sw   (x\d+), 8\(x30\)", r"sw   \1, 0(x30)\n    addi x30, x30, 4", epilogue)
+    # QEMU's reset code leaves values in some registers
+    head = head.replace("_start:\n", "_start:\n" + "".join(f"    li   x{r}, 0\n" for r in range(1, 32)), 1)
     return head + "\ndump:\n" + epilogue + POSTLUDE.replace("@STREAM@", hex(STREAM)) + rest
 
 
-def compare(name: str, asm: str, work: Path) -> list[str]:
+def final_state(iss: RV64, name: str) -> bytes:
+    assert iss.run().tohost == 1, f"{name}: the ISS did not finish"
+    return bytes(iss.ram[STREAM - 0x8000_0000:iss.x[30] - 0x8000_0000])
+
+
+def compare(name: str, asm: str, work: Path) -> tuple[list[str], bool]:
+    """(differences, whether QEMU's FS rule explains them)"""
     _, image = programs.build(name, to_ram(asm), work, fp=True)
     assert len(image) < STREAM - 0x8000_0000, f"{name}: too large"
-    iss = RV64(image, fpu=True)
-    assert iss.run().tohost == 1, f"{name}: the ISS did not finish"
-    end = iss.x[30] - 0x8000_0000
-    want = bytes(iss.ram[STREAM - 0x8000_0000:end])
+    want = final_state(RV64(image, fpu=True), name)
     out = work / f"{name}.uart"
     subprocess.run([QEMU, "-machine", "virt", "-cpu", CPU, "-m", "2G", "-bios", "none", "-display", "none",
                     "-monitor", "none", "-serial", f"file:{out}", "-device",
                     f"loader,file={work / f'{name}.bin'},addr=0x80000000"], check=True, timeout=120)
     got = out.read_bytes()
     if got == want:
-        return []
+        return [], False
+    if final_state(QemuFS(image, fpu=True), name) == got:
+        return ["mstatus.FS"], True
     labels = [f"x{r}{half}" for r in [29] + [r for r in range(1, 32) if r != 29] for half in ("", "h")]
     labels += [f"buf[{i}]" for i in range(programs.BUF_WORDS)] + ["big", "mstatus", "mstatush", "fcsr"]
     labels += [f"f{r}{half}" for r in range(32) for half in ("", "h")]
     words = [(int.from_bytes(want[i:i + 4], "little"), int.from_bytes(got[i:i + 4], "little"))
              for i in range(0, len(want), 4)]
     return [f"{lb} ISS {a:08x} QEMU {b:08x}" for lb, (a, b) in zip(labels, words) if a != b] or \
-        [f"{len(got)} bytes from QEMU, {len(want)} from the ISS"]
+        [f"{len(got)} bytes from QEMU, {len(want)} from the ISS"], False
+
+
+class QemuFS(RV64):
+    """QEMU 8.2 doesn't set FS to Dirty when an instruction that writes an x
+    register (fle.d, fcvt.w.d) raises a flag. The privileged specification
+    asks for it: fcsr is part of the state that FS describes. A program that
+    differs is run again with QEMU's rule, and then has to agree."""
+
+    def _execute_fp(self, inst, raw):
+        fs = self.mstatus & MS_FS
+        result = super()._execute_fp(inst, raw)
+        if not self._wb:                             # no f register written
+            self.mstatus = self.mstatus & ~MS_FS | fs
+        return result
 
 
 def directed() -> dict[str, str]:
@@ -132,16 +154,18 @@ def main() -> int:
         paged = test_fp.paged_config(seed // 2) if seed & 1 else None
         cases[f"random_{seed}"] = programs.random_program(9000 + seed, paged=paged, fp=True, portable=True)
     work = Path(tempfile.mkdtemp(prefix="qemu_compare_"))
-    ran = bad = 0
+    ran = bad = known = 0
     for name, asm in cases.items():
         if args.k not in name:
             continue
         ran += 1
-        diff = compare(name, asm, work)
-        if diff:
+        diff, explained = compare(name, asm, work)
+        if explained:
+            known += 1
+        elif diff:
             bad += 1
             print(f"{name}: {len(diff)} words differ: " + "; ".join(diff[:6]))
-    print(f"{ran} programs, {bad} differ" + (f" (files in {work})" if args.keep else ""))
+    print(f"{ran} programs, {bad} differ, {known} only by QEMU's rule for mstatus.FS" + (f" (files in {work})" if args.keep else ""))
     if not args.keep:
         shutil.rmtree(work)
     return bad != 0

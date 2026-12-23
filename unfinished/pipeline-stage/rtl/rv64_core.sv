@@ -36,9 +36,10 @@
 // * EX is the commit point. Lane 0 detects all exceptions and takes
 //   interrupts; a lane-0 redirect (trap, interrupt, MRET, FENCE.I,
 //   mispredict) squashes lane 1, which is younger, so traps stay precise.
-// * D$ (write-back) on lane 0. A miss stalls M2, M1, EX and ID; older
-//   instructions in WB still complete. Uncached accesses (CLINT, MMIO) go
-//   straight to the bus.
+// * D$ (write-back, non-blocking) on lane 0. A load that misses leaves the pipe
+//   and writes its register later; only an instruction that needs that register
+//   waits. Stores wait in a small buffer. Uncached accesses (CLINT, MMIO) and
+//   atomics hold M2, M1, EX and ID until they are done.
 // * FENCE.I: redirects to pc+4 from EX, blocks fetch, cleans the D$ in M2,
 //   then invalidates the I$.
 // * Sv39: an 8-entry I-TLB in IF and an 8-entry D-TLB in EX (on its own
@@ -571,8 +572,8 @@ module rv64_core
   // ---- loads that missed ---------------------------------------------------
   // A missed load leaves the pipe without its data. `pend` marks its rd until
   // the data is written; an instruction that reads or writes a pending
-  // register waits in EX (nothing else does). The value then reaches it by
-  // forwarding from WB.
+  // register waits in EX (nothing else does). Its operands are already in the EX
+  // registers, so it picks the value up there when it arrives (`snoop`, *_keep).
   logic [31:0] pend;
   assign ex_opwait = (ex0_valid && (pend[ex0_rs1] || pend[ex0_rs2] || (ex0_reg_we && pend[ex0_rd]))) ||
                      (ex1_valid && (pend[ex1_rs1] || pend[ex1_rs2] || (ex1_reg_we && pend[ex1_rd])));
@@ -635,8 +636,8 @@ module rv64_core
     .result  (div_result)
   );
 
-  // ex_busy (divide in progress or address translation pending) is
-  // completed below, with the MMU
+  // (ex_busy: a divide in progress, or a load / store that waits a cycle for its
+  // own checks; see `go` below)
 
   // ---- CSR access (lane 0) -------------------------------------------------
   logic [11:0] csr_addr;

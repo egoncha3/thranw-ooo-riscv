@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
         top->clk = 0;
         top->uart_rx_valid = 0;
         if (typing && cyc >= rx_at && typed < type.size()) {
-            top->uart_rx_valid = 1; top->uart_rx_data = type[typed++]; rx_at = cyc + 12000;   // (Linux polls 100 times a second)
+            top->uart_rx_valid = 1; top->uart_rx_data = type[typed++]; rx_at = cyc + 900;     // 115200 baud at 10 MHz
             if (type[typed - 1] == '\n') typing = false;         // one line per prompt
         }
         top->eval();

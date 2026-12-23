@@ -1,0 +1,202 @@
+# Out-of-order core (`rv64_ooo_core`): design
+
+Same ISA, privilege modes, bus and debug ports as the in-order core
+(`rv64_core`), and a drop-in replacement for it: `rv64_soc #(.OOO(1))`. The
+fetch unit, predictor, decoder, ALUs, multiplier, divider, CSR file, TLBs,
+page-table walker, D$ and bus unit are shared. This document covers the
+first version, whose priority is correctness.
+
+## Pipeline
+
+```
+ IF        DISPATCH                 ISSUE            EX                      COMMIT
+ fetch --> decode, rename, ROB  --> select, PRF --> ALU0 + branch, MUL, DIV --> 2 per cycle,
+ + BPU     + queue entries          read            ALU1                        in order
+           (2 per cycle)            (3 per cycle)   AGU + D-TLB -> D$ -> align
+```
+
+| Structure | Size (parameter) | Notes |
+|---|---|---|
+| Reorder buffer | 32 (`ROB`, power of two) | 2 dispatched, 2 committed per cycle |
+| Physical registers | 32 + ROB | p0 is x0; as many free ones as ROB entries, so they never run out first |
+| Issue queue | 16 (`IQ`) | unified; 3 issue ports plus store data |
+| Rename checkpoints | 8 (`RCK`) | one per branch / jump in flight |
+| Store queue | 8 (`SQ`) | holds stores from dispatch until the D$ has them |
+| Load-miss queue | 8 (`LMQ`) | only loads that missed |
+| D$ misses in flight | 4 (`MSHRS`) | |
+| Predictor checkpoints | 32 (`BP_CKPTS`) | one per fetch group, released at commit |
+
+**Latencies** (select to select of a dependent): ALU 1, MUL 2, load hit 2,
+mispredicted branch to the first correct instruction's select 3 + 1.
+
+## Rename
+
+- `RAT` (speculative map) and `ARAT` (committed map), 32 register numbers
+  each.
+- Free registers sit in a ring of ROB entries. Dispatch takes from `head`; commit
+  writes the *replaced* register into the slot at `chead` and advances it. An
+  entry between `chead` and `head` belongs to an instruction in flight, so
+  moving `head` back is all it takes to give registers back.
+- **Branch recovery:** each control-flow instruction saves the RAT (after its
+  own rename) and `head`. A mispredict restores both in one cycle.
+- **Flush at commit** (traps, interrupts): RAT <- ARAT, `head` <- `chead`.
+
+## Issue
+
+- Entries hold only tags and ready bits. Operands, PC, immediate and control
+  live in payload arrays indexed by ROB number, read at issue.
+- Port 0 takes the oldest ready branch / MUL / DIV, or else a second ALU op.
+  Port 1 takes the oldest ready ALU op. The memory port takes the oldest memory
+  instruction whose address operand is ready (see Memory), and a fourth port
+  sends store data.
+- **Stores are split:** address and data issue separately, each as soon as its
+  register is ready.
+- Results are written at the end of EX through a write-through register file,
+  so a dependent selected in the producer's EX cycle gets the value.
+- **Load hits** wake dependents a cycle early: while a load is in the D$
+  lookup its register counts as ready. If the lookup misses, the selection of
+  that dependent is cancelled at the end of the same cycle and it stays in the
+  queue. Nothing ever has to be replayed. The value comes from the load's
+  align stage through a bypass in EX.
+
+## Memory
+
+Memory instructions compute their address as soon as they can, in any order.
+A load doesn't wait for older stores that don't have one yet: it assumes they
+go somewhere else, and is run again if that was wrong.
+
+- **AGU:** address, D-TLB, all memory exceptions. Stores put their address in
+  their store-queue entry; they are done once the data is there too.
+- **Lookup:** D$ and store queue together, byte by byte. Only older stores
+  count (each load knows the queue position at its dispatch), and of those only
+  the ones with an address. If one of them still lacks the data for a byte the
+  load wants, the load has to wait.
+- **Load table:** address and bytes of every load that has read, by ROB number.
+  A store that gets its address compares it with all younger loads, and with
+  the one in the lookup stage in that cycle. A match means the load read too
+  early: a **violation**.
+- **Repair:** the load is marked. When it is the oldest instruction, everything
+  is squashed and fetch restarts at the load itself. By then all older stores
+  have committed, so it can't go wrong twice.
+- **Learning:** the load's PC sets a bit in a 256-entry table (`DPW`). From then
+  on it waits until all older stores have an address. The table is cleared every
+  32768 cycles, in case the program has moved on.
+- **Atomics** pass nothing and nothing passes them: they write memory without a
+  store-queue entry that a load could check.
+- **Never in the way of something older.** The port and the lookup stage are
+  shared, so a memory instruction may only sit there waiting for older ones
+  (a page walk, its turn for a device access, a store's data) if it is itself
+  the oldest that isn't done. Any other goes back to the issue queue, which
+  keeps every memory instruction until it is through. Without this rule the
+  machine deadlocks.
+- **Page walks** start once every older store has committed, and read through
+  the D$ port and the committed part of the store queue: a page-table entry
+  written on a wrong path must never reach the TLB.
+- **Misses** wait in the load-miss queue and write back when their doubleword
+  arrives, in any order. Later loads and everything else carry on.
+- **Stores** go to the D$ after commit, in order, from the store queue.
+- **Atomics and uncached accesses** execute when they are the oldest
+  instruction and the committed stores have drained. They hold the memory port
+  meanwhile. Wrong-path device accesses can't happen.
+
+## Commit, traps, serialising instructions
+
+- Up to two finished instructions per cycle. Stores become visible to the D$.
+- A memory exception is recorded with its ROB number and taken when the
+  instruction is oldest. They arrive in any order; an older one replaces a
+  younger one.
+- Interrupts are taken between instructions, on the oldest one, in a cycle
+  that commits nothing. Not while an atomic / uncached access or a serialising
+  instruction is executing.
+- **Serialising ("system") instructions:** CSR accesses, ECALL, EBREAK, xRET,
+  WFI, FENCE.I, SFENCE.VMA, illegal instructions and every fetch fault marker.
+  Nothing is dispatched behind one until it has finished; it executes as the
+  only instruction in the machine, with the in-order core's rules. So the CSR
+  file and the privilege state never see speculation.
+- An I-TLB miss is such a marker: the walk runs when it is the oldest, then
+  fetch restarts at that instruction.
+
+## Recovery
+
+| Event | Who is squashed | Rename | Fetch / predictor |
+|---|---|---|---|
+| Branch mispredict (EX) | younger than the branch | its checkpoint | target; predictor checkpoint + outcome |
+| Trap, interrupt (oldest) | everything | ARAT | trap vector; predictor checkpoint of the oldest |
+| Non-branch predicted taken (stale BTB entry) | everything after it, once it has committed | ARAT | next instruction; BTB entry dropped |
+| Load that read too early (oldest) | everything, itself included | ARAT | the load again; predictor checkpoint of the load |
+| System instruction that redirects | nothing is behind it | - | its target |
+
+"Younger" is a comparison of ROB distances from the head. Squashed work that is
+still under way must not write anything later:
+- issue queue, EX latches, load pipeline and load-miss queue entries are
+  invalidated; the refill itself continues
+- a running divide completes and is dropped
+- a page-table walk completes (its translation is still valid), but its fault
+  is ignored
+
+## Verification
+
+- The same programs, reference ISS and **commit checker**: every committed
+  instruction's PC, register value and memory write.
+- **Shadow model** (`tests/common/ooo_monitor.py`) for what programs can't
+  show. It follows dispatch, commit and squash, and checks every cycle that
+  the rename table is the architectural one plus the instructions in flight,
+  that each physical register is in exactly one place, that ROB, store-queue
+  and checkpoint counts match, and that every redirect restores the right
+  predictor state. `BP_CHECK=1` turns it on for any test.
+- **Corner cases** are counted there and each must occur (mispredicts that
+  squash a divide, a missed load, a page walk, an exception, ordering
+  violations, every kind of retry, ...).
+- **`random_order` programs:** loads, stores and atomics to a few overlapping
+  doublewords, with addresses and data that arrive late from multiplies, divides
+  or other loads.
+- `tests/core/test_ooo.py`: timing, 12 kinds of wrong path behind a slow
+  branch, a full load-miss queue, memory order (overlaps, dependents of a wrong
+  value, faults out of order, atomics, devices, TLB misses).
+- **Sweeps** (`test_core.py`, both cores) for one-cycle windows that random
+  programs practically never hit: an interrupt in every cycle around a wrongly
+  predicted jump or an atomic, a branch resolving in every cycle of a
+  wrong-path page walk. Surviving mutants led to these.
+- Mutants for the new modules.
+- `OOO_PROFILE=1` prints where dispatch slots go, by cause.
+
+## Where the cycles go
+
+Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
+
+| | used | issue queue full | redirect | fetch | store queue full | ROB full |
+|---|---:|---:|---:|---:|---:|---:|
+| C kernels, zero-wait memory | 84% | 6.5% | 6.4% | 2% | 0.2% | - |
+| Memory kernels, 30-cycle memory | 25% | 12% | 0.1% | 0.5% | 36% | 26% |
+
+- Cached code nearly saturates the two dispatch slots: queue sizes change
+  nothing. More speed there needs a wider machine or better branch prediction.
+- On a slow memory several limits hide each other, each worth about one memory
+  latency per cache line. Removing them in turn gave (cycles, `triad` / `copy`):
+
+| | triad | copy |
+|---|---:|---:|
+| first version | 31658 | 24295 |
+| + bigger ROB, queues, more MSHRs | no change | no change |
+| store address split from data | 28414 | 21207 |
+| + 32 predictor checkpoints instead of 16 (now the default) | 25846 | 21207 |
+| + `ROB=64`, `SQ=16` (optional) | 24211 | 21116 |
+| + refills of waiting committed stores started early (not kept) | 23354 | 20603 |
+
+  What is left is one dirty line written back at a time, about 40 cycles each
+  with this memory's write latency.
+- Loads ahead of unknown stores change nothing above: those kernels compute their
+  addresses from counters, so they are always ready. It pays off where an address
+  comes from memory: `histogram` 29379 -> 24855 cycles (-15%). `scatter` would
+  too, but every one of its stores misses and evicts a dirty line, one at a time.
+
+## Next steps, not in this version
+
+1. Several write-backs in flight, then early refills for waiting stores.
+2. Redirect direct jumps at decode instead of EX, and a better direction
+   predictor: mispredicts are the largest loss on qsort.
+3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
+   instruction).
+4. Splitting decode / rename and select / register read into separate stages
+   for clock speed; the issue queue and register file are written for
+   clarity, not FPGA timing.

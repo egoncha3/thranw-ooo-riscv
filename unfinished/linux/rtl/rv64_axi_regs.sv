@@ -7,7 +7,8 @@
 // Register side: one-cycle `we` pulse with addr/wdata/be (64-bit data,
 // doubleword-aligned addr, byte enables select the bytes), combinational
 // read data for `addr` (read address is held for the read beat). `re` pulses
-// when the beat is taken, for registers that a read changes.
+// when the beat is taken, for registers that a read changes; `be` are then the bytes
+// the read asks for.
 
 module rv64_axi_regs (
   input  logic        clk,
@@ -30,6 +31,7 @@ module rv64_axi_regs (
   input  logic [3:0]  s_arid,
   input  logic [31:0] s_araddr,
   input  logic [7:0]  s_arlen,
+  input  logic [2:0]  s_arsize,
   input  logic        s_arvalid,
   output logic        s_arready,
   output logic [3:0]  s_rid,
@@ -60,7 +62,7 @@ module rv64_axi_regs (
   // ------------------------------------------------------------- read path
   logic        r_active;
   logic [31:0] r_addr;
-  logic [7:0]  r_left;
+  logic [7:0]  r_left, r_be;
 
   assign s_arready = !r_active;
   assign s_rvalid  = r_active && !do_write;   // register port busy with a write
@@ -74,7 +76,7 @@ module rv64_axi_regs (
   assign reg_we    = do_write;
   assign reg_re    = s_rvalid && s_rready;
   assign reg_wdata = s_wdata;
-  assign reg_be    = s_wstrb;
+  assign reg_be    = do_write ? s_wstrb : r_be;
   assign s_rdata   = reg_rdata;          // stable: r_addr is held
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -86,6 +88,7 @@ module rv64_axi_regs (
       r_active <= 1'b0;
       r_addr   <= 32'b0;
       r_left   <= 8'd0;
+      r_be     <= 8'd0;
       s_rid    <= 4'd0;
     end else begin
       if (s_awvalid && s_awready) begin
@@ -106,6 +109,9 @@ module rv64_axi_regs (
         r_active <= 1'b1;
         r_addr   <= s_araddr;
         r_left   <= s_arlen;
+        r_be     <= (s_arsize == 3'd0) ? 8'h01 << s_araddr[2:0] :
+                    (s_arsize == 3'd1) ? 8'h03 << {s_araddr[2:1], 1'b0} :
+                    (s_arsize == 3'd2) ? (s_araddr[2] ? 8'hF0 : 8'h0F) : 8'hFF;
         s_rid    <= s_arid;
       end else if (r_active && s_rready && !do_write) begin
         r_addr <= r_addr + 32'd8;

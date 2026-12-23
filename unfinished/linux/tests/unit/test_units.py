@@ -23,6 +23,7 @@ UNITS = [                                   # (toplevel, module, test filter)
     ("rv64_rvc_expand", "tb_rvc", None),
     ("rv64_bpu", "tb_bpu", None),
     ("rv64_uart", "tb_uart", None),
+    ("rv64_plic", "tb_plic", None),
 ]
 
 

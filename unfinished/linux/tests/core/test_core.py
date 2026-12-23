@@ -1317,6 +1317,42 @@ PAGED_DIRECTED = {
         sd   x5, 8(x5)
         ld   x11, 8(x5)
     """ * 4, {"mode": "S", "pages": "4k"}),
+    # A load beside a stale prediction (as in fence_i_selfmod_lane1_load) that also
+    # misses in the TLB: it has to be fetched again, whatever the prediction. The
+    # first such load (at 4:) hits, the second one (at 41:) misses
+    "stale_prediction_tlb_miss": ("""
+        .option push
+        .option norvc
+        li   x18, 2
+1:      mv   x5, x18
+        .align 3
+4:      ld   x7, 8(x31)
+5:      j    6f                 # trained, then patched to an addi
+        addi x6, x6, 1
+6:      addi x5, x5, -1
+        bnez x5, 4b
+        mv   x5, x18
+        sfence.vma
+        .align 3
+41:     ld   x17, 16(x31)
+51:     j    61f                # the same
+        addi x6, x6, 2
+61:     addi x5, x5, -1
+        bnez x5, 41b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x11, 51b
+        li   x10, 0x00168693    # addi x13, x13, 1
+        sw   x10, 0(x8)
+        sw   x10, 0(x11)
+        fence.i
+        li   x9, 1
+        li   x18, 1
+        ld   x12, 0(x31)
+        j    1b
+7:      add  x14, x7, x17
+        .option pop
+    """, {"mode": "S", "pages": "4k"}),
     # A page-table entry written on a mispredicted path, and a walk that could
     # see it: the translation must not survive the squash
     "wrong_path_pte": ("""
@@ -2146,6 +2182,117 @@ def test_uart_reads_only_when_due():
     """))
     assert bytes(res["uart"]) == b"Ok\n"
     assert res["mispredicts"] >= 15
+
+
+def test_plic_interrupts():
+    """UART receive interrupts through the PLIC, to S mode and then to M mode. The
+    supervisor interrupt line shows in mip, but CSRRS / CSRRC must not store it there."""
+    wait = """
+        li   x13, 40
+2:      addi x13, x13, -1
+        divu x14, x13, x9
+        bnez x13, 2b
+    """
+    res = check_vs_iss("plic_interrupts", programs.wrap(f"""
+        li   x5, 0xF0001000     # UART
+        li   x6, 0xF4000000     # PLIC: priorities,
+        li   x10, 0xF4002000    # enables,
+        li   x7, 0xF4200000     # context 0 (M),
+        li   x8, 0xF4201000     # context 1 (S)
+        li   x9, 3
+        sw   x9, 4(x6)
+        lw   x11, 4(x6)
+        li   x9, 2
+        sw   x9, 0x80(x10)
+        lwu  x11, 0x80(x10)
+        li   x9, 7
+        sb   x9, 16(x5)         # FCR: on, clear both
+        li   x9, 0x10
+        sb   x9, 32(x5)         # MCR: loop
+        li   x9, 1
+        sb   x9, 8(x5)          # IER: receive
+
+        sb   x9, 0(x5)
+        {wait}
+        csrr x11, mip           # SEIP
+        lw   x11, 0(x8)         # reading the threshold is not a claim
+        li   x12, 0x20
+        csrs mip, x12
+        csrc mip, x12
+        csrrs x11, mip, x0
+        lw   x11, 4(x8)         # claim 1
+        lw   x12, 4(x8)         # nothing left
+        lbu  x12, 0(x5)
+        sw   x11, 4(x8)
+        {wait}
+        csrr x11, mip           # and gone
+
+        li   x12, 0x200
+        csrs mideleg, x12
+        csrs mie, x12
+        la   x12, 5f
+        csrw stvec, x12
+        csrr x22, mtvec
+        la   x12, 8f
+        csrw mtvec, x12
+        la   x12, 3f
+        csrw mepc, x12
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, 0x800
+        csrs mstatus, x12
+        mret
+3:      csrsi sstatus, 2
+        li   x15, 12
+4:      sb   x15, 0(x5)
+        {wait}
+        addi x15, x15, -1
+        bnez x15, 4b
+        csrci sstatus, 2
+        ecall                   # back to M
+        .balign 4
+8:      sw   x0, 0x80(x10)
+        li   x9, 2
+        sw   x9, 0(x10)
+        li   x9, 1
+        la   x12, 6f
+        csrw mtvec, x12
+        li   x12, 0x800
+        csrs mie, x12
+        csrsi mstatus, 8
+        li   x15, 12
+4:      sb   x15, 0(x5)
+        {wait}
+        addi x15, x15, -1
+        bnez x15, 4b
+        csrci mstatus, 8
+        csrw mtvec, x22
+        csrw mie, x0
+        csrw mideleg, x0
+        sb   x0, 8(x5)
+        sb   x0, 32(x5)
+        j    7f
+
+        .balign 4
+5:      csrr x16, scause
+        lw   x17, 4(x8)
+        lbu  x18, 0(x5)
+        sw   x17, 4(x8)
+        addi x20, x20, 1
+        add  x21, x21, x18
+        sret
+        .balign 4
+6:      csrr x16, mcause
+        lw   x17, 4(x7)
+        lbu  x18, 0(x5)
+        sw   x17, 4(x7)
+        addi x23, x23, 1
+        add  x24, x24, x18
+        mret
+7:
+    """))
+    causes = Counter(t[0] for t in res["traps"])
+    assert causes[IRQ_BIT | 9] == 12 and causes[IRQ_BIT | 11] == 12, causes
 
 
 # ------------------------------------------------ store buffer, missed loads

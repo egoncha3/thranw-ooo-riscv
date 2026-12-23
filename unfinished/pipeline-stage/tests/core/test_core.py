@@ -1316,6 +1316,42 @@ PAGED_DIRECTED = {
         sd   x5, 8(x5)
         ld   x11, 8(x5)
     """ * 4, {"mode": "S", "pages": "4k"}),
+    # A load beside a stale prediction (as in fence_i_selfmod_lane1_load) that also
+    # misses in the TLB: it has to be fetched again, whatever the prediction. The
+    # first such load (at 4:) hits, the second one (at 41:) misses
+    "stale_prediction_tlb_miss": ("""
+        .option push
+        .option norvc
+        li   x18, 2
+1:      mv   x5, x18
+        .align 3
+4:      ld   x7, 8(x31)
+5:      j    6f                 # trained, then patched to an addi
+        addi x6, x6, 1
+6:      addi x5, x5, -1
+        bnez x5, 4b
+        mv   x5, x18
+        sfence.vma
+        .align 3
+41:     ld   x17, 16(x31)
+51:     j    61f                # the same
+        addi x6, x6, 2
+61:     addi x5, x5, -1
+        bnez x5, 41b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x11, 51b
+        li   x10, 0x00168693    # addi x13, x13, 1
+        sw   x10, 0(x8)
+        sw   x10, 0(x11)
+        fence.i
+        li   x9, 1
+        li   x18, 1
+        ld   x12, 0(x31)
+        j    1b
+7:      add  x14, x7, x17
+        .option pop
+    """, {"mode": "S", "pages": "4k"}),
     # A page-table entry written on a mispredicted path, and a walk that could
     # see it: the translation must not survive the squash
     "wrong_path_pte": ("""

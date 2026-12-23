@@ -605,11 +605,12 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
     and flips SUM / MXR (U mode: these trap as illegal).
     fp: F and D instructions as well (about half of the items).
     portable: nothing that another RISC-V implementation may do differently
-    (instruction counts, misa, traps on misaligned accesses, LR / SC)."""
+    (instruction counts, misa, traps on misaligned accesses, LR / SC, mtval
+    after EBREAK, the cause of a page fault on an atomic)."""
     rng = random.Random(seed)
     traps = [t for t in TRAPS if not (paged and t == "ecall")]   # ECALL ends a paged body
     if portable:
-        traps = [t for t in traps if not t.endswith("(x31)")]     # the misaligned ones
+        traps = [t for t in traps if not t.endswith("(x31)") and t != "ebreak"]     # (x31): misaligned
     rd = lambda: "x0" if rng.random() < 0.03 else rng.choice(HAZARD_RD)  # noqa: E731
     rs = lambda: rng.choice(HAZARD_RS)  # noqa: E731
 
@@ -726,7 +727,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
             k = rng.choice(ALIAS_KINDS)[0]
             m, size = rng.choice([("ld", 8), ("lw", 4), ("lbu", 1), ("sd", 8), ("sw", 4),
                                   ("sb", 1), ("amoadd.w", 4), ("amoswap.d", 8), ("lr.d", 8),
-                                  ("sc.w", 4)][:8 if portable else 10])
+                                  ("sc.w", 4)][:6 if portable else 10])
             off = rng.randrange(0, BIG_BYTES, size)
             base = (f"li x28, {alias_va(k) - 0x8000_0000 + off}\n    add x28, x28, x19")
             if m.startswith("l") and not m.startswith("lr"):

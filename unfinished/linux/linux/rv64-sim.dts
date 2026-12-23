@@ -56,11 +56,22 @@
 			interrupts-extended = <&intc 3>, <&intc 7>;
 		};
 
-		/* no interrupt: Linux polls it from a timer */
+		plic: interrupt-controller@f4000000 {
+			compatible = "sifive,plic-1.0.0", "riscv,plic0";
+			reg = <0x0 0xf4000000 0x0 0x4000000>;
+			interrupts-extended = <&intc 11>, <&intc 9>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			#address-cells = <0>;
+			riscv,ndev = <7>;
+		};
+
 		uart: serial@f0001000 {
 			compatible = "ns16550a";
 			reg = <0x0 0xf0001000 0x0 0x40>;
 			reg-shift = <3>;
+			interrupt-parent = <&plic>;
+			interrupts = <1>;
 			clock-frequency = <10000000>;
 			current-speed = <115200>;
 		};

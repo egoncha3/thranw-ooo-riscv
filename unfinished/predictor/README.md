@@ -16,7 +16,8 @@ Both have:
   and a hardware page-table walker; A/D bits are managed by software
   (Svade-style page faults)
 - CLINT timer, software and external interrupts
-- a gshare + block-based BTB + return-stack branch predictor
+- a branch predictor with a two-way block-based BTB, bimodal and gshare counters with
+  a chooser, a history-indexed table for indirect jumps, and a return stack
 - 4 KiB I- and D-caches with 64-bit datapaths; the D$ is non-blocking
 - a 64-bit AXI4 master port (32-bit physical addresses)
 
@@ -161,7 +162,7 @@ before each read reaches the bus):
           +-------------+   +---------+   +-------------+   +-------+   +--------+   +------+
    PC --> | IF          |-->| parcel  |-->| EX lane 0   |-->| M1    |-->| M2     |-->| WB   |
           | I$ 8B block |   | buffer  |   |    lane 1   |   | D$ hit|   | D$ miss|   | 2 wr |
-          | BTB/gshare/ |   | ID:     |   | (ALU only)  |   | MUL   |   | AMO    |   |      |
+          | BTB, dir.,  |   | ID:     |   | (ALU only)  |   | MUL   |   | AMO    |   |      |
           | RAS, I-TLB  |   | align,  |   | DIV, CSR    |   |       |   | ld aln |   |      |
           |             |   | expand, |   | D-TLB, PTW  |   |       |   |        |   |      |
           |             |   | issue   |   | commit point|   |       |   |        |   |      |
@@ -248,10 +249,30 @@ before each read reaches the bus):
   has to redirect (a stale prediction on it, or on lane 1 beside it) does it wait a
   cycle.
 
+### Predictor
+Looked up by the address of the 8-byte block that is being fetched, before any
+instruction is known. All tables are LUT-RAM (read in the same cycle).
+
+| Table | Size | What for |
+|---|---|---|
+| BTB | 128 sets x 2 ways | where in the block a branch or jump is, its length, kind and target. Two per block |
+| bimodal, gshare, chooser | 3 x 1024 x 2 bits for each way | taken or not: by address, by address ^ history, and which of the two to believe |
+| indirect targets | 256, 8-bit tag | target of an indirect jump or call, by address ^ history. A miss uses the BTB's (last) target |
+| return stack | 4 | target of a return |
+
+- The first entry at or after the fetch address that is a jump, or a branch predicted
+  taken, ends the fetch group.
+- **History** is 12 bits: one per fetch group that holds a branch the BTB knows (did the
+  group end with a taken one?), and 3 bits of the target of each indirect jump. The last is
+  what makes an interpreter's dispatch jump predictable.
+- `auipc ra` + `jalr ra, ra` is a direct call with one target, so it uses the BTB and leaves
+  the history alone. Real programs are full of them.
+- A branch gets an entry when it is first taken. Until then it is predicted not taken
+  and trains nothing.
+
 ### Predictor state and checkpoints
 - Global history and the return stack are purely speculative: they advance as
-  groups are fetched. History gets one bit per conditional branch the BTB
-  knows (its predicted direction).
+  groups are fetched.
 - Each fetch group takes a **checkpoint** of the state before it: history,
   return-stack pointer, count and top entry. Instructions carry only the
   checkpoint's index and an "after" bit (they follow the group's
@@ -412,7 +433,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_ooo_rename.sv`, `rv64_ooo_prf.sv`, `rv64_ooo_iq.sv` | rename tables + free list + checkpoints, physical registers, issue queue |
 | `rtl/rv64_ooo_lsu.sv` | out-of-order core's memory pipe: AGU, D-TLB, store queue, load-miss queue |
 | `rtl/rv64_biu.sv` | cache requests → AXI4 master, several reads in flight |
-| `rtl/rv64_bpu.sv` | block-indexed BTB, gshare, speculative history and RAS, checkpoints |
+| `rtl/rv64_bpu.sv` | branch predictor: BTB, direction tables, indirect targets, speculative history and return stack, checkpoints |
 | `rtl/rv64_regfile.sv` | 4R/2W LVT register file |
 | `rtl/rv64_forward_unit.sv` | one operand's 6-source forwarding mux |
 | `rtl/rv64_alu.sv` | RV64I + Zba/Zbb/Zbs ALU incl. `*W` / `.uw` forms (both lanes) |
@@ -621,6 +642,7 @@ From v6:
 * Out-of-order core: CSR accesses serialise, one dirty line is written back at
   a time, and the issue queue and register file are written for
   clarity rather than FPGA speed. Next steps are in `docs/ooo.md`.
-* The BTB holds one taken branch per 8-byte block.
+* The BTB holds two branches or jumps per 8-byte block. Direct jumps are only predicted
+  once they are in it; decode could redirect the others.
 * FPGA numbers in `fpga/README.md` are still from v4 (RV32, no MMU). The FPGA
   top takes either core (`OOO` parameter).

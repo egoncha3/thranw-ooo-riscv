@@ -1302,6 +1302,503 @@ MUTATIONS = {
         'rv64_biu.sv',
         "assign m_axi_wstrb   = w_burst ? 8'hFF : w_strb;",
         "assign m_axi_wstrb   = 8'hFF;"),
+    # floating point
+    "fp_boxing_unchecked": (
+        "rv64_fpu_unpack.sv",
+        "assign unboxed = !dbl && (raw[63:32] != 32'hFFFF_FFFF);",
+        "assign unboxed = !dbl && (raw[62:32] != 31'h7FFF_FFFF);",
+    ),
+    "fp_unboxed_signals": (
+        "rv64_fpu_unpack.sv",
+        "assign is_snan = !unboxed && e_ones",
+        "assign is_snan = e_ones",
+    ),
+    "fp_subnormal_exponent": (
+        "rv64_fpu_unpack.sv",
+        "raw[29:23]}) | {10'b0, e_zero};",
+        "raw[29:23]});",
+    ),
+    "fp_unboxed_sign": (
+        "rv64_fpu_unpack.sv",
+        "(dbl ? raw[63] : raw[31]) && !unboxed;",
+        "(dbl ? raw[63] : raw[31]);",
+    ),
+    "fp_ties_never_up": (
+        "rv64_fpu_round.sv",
+        "g && (l || r || s)) ||",
+        "g && (r || s)) ||",
+    ),
+    "fp_rmm_like_rne": (
+        "rv64_fpu_round.sv",
+        "(rm == RM_RMM && g) ||",
+        "(rm == RM_RMM && g && (l || r || s)) ||",
+    ),
+    "fp_tiny_before_rounding": (
+        "rv64_fpu_round.sv",
+        "assign tiny     = !sig[52] && !(ones && inc_fine);",
+        "assign tiny     = !sig[52];",
+    ),
+    "fp_tiny_wrong_place": (
+        "rv64_fpu_round.sv",
+        "(rm == RM_RNE || rm == RM_RMM) && r) ||",
+        "(rm == RM_RNE || rm == RM_RMM)) ||",
+    ),
+    "fp_tiny_away": (
+        "rv64_fpu_round.sv",
+        "(away && (r || s));",
+        "(away && r);",
+    ),
+    "fp_tiny_low_bits": (
+        "rv64_fpu_round.sv",
+        "(!dbl || sig[28:0] == 29'h1FFF_FFFF) && g;",
+        "g;",
+    ),
+    "fp_s_sticky_lost": (
+        "rv64_fpu_round.sv",
+        "((sig[26:0] != 27'b0) || guard || next || sticky);",
+        "(sig[26:0] != 27'b0);",
+    ),
+    "fp_overflow_by_carry": (
+        "rv64_fpu_round.sv",
+        " ||\n                   (dbl ? (packed_up[62:52] == 11'h7FF) : (packed_up[59:52] == 8'hFF));",
+        ";",
+    ),
+    "fp_overflow_wraps": (
+        "rv64_fpu_round.sv",
+        "(dbl ? (exp[10:0] == 11'h7FF) : (exp[7:0] == 8'hFF)) ||\n",
+        "\n",
+    ),
+    "fp_overflow_far": (
+        "rv64_fpu_round.sv",
+        "(exp[12:11] != 2'b0) || ",
+        "exp[12] || ",
+    ),
+    "fp_overflow_far_s": (
+        "rv64_fpu_round.sv",
+        "(!dbl && exp[10:8] != 3'b0) ||",
+        "(!dbl && exp[9:8] != 2'b0) ||",
+    ),
+    "fp_overflow_rounding": (
+        "rv64_fpu_round.sv",
+        "(rm == RM_RNE) || (rm == RM_RMM) || away;",
+        "(rm == RM_RNE) || (rm == RM_RMM);",
+    ),
+    "fp_overflow_exact": (
+        "rv64_fpu_round.sv",
+        "assign nx = inexact || too_big;",
+        "assign nx = inexact;",
+    ),
+    "fpu_nmadd_sign": (
+        "rv64_fpu.sv",
+        "is_madd ? (c_sign ^ in_op[0]) : p_sign;",
+        "is_madd ? (c_sign ^ in_op[1] ^ in_op[0]) : p_sign;",
+    ),
+    "fpu_zero_sum_sign": (
+        "rv64_fpu.sv",
+        "cancel ? (s2_rm == RM_RDN) :",
+        "cancel ? 1'b0 :",
+    ),
+    "fpu_int_word_zero_ext": (
+        "rv64_fpu.sv",
+        "{{32{in_a[31] && !in_op[0]}}, in_a[31:0]};",
+        "{{32{in_a[31]}}, in_a[31:0]};",
+    ),
+    "fpu_int_unsigned_neg": (
+        "rv64_fpu.sv",
+        "assign int_neg = int_ext[63] && !in_op[0];",
+        "assign int_neg = int_ext[63];",
+    ),
+    "fpu_zero_c_exponent": (
+        "rv64_fpu.sv",
+        "xc_exp = min_exp;",
+        "xc_exp = 11'd1;",
+    ),
+    "fpu_narrow_source_format": (
+        "rv64_fpu.sv",
+        ".dbl(in_fmt ^ is_f2f)",
+        ".dbl(in_fmt)",
+    ),
+    "fpu_zero_product_moves_c": (
+        "rv64_fpu.sv",
+        "(!is_f2i && p_zero);",
+        "1'b0;",
+    ),
+    "fpu_zero_b_moves_c": (
+        "rv64_fpu.sv",
+        "assign p_zero     = a_zero || (use_b && b_zero);",
+        "assign p_zero     = a_zero;",
+    ),
+    "fpu_hidden_row": (
+        "rv64_fpu.sv",
+        "(s1_b_sig[51] ? {3'b0, s1_a_sig[51:0]} : 55'b0)",
+        "55'b0",
+    ),
+    "fpu_far_c_wraps": (
+        "rv64_fpu.sv",
+        "assign gone    = !c_stays && (s1_shift[11:8] != 4'b0);",
+        "assign gone    = 1'b0;",
+    ),
+    "fpu_gone_sticky": (
+        "rv64_fpu.sv",
+        "{163'b0, s1_c_sig != 64'b0}",
+        "164'b0",
+    ),
+    "fpu_sticky_128": (
+        "rv64_fpu.sv",
+        "st1 = (al0[127:100] != 28'b0);",
+        "st1 = 1'b0;",
+    ),
+    "fpu_sticky_192": (
+        "rv64_fpu.sv",
+        "st1 = (s1_c_sig != 64'b0);",
+        "st1 = 1'b0;",
+    ),
+    "fpu_sticky_48": (
+        "rv64_fpu.sv",
+        "st2 = (al1[47:0] != 48'b0);",
+        "st2 = (al1[31:0] != 32'b0);",
+    ),
+    "fpu_sticky_12": (
+        "rv64_fpu.sv",
+        "st3 = (al2[11:0] != 12'b0);",
+        "st3 = (al2[7:0] != 8'b0);",
+    ),
+    "fpu_sticky_1": (
+        "rv64_fpu.sv",
+        "st4 = al3[0];",
+        "st4 = 1'b0;",
+    ),
+    "fpu_sticky_lsb": (
+        "rv64_fpu.sv",
+        "al4[0] || st1 ||",
+        "st1 ||",
+    ),
+    "fpu_large_c_moves": (
+        "rv64_fpu.sv",
+        "assign c_stays = s1_c_only || s1_shift[12];",
+        "assign c_stays = s1_c_only;",
+    ),
+    "fpu_room_of_s": (
+        "rv64_fpu.sv",
+        "top_exp - (s1_dbl ? 13'd1 : 13'd897);",
+        "top_exp - (s1_dbl ? 13'd1 : 13'd896);",
+    ),
+    "fpu_inf_times_zero_nan": (
+        "rv64_fpu.sv",
+        "early_nv  = s1_snan || s1_inf_x_zero ||",
+        "early_nv  = s1_snan || (s1_inf_x_zero && !s1_nan) ||",
+    ),
+    "fpu_inf_minus_inf_nan": (
+        "rv64_fpu.sv",
+        "(inf_minus_inf && !s1_nan);",
+        "inf_minus_inf;",
+    ),
+    "fpu_inf_plus_inf": (
+        "rv64_fpu.sv",
+        "assign inf_minus_inf = s1_p_inf && s1_c_inf && sub;",
+        "assign inf_minus_inf = s1_p_inf && s1_c_inf;",
+    ),
+    "fpu_c_inf_sign": (
+        "rv64_fpu.sv",
+        "s1_dbl ? {s1_p_inf ? s1_p_sign : s1_c_sign,",
+        "s1_dbl ? {s1_p_sign,",
+    ),
+    "fpu_min_of_zeros": (
+        "rv64_fpu.sv",
+        "early_res = (less0 ^ s1_op[0])",
+        "early_res = (less ^ s1_op[0])",
+    ),
+    "fpu_max_nan_result": (
+        "rv64_fpu.sv",
+        "else if (s1_a_nan)        early_res = can_b;",
+        "else if (s1_a_nan)        early_res = can_nan;",
+    ),
+    "fpu_feq_signals": (
+        "rv64_fpu.sv",
+        "(s1_op[1:0] == 2'd2) ? (s1_a_snan || s1_b_snan) :",
+        "(s1_op[1:0] == 2'd1) ? (s1_a_snan || s1_b_snan) :",
+    ),
+    "fpu_less_negative": (
+        "rv64_fpu.sv",
+        "s1_sa ? (!s1_lt && !s1_eq) : s1_lt;",
+        "s1_sa ? !s1_lt : s1_lt;",
+    ),
+    "fpu_equal_zeros": (
+        "rv64_fpu.sv",
+        "assign equal = (s1_a_zero && s1_b_zero) || ",
+        "assign equal = ",
+    ),
+    "fpu_class_quiet": (
+        "rv64_fpu.sv",
+        "s1_a_nan && !s1_a_snan, s1_a_snan,",
+        "s1_a_nan, s1_a_snan,",
+    ),
+    "fpu_mv_x_zero_ext": (
+        "rv64_fpu.sv",
+        "{{32{s1_a[31]}}, s1_a[31:0]};",
+        "{32'b0, s1_a[31:0]};",
+    ),
+    "fpu_mv_f_unboxed": (
+        "rv64_fpu.sv",
+        "FPU_MV_F: early_res = s1_dbl ? s1_a : {32'hFFFF_FFFF, s1_a[31:0]};",
+        "FPU_MV_F: early_res = s1_a;",
+    ),
+    "fpu_sum_sign_ext": (
+        "rv64_fpu.sv",
+        "assign r5 = {{2{s2_sub}}, s2_c};",
+        "assign r5 = {1'b0, s2_sub, s2_c};",
+    ),
+    "fpu_borrow": (
+        "rv64_fpu.sv",
+        "c_larger ? ~sum0[163:0] : sum1[163:0];",
+        "c_larger ? ~sum0[163:0] : sum0[163:0];",
+    ),
+    "fpu_negative_sum": (
+        "rv64_fpu.sv",
+        "c_larger ? ~sum0[163:0] : sum1[163:0];",
+        "c_larger ? -sum0[163:0] : sum1[163:0];",
+    ),
+    "fpu_lead_at_sign": (
+        "rv64_fpu.sv",
+        "{ind[164] | ind[163], ind[162:0]}",
+        "ind[163:0]",
+    ),
+    "fpu_stop_ignored": (
+        "rv64_fpu.sv",
+        "stop[i] = !s2_room_big && (s2_room == 8'(163 - i));",
+        "stop[i] = 1'b0;",
+    ),
+    "fpu_stop_wraps": (
+        "rv64_fpu.sv",
+        "stop[i] = !s2_room_big && (",
+        "stop[i] = (",
+    ),
+    "fpu_once_more_at_stop": (
+        "rv64_fpu.sv",
+        "assign once_more = !n2[163] && !at_stop;",
+        "assign once_more = !n2[163];",
+    ),
+    "fpu_at_stop_wraps": (
+        "rv64_fpu.sv",
+        "assign at_stop   = !s3_room_big && ({",
+        "assign at_stop   = ({",
+    ),
+    "fpu_no_correction": (
+        "rv64_fpu.sv",
+        "assign n3        = once_more ? n2[162:98] : n2[163:99];",
+        "assign n3        = n2[163:99];",
+    ),
+    "fpu_exponent_correction": (
+        "rv64_fpu.sv",
+        "assign e_norm = once_more ? e_less : e_pred;",
+        "assign e_norm = e_pred;",
+    ),
+    "fpu_subnormal_exponent": (
+        "rv64_fpu.sv",
+        "s4_exp       <= n3[163] ? e_norm : 13'd0;",
+        "s4_exp       <= e_norm;",
+    ),
+    "fpu_low_bits_a": (
+        "rv64_fpu.sv",
+        "(n1[82:0] != 83'b0);",
+        "1'b0;",
+    ),
+    "fpu_low_bits_b": (
+        "rv64_fpu.sv",
+        "n2[91:86] != 6'b0,",
+        "1'b0,",
+    ),
+    "fpu_low_bit_kept_twice": (
+        "rv64_fpu.sv",
+        "{n2[98] && !once_more,",
+        "{n2[98],",
+    ),
+    "fpu_low_bit_lost": (
+        "rv64_fpu.sv",
+        "{n2[98] && !once_more,",
+        "{1'b0,",
+    ),
+    "fpu_f2i_round_even": (
+        "rv64_fpu.sv",
+        "s4_sig[0] && (low || i_mag[0]))",
+        "s4_sig[0] && low)",
+    ),
+    "fpu_f2i_down": (
+        "rv64_fpu.sv",
+        "(s4_rm == RM_RDN && s4_sign && i_nx)",
+        "(s4_rm == RM_RDN && s4_sign && s4_sig[0])",
+    ),
+    "fpu_f2i_negate": (
+        "rv64_fpu.sv",
+        "+ {64'b0, i_inc ^ s4_sign};",
+        "+ {64'b0, i_inc || s4_sign};",
+    ),
+    "fpu_f2i_min_w": (
+        "rv64_fpu.sv",
+        "i_sum[62:31] == 32'hFFFF_FFFF",
+        "i_sum[62:32] == 31'h7FFF_FFFF",
+    ),
+    "fpu_f2i_max_w": (
+        "rv64_fpu.sv",
+        "i_sum[63:32] == 32'b0 && (s4_ity[0] || !i_sum[31])",
+        "i_sum[63:32] == 32'b0",
+    ),
+    "fpu_f2i_max_l": (
+        "rv64_fpu.sv",
+        "!i_sum[64] && (s4_ity[0] || !i_sum[63]) &&",
+        "!i_sum[64] &&",
+    ),
+    "fpu_f2i_carry_lu": (
+        "rv64_fpu.sv",
+        "i_ok = !i_sum[64] && (",
+        "i_ok = (",
+    ),
+    "fpu_f2i_minus_zero": (
+        "rv64_fpu.sv",
+        "i_ok = i_zero || (",
+        "i_ok = (i_mag == 64'b0) || (",
+    ),
+    "fpu_f2i_too_big": (
+        "rv64_fpu.sv",
+        "s1_shift[12] || s1_a_nan || s1_a_inf;",
+        "s1_a_nan || s1_a_inf;",
+    ),
+    "fpu_f2i_nan_sign": (
+        "rv64_fpu.sv",
+        "s2_f2i_neg   <= s1_sa && !s1_a_nan;",
+        "s2_f2i_neg   <= s1_sa;",
+    ),
+    "fpu_f2i_flags": (
+        "rv64_fpu.sv",
+        "(s4_f2i_bad || !i_ok) ? 5'b10000 :",
+        "(s4_f2i_bad || !i_ok) ? {4'b1000, i_nx} :",
+    ),
+    "fpu_f2i_wu_zero_ext": (
+        "rv64_fpu.sv",
+        "s4_ity[1]             ? i_sum[63:0] : {{32{i_sum[31]}}",
+        "s4_ity[1]             ? i_sum[63:0] : {{32{i_sum[31] && !s4_ity[0]}}",
+    ),
+    "fpu_rm_too_late": (
+        "rv64_fpu.sv",
+        "    s3_rm        <= s2_rm;",
+        "    s3_rm        <= s1_rm;",
+    ),
+    "fpu_tag_too_early": (
+        "rv64_fpu.sv",
+        "    s4_tag       <= s3_tag;",
+        "    s4_tag       <= s2_tag;",
+    ),
+    "fds_kill_keeps_result": (
+        "rv64_fdivsqrt.sv",
+        "end else if (kill) begin",
+        "end else if (kill && state != DONE) begin",
+    ),
+    "fds_start_beats_kill": (
+        "rv64_fdivsqrt.sv",
+        "end else if (kill) begin",
+        "end else if (kill && !(start && state == IDLE)) begin",
+    ),
+    "fds_take_ignored": (
+        "rv64_fdivsqrt.sv",
+        "default: if (take) state <= IDLE;",
+        "default: state <= IDLE;",
+    ),
+    "fds_sqrt_sees_b": (
+        "rv64_fdivsqrt.sv",
+        "sn   <= a_snan || (b_snan && !in_sqrt);",
+        "sn   <= a_snan || b_snan;",
+    ),
+    "fds_sqrt_b_sign": (
+        "rv64_fdivsqrt.sv",
+        "sign <= a_sign ^ (b_sign && !in_sqrt);",
+        "sign <= a_sign ^ b_sign;",
+    ),
+    "fds_sqrt_minus_zero": (
+        "rv64_fdivsqrt.sv",
+        "invalid   = sqrt ? (sign && !az && !an)",
+        "invalid   = sqrt ? (sign && !an)",
+    ),
+    "fds_inf_by_zero_dz": (
+        "rv64_fdivsqrt.sv",
+        "{1'b0, bz && !ai, 3'b0};",
+        "{1'b0, bz, 3'b0};",
+    ),
+    "fds_nan_and_invalid": (
+        "rv64_fdivsqrt.sv",
+        "sn || (invalid && !an && !bn)",
+        "sn || invalid",
+    ),
+    "fds_zero_by_x": (
+        "rv64_fdivsqrt.sv",
+        "sp_result = dbl ? {sign, {11{!(az || bi)}}, 52'b0}",
+        "sp_result = dbl ? {sign, {11{!bi}}, 52'b0}",
+    ),
+    "fds_normalise_b": (
+        "rv64_fdivsqrt.sv",
+        "else if (ma[52] && mb[52]) state <= ITER;",
+        "else if (ma[52]) state <= ITER;",
+    ),
+    "fds_normalise_exponent": (
+        "rv64_fdivsqrt.sv",
+        "ea <= ea - {7'b0, nrm_bytes, nrm_bits};",
+        "ea <= ea - {7'b0, 3'b0, nrm_bits};",
+    ),
+    "fds_odd_exponent": (
+        "rv64_fdivsqrt.sv",
+        "(sqrt && !ea[0]) ?",
+        "(sqrt && ea[0]) ?",
+    ),
+    "fds_step_stale_q": (
+        "rv64_fdivsqrt.sv",
+        "assign f1   = sqrt ? {2'b0, q0, 1'b0}",
+        "assign f1   = sqrt ? {2'b0, q, 1'b0}",
+    ),
+    "fds_short_s": (
+        "rv64_fdivsqrt.sv",
+        "(dbl ? pos[27] : pos[12]) state",
+        "(dbl ? pos[27] : pos[11]) state",
+    ),
+    "fds_short_d": (
+        "rv64_fdivsqrt.sv",
+        "(dbl ? pos[27] : pos[12]) state",
+        "(dbl ? pos[26] : pos[12]) state",
+    ),
+    "fds_no_normalise": (
+        "rv64_fdivsqrt.sv",
+        "assign qn        = q[55] ? q : {q[54:0], 1'b0};",
+        "assign qn        = q;",
+    ),
+    "fds_remainder_ignored": (
+        "rv64_fdivsqrt.sv",
+        "lost || qs[0] || (rem != 58'b0);",
+        "lost || qs[0];",
+    ),
+    "fds_shifted_out": (
+        "rv64_fdivsqrt.sv",
+        "sticky  <= lost || qs[0] ||",
+        "sticky  <= qs[0] ||",
+    ),
+    "fds_shift_wraps": (
+        "rv64_fdivsqrt.sv",
+        "if (below[12:6] != 7'b0) begin",
+        "if (1'b0) begin",
+    ),
+    "fds_smallest_normal": (
+        "rv64_fdivsqrt.sv",
+        "!below[12] && (below != 13'd0);",
+        "!below[12];",
+    ),
+    "fds_flags_of_s": (
+        "rv64_fdivsqrt.sv",
+        "(dbl ? 13'd1 : 13'd897) - en;",
+        "(dbl ? 13'd1 : 13'd896) - en;",
+    ),
+    "fds_tag_late": (
+        "rv64_fdivsqrt.sv",
+        "        tag  <= in_tag;\n",
+        "",
+    ),
+    # (end of floating point)
 }
 
 
@@ -1329,6 +1826,7 @@ def ordered_tests() -> list[str]:
 
 TESTS: list[str] = []
 _PREDICTOR = ("test_unit[rv64_bpu]", "test_predictor_checkpoints", "test_timing_predictor")
+_FPU = ("test_unit[rv64_fpu]", "test_unit[rv64_fdivsqrt]")
 _MEMORY = ("test_random_memory", "test_memory_corner_cases", "test_timing_store", "test_timing_hit",
            "test_cache_")
 
@@ -1349,6 +1847,8 @@ def tests_for(name: str) -> list[str]:
         return sorted((t for t in TESTS if "tests/core/" in t), key=rank)
     if MUTATIONS[name][0] == "rv64_bpu.sv" or name.startswith("bp_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _PREDICTOR))
+    if MUTATIONS[name][0].startswith(("rv64_fpu", "rv64_fdivsqrt")):   # nothing else uses these yet
+        return [t for t in TESTS if any(p in t for p in _FPU)]
     if MUTATIONS[name][0] in ("rv64_dcache.sv", "rv64_dmem.sv", "rv64_biu.sv") or name.startswith("late_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _MEMORY))
     return TESTS

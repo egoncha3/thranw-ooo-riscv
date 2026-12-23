@@ -73,7 +73,7 @@ module rv64_fpga_top #(
       .retire_rd1 (), .retire_wdata1 (), .retire_st1 (), .retire_st_addr1 (),
       .retire_st_be1 (), .retire_st_data1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .mtime (mtime)
+      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
     );
   end else begin : g_ino
     rv64_core u_core (
@@ -95,7 +95,7 @@ module rv64_fpga_top #(
       .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_we1 (), .retire_rd1 (),
       .retire_wdata1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .mtime (mtime)
+      .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
     );
   end
   /* verilator lint_on PINCONNECTEMPTY */
@@ -153,7 +153,7 @@ module rv64_fpga_top #(
     .s_awready (s_awready[1]), .s_wdata (s_wdata[1]), .s_wstrb (s_wstrb[1]),
     .s_wlast (s_wlast[1]), .s_wvalid (s_wvalid[1]), .s_wready (s_wready[1]),
     .s_bresp (s_bresp[1]), .s_bvalid (s_bvalid[1]), .s_bready (s_bready[1]),
-    .s_arid (s_arid[1]), .s_araddr (s_araddr[1]), .s_arlen (s_arlen[1]), .s_arvalid (s_arvalid[1]),
+    .s_arid (s_arid[1]), .s_araddr (s_araddr[1]), .s_arlen (s_arlen[1]), .s_arsize (arsize), .s_arvalid (s_arvalid[1]),
     .s_arready (s_arready[1]), .s_rid (s_rid[1]), .s_rdata (s_rdata[1]), .s_rresp (s_rresp[1]),
     .s_rlast (s_rlast[1]), .s_rvalid (s_rvalid[1]), .s_rready (s_rready[1]),
     .reg_addr (c_addr), .reg_we (c_we), .reg_re (c_re), .reg_wdata (c_wdata), .reg_be (c_be),
@@ -179,7 +179,7 @@ module rv64_fpga_top #(
     .s_awready (s_awready[2]), .s_wdata (s_wdata[2]), .s_wstrb (s_wstrb[2]),
     .s_wlast (s_wlast[2]), .s_wvalid (s_wvalid[2]), .s_wready (s_wready[2]),
     .s_bresp (s_bresp[2]), .s_bvalid (s_bvalid[2]), .s_bready (s_bready[2]),
-    .s_arid (s_arid[2]), .s_araddr (s_araddr[2]), .s_arlen (s_arlen[2]), .s_arvalid (s_arvalid[2]),
+    .s_arid (s_arid[2]), .s_araddr (s_araddr[2]), .s_arlen (s_arlen[2]), .s_arsize (arsize), .s_arvalid (s_arvalid[2]),
     .s_arready (s_arready[2]), .s_rid (s_rid[2]), .s_rdata (s_rdata[2]), .s_rresp (s_rresp[2]),
     .s_rlast (s_rlast[2]), .s_rvalid (s_rvalid[2]), .s_rready (s_rready[2]),
     .reg_addr (l_addr), .reg_we (l_we), .reg_re (l_re), .reg_wdata (l_wdata), .reg_be (l_be),

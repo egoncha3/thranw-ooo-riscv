@@ -2,8 +2,8 @@
 //
 // Accessed from EX, which is the commit point of the pipeline: an
 // instruction in EX either traps there or is guaranteed to complete, so CSR
-// writes, trap entry, MRET and SRET all happen when the instruction leaves
-// EX.
+// writes, MRET, SRET and interrupts happen when the instruction leaves EX. The
+// in-order core enters an exception's trap one cycle later, from saved registers.
 //
 // Implemented CSRs (others are illegal):
 //   Machine:    misa, mvendorid, marchid, mimpid, mhartid, mconfigptr (RO)
@@ -21,7 +21,9 @@
 // mstatus: SIE, MIE, SPIE, MPIE, SPP, MPP (WARL: 2 becomes U), MPRV, SUM,
 // MXR, TVM, TW, TSR writable; UXL = SXL = 2; FS/VS/XS/SD/UBE zero.
 // mip: MSIP / MTIP / MEIP come from the pins; SSIP, STIP and SEIP are
-// written by software (M; SSIP also through sip when delegated).
+// written by software (M; SSIP also through sip when delegated). SEIP reads as
+// that bit OR its pin; CSRRS / CSRRC on mip see only the bit (`rdata_rmw`), or
+// firmware that clears STIP would latch a device's interrupt.
 // mideleg: SSI, STI, SEI delegable. medeleg: causes 0-9, 12, 13, 15.
 //
 // Interrupts: M-level (not delegated) ones are taken when the hart is below
@@ -40,6 +42,7 @@ module rv64_csr
   input  logic [11:0] addr,
   input  logic        wr_check,    // the instruction would write (legality check)
   output logic [63:0] rdata,
+  output logic [63:0] rdata_rmw,   // what CSRRS / CSRRC set or clear bits in
   output logic        access_ok,   // exists and is accessible at this privilege
   input  logic        we,          // commit a write (already legality-checked)
   input  logic [63:0] wdata,
@@ -68,6 +71,7 @@ module rv64_csr
   input  logic        irq_software,
   input  logic        irq_timer,
   input  logic        irq_external,
+  input  logic        irq_external_s,
   input  logic [63:0] mtime,
   output logic        irq_pending,
   output logic [63:0] irq_cause,
@@ -130,7 +134,7 @@ module rv64_csr
   // ------------------------------------------------------------ interrupts
   logic [11:0] mip_r, pending, m_int, s_int;
   logic        m_en, s_en;
-  assign mip_r   = {irq_external, 1'b0, seip, 1'b0, irq_timer, 1'b0, stip, 1'b0,
+  assign mip_r   = {irq_external, 1'b0, seip || irq_external_s, 1'b0, irq_timer, 1'b0, stip, 1'b0,
                     irq_software, 1'b0, ssip, 1'b0};
   assign pending = mip_r & mie_bits;
   assign m_en    = (priv != PRV_M) || st_mie;
@@ -173,6 +177,8 @@ module rv64_csr
   // RV64: only the even pmpcfg registers exist
   assign pmp         = (addr >= 12'h3B0 && addr <= 12'h3EF) ||
                        (addr >= 12'h3A0 && addr <= 12'h3AF && !addr[0]);
+
+  assign rdata_rmw = {rdata[63:10], rdata[9] && !(addr == 12'h344 && !seip), rdata[8:0]};
 
   always_comb begin
     exists = 1'b1;

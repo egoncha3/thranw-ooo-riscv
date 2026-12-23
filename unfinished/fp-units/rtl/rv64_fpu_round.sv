@@ -17,8 +17,7 @@ module rv64_fpu_round
   input  logic        dbl,       // result format
   input  logic [2:0]  rm,        // RM_*
   input  logic        sign,
-  input  logic        exp_big,   // the exponent does not even fit its field
-  input  logic [10:0] exp,       // biased for the result format
+  input  logic [12:0] exp,       // biased for the result format, never negative
   input  logic [52:0] sig,
   input  logic        guard,     // the first bit below sig,
   input  logic        next,      // the second,
@@ -52,11 +51,11 @@ module rv64_fpu_round
   // The carry runs through the unused low bits of an S result, and from the
   // fraction into the exponent
   logic [62:0] packed_up;
-  assign packed_up = {exp, sig[51:29], dbl ? sig[28:0] : 29'h1FFF_FFFF} + {62'b0, inc};
+  assign packed_up = {exp[10:0], sig[51:29], dbl ? sig[28:0] : 29'h1FFF_FFFF} + {62'b0, inc};
 
   logic too_big, to_inf;
-  assign too_big = exp_big ||                    // or is all ones, before or after rounding
-                   (dbl ? (exp       == 11'h7FF) : (exp[7:0]         == 8'hFF)) ||
+  assign too_big = (exp[12:11] != 2'b0) || (!dbl && exp[10:8] != 3'b0) ||
+                   (dbl ? (exp[10:0] == 11'h7FF) : (exp[7:0] == 8'hFF)) ||
                    (dbl ? (packed_up[62:52] == 11'h7FF) : (packed_up[59:52] == 8'hFF));
   assign to_inf  = (rm == RM_RNE) || (rm == RM_RMM) || away;
 

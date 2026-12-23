@@ -29,6 +29,7 @@ TOHOST = 0xF000_0000                                 # low word of doubleword 0
 SIGOUT = 0xF000_0008                                 # low word of doubleword 1
 IRQACK = 0xF000_0010
 UART = 0xF000_1000                                   # 8 registers, 8 bytes apart
+PLIC = 0xF400_0000                                   # 64 MiB; source 1 is the UART
 MISA = (2 << 62) | 0x141107                          # MXL=2, I, M, A, B, C, S, U
 INT_BIT = 1 << 63
 
@@ -118,17 +119,76 @@ class Uart:
         self.regs = [0, 0, 0, 3, 0, 0, 0, 0]
         self.sent: list[int] = []
         self.rx: list[int] = []
+        self.empty = False                  # "transmitter empty" interrupt due
 
     def read(self, r: int) -> int:
         if r == 0:
             return self.rx.pop(0) if self.rx else 0
-        return {2: 0xC1 if self.regs[2] & 1 else 1, 5: 0x60 | bool(self.rx), 6: 0xB0}.get(r, self.regs[r])
+        if r == 2:
+            cause = self.cause()
+            self.empty &= cause != 2
+            return cause | (0xC0 if self.regs[2] & 1 else 0)
+        return {5: 0x60 | bool(self.rx), 6: 0xB0}.get(r, self.regs[r])
 
     def write(self, r: int, v: int) -> None:
         if r == 0:
             (self.rx if self.regs[4] & 0x10 else self.sent).append(v)
-        else:
-            self.regs[r] = v
+        self.empty |= r == 0 or (r == 1 and v & 2 and not self.regs[1] & 2)
+        self.regs[r] = v
+
+    def cause(self) -> int:
+        """Low bits of IIR: 1 = no interrupt."""
+        return 4 if self.regs[1] & 1 and self.rx else 2 if self.regs[1] & 2 and self.empty else 1
+
+
+class Plic:
+    """rv64_plic.sv without its timing; contexts 0 (M) and 1 (S)."""
+
+    def __init__(self, uart: Uart):
+        self.uart = uart
+        self.prio, self.enable, self.threshold = [0] * 8, [0, 0], [0, 0]
+        self.pending: set[int] = set()
+        self.serving: set[int] = set()
+
+    def best(self, c: int) -> int:
+        if self.uart.cause() != 1 and 1 not in self.serving:
+            self.pending.add(1)
+        return max((i for i in self.pending if self.enable[c] >> i & 1 and self.prio[i]),
+                   key=lambda i: (self.prio[i], -i), default=0)
+
+    def irq(self, c: int) -> bool:
+        i = self.best(c)
+        return bool(i) and self.prio[i] > self.threshold[c]
+
+    def read(self, a: int) -> int:
+        """32-bit registers, by byte offset."""
+        c = a >> 12 & 1
+        if a < 32:
+            return self.prio[a >> 2]
+        if a == 0x1000:
+            return sum(1 << i for i in self.pending if self.best(0) >= 0)
+        if a in (0x2000, 0x2080):
+            return self.enable[a >> 7 & 1]
+        if a & ~0x1000 == 0x20_0000:
+            return self.threshold[c]
+        if a & ~0x1000 == 0x20_0004:
+            i = self.best(c)
+            if i:
+                self.pending.discard(i)
+                self.serving.add(i)
+            return i
+        return 0
+
+    def write(self, a: int, v: int) -> None:
+        c = a >> 12 & 1
+        if 0 < a < 32:
+            self.prio[a >> 2] = v & 7
+        elif a in (0x2000, 0x2080):
+            self.enable[a >> 7 & 1] = v & 0xFE
+        elif a & ~0x1000 == 0x20_0000:
+            self.threshold[c] = v & 7
+        elif a & ~0x1000 == 0x20_0004 and v < 8 and self.enable[c] >> v & 1:
+            self.serving.discard(v)
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +506,7 @@ class RV64:
         self.pc = reset_pc
         self.signature: list[int] = []
         self.uart = Uart()
+        self.plic = Plic(self.uart)
         self.tohost: int | None = None
         self.traps: list[tuple[int, int, int]] = []
         self.retired = 0
@@ -555,6 +616,8 @@ class RV64:
     def pload(self, addr: int, size: int) -> int:
         """Physical load, zero-extended."""
         if self._is_mmio(addr):
+            if addr >> 26 == PLIC >> 26:
+                return self.plic.read(addr & 0x3FF_FFFF)         # (32-bit accesses only)
             return self.uart.read(addr >> 3 & 7) if addr >> 6 == UART >> 6 and not addr & 7 else 0
         if self._is_clint(addr):
             dw = self._clint_dword(addr & 0xFFF8)
@@ -580,6 +643,8 @@ class RV64:
                 self.tohost = value & MASK32
             elif addr == SIGOUT:
                 self.signature.append(value & MASK32)
+            elif addr >> 26 == PLIC >> 26:
+                self.plic.write(addr & 0x3FF_FFFF, value & MASK32)
             elif addr >> 6 == UART >> 6 and not addr & 7:
                 self.uart.write(addr >> 3 & 7, value & 0xFF)
             return
@@ -627,9 +692,9 @@ class RV64:
         # MSIP exact. MTIP depends on real time, which the ISS lacks: it is
         # modelled as pending only for mtimecmp = 0 (always due) and as
         # clear otherwise, so tests read mip only when that is certain
-        # (e.g. right after re-arming the timer). MEIP is not modelled.
+        # (e.g. right after re-arming the timer). MEIP: only the PLIC's part.
         mtip = int(self.mtimecmp == 0)
-        return (self.msip << 3) | (mtip << 7) | self.mip_sw
+        return (self.msip << 3) | (mtip << 7) | self.mip_sw | self.plic.irq(0) << 11 | self.plic.irq(1) << 9
 
     def csr_read(self, a: int) -> int:
         if a == 0x301:
@@ -786,7 +851,7 @@ class RV64:
             raise Divergence(f"RTL took interrupt {cause:#x} at pc={pc:#x} while it was disabled")
         if code == 3 and not self.msip:
             raise Divergence(f"software interrupt at pc={pc:#x} but msip=0")
-        if code in (1, 5, 9) and not (self.mip_sw >> code) & 1:
+        if code in (1, 5, 9) and not (self._mip() >> code) & 1:
             raise Divergence(f"supervisor interrupt {code} at pc={pc:#x} but its mip bit is 0")
         self.irq_schedule.pop(0)
         self._enter_trap(pc, cause, 0)
@@ -1100,6 +1165,8 @@ class RV64:
                         and rtl[0] == pc and rtl[2] == rd:
                     old = rtl[3]                      # take the RTL's value
                 if write:
+                    if addr == 0x344:                 # (the SEIP pin isn't written back)
+                        old = old & ~(1 << 9) | self.mip_sw & 1 << 9
                     new = {1: src, 2: old | src, 3: old & ~src}[f3 & 3]
                     self.csr_write(addr, new)
                     if addr == 0xB00:

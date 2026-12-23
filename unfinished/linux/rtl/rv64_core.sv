@@ -36,9 +36,10 @@
 // * EX is the commit point. Lane 0 detects all exceptions and takes
 //   interrupts; a lane-0 redirect (trap, interrupt, MRET, FENCE.I,
 //   mispredict) squashes lane 1, which is younger, so traps stay precise.
-// * D$ (write-back) on lane 0. A miss stalls M2, M1, EX and ID; older
-//   instructions in WB still complete. Uncached accesses (CLINT, MMIO) go
-//   straight to the bus.
+// * D$ (write-back, non-blocking) on lane 0. A load that misses leaves the pipe
+//   and writes its register later; only an instruction that needs that register
+//   waits. Stores wait in a small buffer. Uncached accesses (CLINT, MMIO) and
+//   atomics hold M2, M1, EX and ID until they are done.
 // * FENCE.I: redirects to pc+4 from EX, blocks fetch, cleans the D$ in M2,
 //   then invalidates the I$.
 // * Sv39: an 8-entry I-TLB in IF and an 8-entry D-TLB in EX (on its own
@@ -129,7 +130,8 @@ module rv64_core
   // Interrupt sources (level-sensitive, synchronous) and the CLINT's mtime
   input  logic        irq_software,
   input  logic        irq_timer,
-  input  logic        irq_external,
+  input  logic        irq_external,     // to machine mode
+  input  logic        irq_external_s,   // to supervisor mode (mip.SEIP)
   input  logic [63:0] mtime
 );
 
@@ -571,8 +573,8 @@ module rv64_core
   // ---- loads that missed ---------------------------------------------------
   // A missed load leaves the pipe without its data. `pend` marks its rd until
   // the data is written; an instruction that reads or writes a pending
-  // register waits in EX (nothing else does). The value then reaches it by
-  // forwarding from WB.
+  // register waits in EX (nothing else does). Its operands are already in the EX
+  // registers, so it picks the value up there when it arrives (`snoop`, *_keep).
   logic [31:0] pend;
   assign ex_opwait = (ex0_valid && (pend[ex0_rs1] || pend[ex0_rs2] || (ex0_reg_we && pend[ex0_rd]))) ||
                      (ex1_valid && (pend[ex1_rs1] || pend[ex1_rs2] || (ex1_reg_we && pend[ex1_rd])));
@@ -635,12 +637,12 @@ module rv64_core
     .result  (div_result)
   );
 
-  // ex_busy (divide in progress or address translation pending) is
-  // completed below, with the MMU
+  // (ex_busy: a divide in progress, or a load / store that waits a cycle for its
+  // own checks; see `go` below)
 
   // ---- CSR access (lane 0) -------------------------------------------------
   logic [11:0] csr_addr;
-  logic [63:0] csr_rdata, csr_src, csr_wdata;
+  logic [63:0] csr_rdata, csr_rmw, csr_src, csr_wdata;
   logic        csr_access_ok, csr_write_req, csr_illegal;
   logic [63:0] trap_vec, mepc, sepc;
 
@@ -651,8 +653,8 @@ module rv64_core
   always_comb begin
     case (ex0_funct3[1:0])
       2'b01:   csr_wdata = csr_src;
-      2'b10:   csr_wdata = csr_rdata | csr_src;
-      default: csr_wdata = csr_rdata & ~csr_src;
+      2'b10:   csr_wdata = csr_rmw | csr_src;
+      default: csr_wdata = csr_rmw & ~csr_src;
     endcase
   end
 
@@ -1007,6 +1009,7 @@ module rv64_core
     .addr            (csr_addr),
     .wr_check        (csr_write_req),
     .rdata           (csr_rdata),
+    .rdata_rmw       (csr_rmw),
     .access_ok       (csr_access_ok),
     .we              (go && ex0_csr && csr_write_req),
     .wdata           (csr_wdata),
@@ -1026,6 +1029,7 @@ module rv64_core
     .irq_software    (irq_software),
     .irq_timer       (irq_timer),
     .irq_external    (irq_external),
+    .irq_external_s  (irq_external_s),
     .mtime           (mtime),
     .irq_pending     (irq_pending),
     .irq_cause       (irq_cause),
@@ -1154,7 +1158,7 @@ module rv64_core
   logic              dl_rvalid, dl_rid, du_req, du_rvalid, dw_req, dw_burst, dw_ack;
   logic [1:0]        dl_rbeat, dw_beat, m2_lid, late_lid;
   logic [31:0]       du_addr, dw_addr;
-  logic [7:0]        dw_strb;
+  logic [7:0]        dw_strb, du_be;
   logic [63:0]       dw_data, dc_rdata, m2_amo_new;
   logic              m2_next_late, m2_amo_wrote, late_valid, late_ready;
   logic [11:0]       lk_id, late_id;
@@ -1215,6 +1219,7 @@ module rv64_core
     .rd_data      (bus_rdata),
     .ur_req       (du_req),
     .ur_addr      (du_addr),
+    .ur_be        (du_be),
     .ur_valid     (du_rvalid),
     .wr_req       (dw_req),
     .wr_burst     (dw_burst),
@@ -1437,7 +1442,7 @@ module rv64_core
     .clk (clk), .rst_n (rst_n),
     .d_req (dl_req), .d_addr (dl_addr), .d_sent (dl_sent),
     .d_rvalid (dl_rvalid), .d_rid (dl_rid), .d_rbeat (dl_rbeat),
-    .u_req (du_req), .u_addr (du_addr), .u_rvalid (du_rvalid),
+    .u_req (du_req), .u_addr (du_addr), .u_be (du_be), .u_rvalid (du_rvalid),
     .w_req (dw_req), .w_burst (dw_burst), .w_addr (dw_addr), .w_strb (dw_strb),
     .w_beat (dw_beat), .w_data (dw_data), .w_ack (dw_ack),
     .i_req (ic_bus_req), .i_addr (ic_bus_addr),

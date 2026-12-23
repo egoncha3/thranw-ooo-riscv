@@ -2,8 +2,8 @@
 //
 // Accessed from EX, which is the commit point of the pipeline: an
 // instruction in EX either traps there or is guaranteed to complete, so CSR
-// writes, trap entry, MRET and SRET all happen when the instruction leaves
-// EX.
+// writes, MRET, SRET and interrupts happen when the instruction leaves EX. The
+// in-order core enters an exception's trap one cycle later, from saved registers.
 //
 // Implemented CSRs (others are illegal):
 //   Machine:    misa, mvendorid, marchid, mimpid, mhartid, mconfigptr (RO)

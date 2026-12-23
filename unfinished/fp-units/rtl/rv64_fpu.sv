@@ -495,8 +495,8 @@ module rv64_fpu
   logic [64:0]  s4_sig;                          // the integer and its guard bit,
   logic         s4_low_a;                        // or 53 bits and what is below;
   logic [3:0]   s4_low_b;                        // anything lower still
-  logic [10:0]  s4_exp;
-  logic         s4_exp_big, s4_sign, s4_f2i, s4_f2i_bad;
+  logic [12:0]  s4_exp;
+  logic         s4_sign, s4_f2i, s4_f2i_bad;
 
   always_ff @(posedge clk) begin
     s4_tag       <= s3_tag;
@@ -505,8 +505,7 @@ module rv64_fpu
     s4_sig       <= n3[163:99];
     s4_low_a     <= (n1[82:0] != 83'b0);         // below bit 99 after any shift
     s4_low_b     <= {n2[98] && !once_more, n2[97:92] != 6'b0, n2[91:86] != 6'b0, n2[85:82] != 4'b0};
-    s4_exp       <= n3[163] ? e_norm[10:0] : 11'd0;
-    s4_exp_big   <= n3[163] && ((e_norm[12:11] != 2'b0) || (!s3_dbl && e_norm[10:8] != 3'b0));
+    s4_exp       <= n3[163] ? e_norm : 13'd0;
     s4_sign      <= s3_sign;
     s4_f2i       <= s3_f2i;
     s4_f2i_bad   <= s3_f2i_bad;
@@ -521,7 +520,7 @@ module rv64_fpu
   logic [63:0] fp_res;
   assign low = s4_low_a || (s4_low_b != 4'b0);
   rv64_fpu_round u_round (
-    .dbl(s4_dbl), .rm(s4_rm), .sign(s4_sign), .exp_big(s4_exp_big), .exp(s4_exp),
+    .dbl(s4_dbl), .rm(s4_rm), .sign(s4_sign), .exp(s4_exp),
     .sig(s4_sig[64:12]), .guard(s4_sig[11]), .next(s4_sig[10]),
     .sticky((s4_sig[9:0] != 10'b0) || low),
     .result(fp_res), .of(fp_of), .uf(fp_uf), .nx(fp_nx));

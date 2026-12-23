@@ -177,6 +177,7 @@ module rv64_ooo_lsu
   input  logic [63:0]            rd_data,
   output logic                   ur_req,
   output logic [31:0]            ur_addr,
+  output logic [7:0]             ur_be,
   input  logic                   ur_valid,
   output logic                   wr_req,
   output logic                   wr_burst,
@@ -704,6 +705,7 @@ module rv64_ooo_lsu
   end
 
   assign ur_addr = pa;
+  assign ur_be   = a_be;
   assign tr_addr = {{sq_addr[cx1], 3'b000}, {sq_addr[cx0], 3'b000}};
   assign tr_be   = {sq_be[cx1],   sq_be[cx0]};
   assign tr_data = {sq_data[cx1], sq_data[cx0]};
