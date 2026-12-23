@@ -26,6 +26,13 @@ package rv64_pkg;
   localparam logic [6:0] OP_AMO      = 7'b0101111;  // A extension
   localparam logic [6:0] OP_IMM32    = 7'b0011011;  // ADDIW, SLLIW, ...
   localparam logic [6:0] OP_REG32    = 7'b0111011;  // ADDW, MULW, ...
+  localparam logic [6:0] OP_LOAD_FP  = 7'b0000111;  // FLW, FLD
+  localparam logic [6:0] OP_STORE_FP = 7'b0100111;  // FSW, FSD
+  localparam logic [6:0] OP_MADD     = 7'b1000011;
+  localparam logic [6:0] OP_MSUB     = 7'b1000111;
+  localparam logic [6:0] OP_NMSUB    = 7'b1001011;
+  localparam logic [6:0] OP_NMADD    = 7'b1001111;
+  localparam logic [6:0] OP_FP       = 7'b1010011;
 
   // ---------------------------------------------------------------------------
   // ALU operations (RV64I base + Zba/Zbb/Zbs). The decoder passes an 8-bit

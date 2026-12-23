@@ -20,6 +20,7 @@ module rv64_soc #(
   parameter int          RAM_ADDR_WIDTH = 18,
   parameter int          MUL_LATENCY    = 2,
   parameter bit          OOO            = 1'b0,     // 1: out-of-order core
+  parameter bit          FPU            = !OOO,     // F and D (in-order core only, so far)
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
   parameter int          ROB            = 32        // its reorder buffer entries
 )(
@@ -44,13 +45,20 @@ module rv64_soc #(
   output logic [63:0] retire_pc,
   output logic [31:0] retire_inst,
   output logic        retire_we,
-  output logic [4:0]  retire_rd,
+  output logic [5:0]  retire_rd,      // [5]: an f register
   output logic [63:0] retire_wdata,
   output logic        retire_late,
   output logic [1:0]  retire_lid,
   output logic        late_wb_valid,
   output logic [1:0]  late_wb_lid,
   output logic [63:0] late_wb_data,
+  output logic        retire_fp,      // result and flags come on the FP port (rv64_core)
+  output logic [4:0]  retire_fid,
+  output logic        fp_wb_valid,
+  output logic [4:0]  fp_wb_id,
+  output logic [63:0] fp_wb_data,
+  output logic [4:0]  fp_wb_fflags,
+  output logic        core_fpu,       // constant: does the core have F and D?
   output logic        retire_st,
   output logic [31:0] retire_st_addr,
   output logic [7:0]  retire_st_be,
@@ -70,6 +78,8 @@ module rv64_soc #(
   output logic [31:0] trap_instret,
   output logic        bp_mispredict
 );
+
+  assign core_fpu = FPU;
 
   // ------------------------------------------------------------ core <-> xbar
   logic [31:0] awaddr, araddr;
@@ -113,7 +123,7 @@ module rv64_soc #(
       .m_axi_rvalid (rvalid), .m_axi_rready (rready),
       .retire_valid (retire_valid), .retire_valid1 (retire_valid1),
       .retire_pc (retire_pc), .retire_inst (retire_inst),
-      .retire_we (retire_we), .retire_rd (retire_rd), .retire_wdata (retire_wdata),
+      .retire_we (retire_we), .retire_rd (retire_rd[4:0]), .retire_wdata (retire_wdata),
       .retire_st (retire_st), .retire_st_addr (retire_st_addr), .retire_st_be (retire_st_be),
       .retire_st_data (retire_st_data), .retire_pc1 (retire_pc1), .retire_we1 (retire_we1),
       .retire_rd1 (retire_rd1), .retire_wdata1 (retire_wdata1),
@@ -130,8 +140,13 @@ module rv64_soc #(
     assign late_wb_valid = 1'b0;
     assign late_wb_lid   = 2'd0;
     assign late_wb_data  = 64'b0;
+    assign retire_rd[5]  = 1'b0;                 // no floating point in this core yet
+    assign {retire_fp, retire_fid, fp_wb_valid, fp_wb_id, fp_wb_data, fp_wb_fflags} = '0;
+    if (FPU) begin : g_unsupported
+      $fatal(1, "rv64_ooo_core has no FPU");
+    end
   end else begin : g_ino
-    rv64_core #(.RESET_PC(RESET_PC), .MUL_LATENCY(MUL_LATENCY), .BP_CKPTS(BP_CKPTS)) u_core (
+    rv64_core #(.RESET_PC(RESET_PC), .MUL_LATENCY(MUL_LATENCY), .BP_CKPTS(BP_CKPTS), .FPU(FPU)) u_core (
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
@@ -149,6 +164,8 @@ module rv64_soc #(
       .retire_we (retire_we), .retire_rd (retire_rd), .retire_wdata (retire_wdata),
       .retire_late (retire_late), .retire_lid (retire_lid), .late_wb_valid (late_wb_valid),
       .late_wb_lid (late_wb_lid), .late_wb_data (late_wb_data),
+      .retire_fp (retire_fp), .retire_fid (retire_fid), .fp_wb_valid (fp_wb_valid),
+      .fp_wb_id (fp_wb_id), .fp_wb_data (fp_wb_data), .fp_wb_fflags (fp_wb_fflags),
       .retire_st (retire_st), .retire_st_addr (retire_st_addr), .retire_st_be (retire_st_be),
       .retire_st_data (retire_st_data), .retire_pc1 (retire_pc1), .retire_we1 (retire_we1),
       .retire_rd1 (retire_rd1), .retire_wdata1 (retire_wdata1),

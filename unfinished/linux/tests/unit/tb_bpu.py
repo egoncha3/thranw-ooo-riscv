@@ -15,13 +15,13 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 BRANCH, JUMP, RET, CALL = range(4)
 DEPTH, CKPTS = 4, 16
-SETS, DIR, ITT, GHR, PATH = 128, 1024, 64, 0xFFF, 3
+SETS, DIR, ITT, GHR, PATH = 128, 1024, 256, 0xFFF, 3
 M38 = (1 << 38) - 1
 
 
 def itt_index(pc, ghr):
     b = pc >> 3
-    return (b ^ ghr ^ (ghr >> 6)) % ITT, (b ^ (ghr >> 2)) & 0xFF
+    return (b ^ ghr ^ (ghr >> 8)) % ITT, (b ^ (ghr >> 2)) & 0xFF
 
 
 def count(ctr, up):
@@ -193,13 +193,18 @@ async def checkpoints_vs_model(dut):
         dut.upd_valid.value = cf
         if act is not None:
             k = act["kind"]
-            jalr = k == RET or act["ind"]
+            jalr = k == RET or act["ind"] or (k == CALL and rng.random() < 0.5)
             dut.upd_pc.value, dut.upd_c.value = act["pc"], act["c"]
             dut.upd_branch.value = k == BRANCH
             dut.upd_jal.value, dut.upd_jalr.value = k in (JUMP, CALL) and not jalr, jalr
             dut.upd_taken.value, dut.upd_target.value = act["taken"], act["target"]
-            dut.upd_rd.value = rng.choice([1, 5]) if k == CALL else 0
-            dut.upd_rs1.value = rng.choice([1, 5]) if k == RET else rng.choice([1, 9]) if k == CALL else 9
+            # jalr with the same link register as rd and rs1 is a direct call (auipc + jalr)
+            direct = jalr and k == CALL and not act["ind"]
+            rd = rng.choice([1, 5]) if k == CALL else 0
+            dut.upd_rd.value = rd
+            dut.upd_rs1.value = rng.choice([1, 5]) if k == RET else rd if direct else \
+                rng.choice([6 - rd, 9]) if k == CALL else 9
+            seen["direct jalr"] += direct
             dut.upd_ck.value = act["ck"] % CKPTS
             dut.rec_ck.value, dut.rec_after.value = act["ck"] % CKPTS, act["after"]
         dut.rec_valid.value, dut.rec_apply.value = redirect, apply
@@ -268,5 +273,5 @@ async def checkpoints_vs_model(dut):
 
     dut._log.info("coverage: %s", dict(seen))
     for what in ("recover oldest", "recover younger", "after", "full", "train both ways", "train unknown",
-                 "indirect", "group taken", "group not taken"):
+                 "indirect", "direct jalr", "group taken", "group not taken"):
         assert seen[what] > 200, f"{what} hardly exercised: {seen}"

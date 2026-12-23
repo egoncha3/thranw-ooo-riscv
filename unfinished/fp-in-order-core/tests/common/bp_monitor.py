@@ -47,7 +47,7 @@ class Groups:
         seen = Counter() if seen is None else seen
         ghr, top, cnt = self.groups[ck][2]
         kind, taken, rd, rs1, target = jump or (None,) * 5
-        indirect = kind == "jalr" and (rd in (1, 5) or rs1 not in (1, 5))
+        indirect = kind == "jalr" and rs1 != rd if rd in (1, 5) else kind == "jalr" and rs1 not in (1, 5)
         if kind == "branch":                             # (one bit per group: replaces "after")
             ghr = (ghr << 1 | taken) & GHR
         elif indirect:

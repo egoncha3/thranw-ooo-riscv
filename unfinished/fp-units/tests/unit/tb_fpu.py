@@ -148,7 +148,7 @@ async def fpu_all_ops(dut):
     dut.rst_n.value = 1
     await FallingEdge(dut.clk)
 
-    due = [None] * LATENCY                          # what each stage holds
+    due = [None] * (LATENCY - 1)                    # what the stages hold, the oldest first
     queue = operations(rng)
     total = len(queue)
     while queue or any(due):
@@ -174,7 +174,7 @@ async def fpu_all_ops(dut):
         dut.in_valid.value = int(entry is not None)
         due.append(entry)
         await FallingEdge(dut.clk)
-        want = due.pop(0) if len(due) > LATENCY else None
+        want = due.pop(0)
         assert int(dut.out_valid.value) == (want is not None), "out_valid is not LATENCY cycles after in_valid"
         if want:
             op, d, rm, a, b, c, tag, res, flags = want

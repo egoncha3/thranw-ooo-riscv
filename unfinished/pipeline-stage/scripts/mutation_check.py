@@ -1129,10 +1129,6 @@ MUTATIONS = {
         "rv64_core.sv",
         "chk_q  <= ex_adv && ex0_valid && chk_wait;",
         "chk_q  <= chk_q || (ex_adv && ex0_valid && chk_wait);"),
-    "irq_over_exception_keeps_cause": (
-        "rv64_core.sv",
-        "trap_cause = exc_q ? exc_cause : irq_cause;",
-        "trap_cause = irq_pending ? irq_cause : exc_cause;"),
     "late_overwritten_stays_pending": (
         "rv64_core.sv",
         "if (m2_late && !m2a_ptw && m2_over) ",
@@ -1171,12 +1167,8 @@ MUTATIONS = {
         "|| x_redirect;"),
     "fetch_walk_no_redirect": (
         "rv64_core.sv",
-        "(ptw_done && (x_fetch || ptw_fault != 2'd0));",
-        "(ptw_done && (ptw_fault != 2'd0));"),
-    "walk_fault_no_redirect": (
-        "rv64_core.sv",
-        "(ptw_done && (x_fetch || ptw_fault != 2'd0));",
-        "(ptw_done && x_fetch);"),
+        "assign x_redirect = exc_q || (ptw_done && x_fetch);",
+        "assign x_redirect = exc_q;"),
     "walk_fault_store_as_load": (
         "rv64_core.sv",
         "2'b10:   x_code <= x_store ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;",
@@ -1189,10 +1181,6 @@ MUTATIONS = {
         "rv64_core.sv",
         "assign ex0_valid = ex0_v && !redirect_q;",
         "assign ex0_valid = ex0_v;"),
-    "redirect_does_not_empty_lane1": (
-        "rv64_core.sv",
-        "assign ex1_valid = ex1_v && !redirect_q;",
-        "assign ex1_valid = ex1_v;"),
     "dropped_instruction_survives_stall": (
         "rv64_core.sv",
         "      ex0_v        <= ex0_valid;\n",

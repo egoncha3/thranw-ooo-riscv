@@ -19,7 +19,9 @@
 //               mcounteren / scounteren below M; time reads the CLINT)
 //
 // mstatus: SIE, MIE, SPIE, MPIE, SPP, MPP (WARL: 2 becomes U), MPRV, SUM,
-// MXR, TVM, TW, TSR writable; UXL = SXL = 2; FS/VS/XS/SD/UBE zero.
+// MXR, TVM, TW, TSR writable; UXL = SXL = 2; VS/XS/UBE zero. FS and SD: with
+// FPU = 1, else zero. FS becomes Dirty when an f register is written or a flag is
+// raised, and by any write to fflags / frm / fcsr. While it is Off these don't exist.
 // mip: MSIP / MTIP / MEIP come from the pins; SSIP, STIP and SEIP are
 // written by software (M; SSIP also through sip when delegated). SEIP reads as
 // that bit OR its pin; CSRRS / CSRRC on mip see only the bit (`rdata_rmw`), or
@@ -33,7 +35,8 @@
 module rv64_csr
   import rv64_pkg::*;
 #(
-  parameter logic [63:0] MTVEC_RESET = 64'h8000_0000
+  parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
+  parameter logic        FPU         = 1'b0
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -72,6 +75,12 @@ module rv64_csr
   input  logic        irq_timer,
   input  logic        irq_external,
   input  logic        irq_external_s,
+
+  // Floating point (FPU = 1)
+  input  logic [4:0]  fp_flags,    // raised this cycle: NV DZ OF UF NX
+  input  logic        fp_dirty,    // an f register is going to change
+  output logic [2:0]  frm_o,
+  output logic        fs_off,      // mstatus.FS = Off: FP instructions are illegal
   input  logic [63:0] mtime,
   output logic        irq_pending,
   output logic [63:0] irq_cause,
@@ -90,7 +99,8 @@ module rv64_csr
   output logic [43:0] satp_ppn_o
 );
 
-  localparam logic [63:0] MISA = 64'h8000_0000_0014_1107;   // MXL=2; I M A B C S U
+  // MXL=2; I M A B C S U, and F D
+  localparam logic [63:0] MISA = 64'h8000_0000_0014_1107 | (FPU ? 64'h28 : 64'h0);
   localparam logic [11:0] MIE_W     = 12'hAAA;
   localparam logic [11:0] MIDELEG_W = 12'h222;
   localparam logic [15:0] MEDELEG_W = 16'hB3FF;
@@ -104,6 +114,9 @@ module rv64_csr
   logic [11:0] mie_bits, mideleg;
   logic [15:0] medeleg;
   logic        ssip, stip, seip;
+  logic [1:0]  st_fs;                            // Off, Initial, Clean, Dirty
+  logic [2:0]  frm;
+  logic [4:0]  fflags;
   logic [31:0] mcounteren, scounteren;
   logic        satp_sv39;
   logic [43:0] satp_ppn;
@@ -163,10 +176,12 @@ module rv64_csr
 
   // ------------------------------------------------------------------ read
   logic [63:0] mstatus_r, sstatus_r, satp_r;
-  assign mstatus_r = {28'b0, 2'b10, 2'b10, 9'b0, st_tsr, st_tw, st_tvm, st_mxr, st_sum,
-                      st_mprv, 4'b0, st_mpp, 2'b0, st_spp, st_mpie, 1'b0, st_spie, 1'b0,
+  assign frm_o     = frm;
+  assign fs_off    = (st_fs == 2'd0);
+  assign mstatus_r = {st_fs == 2'd3, 27'b0, 2'b10, 2'b10, 9'b0, st_tsr, st_tw, st_tvm, st_mxr, st_sum,
+                      st_mprv, 2'b0, st_fs, st_mpp, 2'b0, st_spp, st_mpie, 1'b0, st_spie, 1'b0,
                       st_mie, 1'b0, st_sie, 1'b0};
-  assign sstatus_r = {28'b0, 2'b00, 2'b10, 12'b0, st_mxr, st_sum, 1'b0, 8'b0, st_spp,
+  assign sstatus_r = {st_fs == 2'd3, 27'b0, 2'b00, 2'b10, 12'b0, st_mxr, st_sum, 3'b0, st_fs, 4'b0, st_spp,
                       2'b0, st_spie, 3'b0, st_sie, 1'b0};
   assign satp_r    = {satp_sv39 ? 4'h8 : 4'h0, 16'b0, satp_ppn};
 
@@ -184,6 +199,11 @@ module rv64_csr
     exists = 1'b1;
     rdata  = 64'b0;
     case (addr)
+      12'h001, 12'h002, 12'h003: begin                // fflags, frm, fcsr
+        exists = !fs_off;
+        rdata  = {56'b0, addr[1] ? frm : 3'b0, addr[0] ? fflags : 5'b0};
+        if (!addr[0]) rdata = {61'b0, frm};
+      end
       12'h301: rdata = MISA;
       12'hF11, 12'hF12, 12'hF13, 12'hF14, 12'hF15: rdata = 64'b0;
       12'h300: rdata = mstatus_r;
@@ -254,6 +274,7 @@ module rv64_csr
       mideleg    <= 12'b0;
       medeleg    <= 16'b0;
       ssip       <= 1'b0;  stip <= 1'b0;  seip <= 1'b0;
+      st_fs      <= 2'd0;  frm  <= 3'd0;  fflags <= 5'd0;
       mcounteren <= 32'b0;
       scounteren <= 32'b0;
       satp_sv39  <= 1'b0;
@@ -276,6 +297,11 @@ module rv64_csr
       if (!inhibit_h3 && mispredict_inc)  mhpm3    <= mhpm3 + 64'd1;
       if (!inhibit_h4 && icache_miss_inc) mhpm4    <= mhpm4 + 64'd1;
       if (!inhibit_h5 && dcache_miss_inc) mhpm5    <= mhpm5 + 64'd1;
+
+      if (FPU) begin
+        fflags <= fflags | fp_flags;               // (CSR instructions wait until none can come)
+        if (fp_dirty || fp_flags != 5'd0) st_fs <= 2'd3;
+      end
 
       if (trap) begin
         if (deleg) begin
@@ -322,6 +348,7 @@ module rv64_csr
             st_tvm  <= wdata[20];
             st_tw   <= wdata[21];
             st_tsr  <= wdata[22];
+            if (FPU) st_fs <= wdata[14:13];
           end
           12'h100: begin
             st_sie  <= wdata[1];
@@ -329,6 +356,12 @@ module rv64_csr
             st_spp  <= wdata[8];
             st_sum  <= wdata[18];
             st_mxr  <= wdata[19];
+            if (FPU) st_fs <= wdata[14:13];
+          end
+          12'h001, 12'h002, 12'h003: if (FPU) begin
+            st_fs <= 2'd3;
+            if (addr[0]) fflags <= wdata[4:0];
+            if (addr[1]) frm    <= addr[0] ? wdata[7:5] : wdata[2:0];
           end
           12'h302: medeleg  <= wdata[15:0] & MEDELEG_W;
           12'h303: mideleg  <= wdata[11:0] & MIDELEG_W;

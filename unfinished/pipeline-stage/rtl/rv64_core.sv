@@ -867,10 +867,10 @@ module rv64_core
   end
 
   // Redirects that don't come from an instruction in EX: a trap, and the end of
-  // a walk for fetch (a data access is fetched again while its walk runs; a
-  // walk that faulted drops it again)
+  // a walk for fetch (a data access is fetched again while its walk runs, and
+  // waits in ID; if the walk faults, the trap drops it)
   logic x_redirect;
-  assign x_redirect = exc_q || (ptw_done && (x_fetch || ptw_fault != 2'd0));
+  assign x_redirect = exc_q || (ptw_done && x_fetch);
 
   assign mret_take   = go && ex0_mret;
   assign sret_take   = go && ex0_sret;

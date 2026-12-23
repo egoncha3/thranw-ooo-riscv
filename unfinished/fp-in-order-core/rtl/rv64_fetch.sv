@@ -53,6 +53,7 @@ module rv64_fetch
 #(
   parameter logic [63:0] RESET_PC = 64'h8000_0000,
   parameter int          BP_CKPTS = 16,              // predictor checkpoints
+  parameter logic        FPU      = 1'b0,            // compressed FP loads / stores
   parameter int          CK_IW    = $clog2(BP_CKPTS) // (derived)
 )(
   input  logic         clk,
@@ -373,8 +374,8 @@ module rv64_fetch
 
   // Expansion
   logic [31:0] xa, xb;
-  rv64_rvc_expand u_exp0 (.c (hd[0]), .inst (xa));
-  rv64_rvc_expand u_exp1 (.c (b_lo),  .inst (xb));
+  rv64_rvc_expand #(.FPU(FPU)) u_exp0 (.c (hd[0]), .inst (xa));
+  rv64_rvc_expand #(.FPU(FPU)) u_exp1 (.c (b_lo),  .inst (xb));
 
   // Group table reads: the group of each instruction's first parcel, of the
   // parcel that carries its prediction, and of a faulting parcel

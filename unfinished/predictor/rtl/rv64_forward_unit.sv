@@ -1,4 +1,4 @@
-// rv64_forward_unit.sv - one EX operand's forwarding mux (dual-issue, 6 sources)
+// rv64_forward_unit.sv - one operand's forwarding mux, in ID (dual-issue, 6 sources)
 //
 // Works in ID, one cycle ahead: EX then starts with its operands in registers.
 // Stages are named after where a producer will be when the consumer is in EX.

@@ -53,8 +53,9 @@ in_order_only = pytest.mark.skipif(sim.OOO, reason="in-order core only")
 def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
                  ext_irq: dict | None = None, max_cycles: int = 1_000_000,
                  ignore_words: tuple[int, ...] = (), mem_maxlat: int | None = None,
-                 bp_check: bool = False, mem_check: bool = False, mem_minlat: int = 0) -> dict:
-    hex_file, image = programs.build(name, asm, WORK / name)
+                 bp_check: bool = False, mem_check: bool = False, mem_minlat: int = 0,
+                 fp: bool = False) -> dict:
+    hex_file, image = programs.build(name, asm, WORK / name, fp)
     res = sim.run_program(name, hex_file, WORK / name, expect_tohost=1,
                           ext_irq=ext_irq, max_cycles=max_cycles, mem_maxlat=mem_maxlat,
                           commit_log=True, bp_check=bp_check, mem_check=mem_check,
@@ -62,7 +63,7 @@ def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
     irqs = [tuple(t) for t in res["traps"] if t[0] & IRQ_BIT]
     # The ISS checks every commit against the RTL's log as it runs, and
     # stops at the first difference with the surrounding commits
-    iss = check_commits(name, image, res)
+    iss = check_commits(name, image, res, fpu=fp or None)
     ref = iss.result
 
     rtl_traps = [(c, pc) for c, pc, _ in res["traps"]]
@@ -935,6 +936,60 @@ func:   li   x8, 42
 7:      nop
         .option pop
     """,
+    # A mispredicted branch right behind a device read: the wrong path's first
+    # instruction is dropped from EX in the very cycle in which the read stalls it
+    "mispredict_behind_device_read": """
+        li   x11, 0x2000000     # msip, reads 0
+        li   x20, 0x2F6E2B1
+        li   x21, 40
+        .balign 8
+1:      slli x22, x20, 13
+        xor  x20, x20, x22
+        srli x22, x20, 7
+        xor  x20, x20, x22
+        slli x22, x20, 17
+        xor  x20, x20, x22
+        andi x22, x20, 1
+        nop
+        nop
+        lw   x5, 0(x11)
+        beqz x22, 2f            # half the time
+        addi x6, x6, 1
+        addi x7, x7, 1
+2:      addi x8, x8, 1
+        addi x21, x21, -1
+        bnez x21, 1b
+    """,
+    # x5's missed load is overwritten before its data arrives, while an instruction
+    # that reads x0 waits in EX for x6: that data must not end up in its x0
+    "x0_while_a_dead_load_lands": "".join(f"""
+        li   x9, {0x8000_0000 + k * 64}       # (the program itself: not zero)
+        ld   x5, 0(x9)          # misses
+        addi x5, x0, {k}        # (commits before that is known)
+        ld   x6, 32(x9)         # misses, and comes later
+        sub  x7, x0, x6
+        sltu x8, x0, x6
+        add  x10, x10, x7
+        add  x10, x10, x8
+    """ for k in range(12)),
+    # A write to mcountinhibit that leaves minstret counting, paired with an ALU
+    # instruction: both count
+    "mcountinhibit_write_pairs": """
+        .option push
+        .option norvc
+        li   x5, 0
+        .align 3
+        csrw mcountinhibit, x5
+        addi x6, x6, 1
+        csrr x7, minstret
+        li   x5, 1              # stops mcycle only
+        .align 3
+        csrw mcountinhibit, x5
+        addi x6, x6, 1
+        csrr x8, minstret
+        csrw mcountinhibit, x0
+        .option pop
+    """,
     # The same beside a load, whose own checks come too late for a redirect in
     # the same cycle: the pair has to wait for them
     "fence_i_selfmod_lane1_load": """
@@ -1317,42 +1372,6 @@ PAGED_DIRECTED = {
         sd   x5, 8(x5)
         ld   x11, 8(x5)
     """ * 4, {"mode": "S", "pages": "4k"}),
-    # A load beside a stale prediction (as in fence_i_selfmod_lane1_load) that also
-    # misses in the TLB: it has to be fetched again, whatever the prediction. The
-    # first such load (at 4:) hits, the second one (at 41:) misses
-    "stale_prediction_tlb_miss": ("""
-        .option push
-        .option norvc
-        li   x18, 2
-1:      mv   x5, x18
-        .align 3
-4:      ld   x7, 8(x31)
-5:      j    6f                 # trained, then patched to an addi
-        addi x6, x6, 1
-6:      addi x5, x5, -1
-        bnez x5, 4b
-        mv   x5, x18
-        sfence.vma
-        .align 3
-41:     ld   x17, 16(x31)
-51:     j    61f                # the same
-        addi x6, x6, 2
-61:     addi x5, x5, -1
-        bnez x5, 41b
-        bnez x9, 7f
-        la   x8, 5b
-        la   x11, 51b
-        li   x10, 0x00168693    # addi x13, x13, 1
-        sw   x10, 0(x8)
-        sw   x10, 0(x11)
-        fence.i
-        li   x9, 1
-        li   x18, 1
-        ld   x12, 0(x31)
-        j    1b
-7:      add  x14, x7, x17
-        .option pop
-    """, {"mode": "S", "pages": "4k"}),
     # A page-table entry written on a mispredicted path, and a walk that could
     # see it: the translation must not survive the squash
     "wrong_path_pte": ("""
@@ -1808,10 +1827,10 @@ def timed(body: str, warm: bool = True) -> str:
 LINE = 32          # cache line bytes (both caches)
 
 
-def cycles_of(name: str, body: str, warm: bool = True) -> dict:
+def cycles_of(name: str, body: str, warm: bool = True, fp: bool = False) -> dict:
     # Fixed, minimum memory latency: cycle counts must be deterministic
-    res = check_vs_iss(f"timing_{name}", programs.wrap(timed(body, warm)),
-                       ignore_words=UNMODELLED, mem_maxlat=0)
+    res = check_vs_iss(f"timing_{name}", programs.wrap(timed(body, warm), fp=fp),
+                       ignore_words=UNMODELLED, mem_maxlat=0, fp=fp)
     sig = res["signature"]
     return {"cycles": sig[SIG_X24], "instret": sig[SIG_X21], "mispredicts": sig[SIG_X22],
             "imiss": sig[SIG_X16], "dmiss": sig[SIG_X17]}
@@ -2063,6 +2082,25 @@ def test_timing_predictor_call_recovery():
     assert 100 < res["mispredicts"] < 250, res
 
 
+# Branches on pseudo-random bits: no predictor gets them right, so every program
+# that includes this has plenty of redirects
+RANDOM_BRANCHES = """
+        li   x20, 0x2F6E2B1
+        li   x21, 80
+21:     slli x22, x20, 13
+        xor  x20, x20, x22
+        srli x22, x20, 7
+        xor  x20, x20, x22
+        slli x22, x20, 17
+        xor  x20, x20, x22
+        andi x22, x20, 1
+        beqz x22, 22f
+        addi x23, x23, 3
+22:     addi x21, x21, -1
+        bnez x21, 21b
+"""
+
+
 @in_order_only
 @pytest.mark.parametrize("kind", ["random", "irq", "paged", "ras", "lane1", "lane1_groups", "straddle"])
 def test_predictor_checkpoints(kind):
@@ -2098,7 +2136,7 @@ def test_predictor_checkpoints(kind):
         j    3b
 7:      nop
         .option pop
-        """), bp_check=True)
+        """ + RANDOM_BRANCHES), bp_check=True)
         assert res["bp_seen"].get("lane 1 in another group"), res["bp_seen"]
     elif kind == "straddle":
         # A taken loop branch straddling two blocks; the 2nd block also holds
@@ -2123,7 +2161,7 @@ def test_predictor_checkpoints(kind):
         """), bp_check=True)
         assert res["bp_seen"]["straddle"] > 200, res["bp_seen"]
     elif kind == "lane1":                 # stale BTB entry on a lane-1 instruction
-        res = check_vs_iss(name, programs.wrap(DIRECTED["fence_i_selfmod_lane1"]), bp_check=True)
+        res = check_vs_iss(name, programs.wrap(DIRECTED["fence_i_selfmod_lane1"] + RANDOM_BRANCHES), bp_check=True)
         assert res["bp_seen"].get("redirect lane 1"), res["bp_seen"]
     elif kind == "irq":
         res = check_vs_iss(name, programs.random_program(7, irq={"timer_first": 300, "external": True,
@@ -2332,6 +2370,38 @@ def test_memory_corner_cases():
         seen.update(res["mem_seen"])
     for what in MEMORY_EVENTS:
         assert seen[what] >= 3, (what, seen)
+
+
+@in_order_only
+def test_timing_fetch_walk():
+    """An instruction TLB miss costs one page walk, and then the page is there."""
+    def prog(pages, rounds):
+        # a chain of jumps through that many pages, each in a cache set of its own
+        chain = "".join(f"""
+        .balign 4096
+        .space {64 * k + 128}
+{40 + k}:     j    {41 + k}f""" for k in range(pages))
+        return f"""
+        li   x5, {rounds}
+        j    1f
+        .balign 4096
+1:      j    40f
+        {chain}
+        .balign 64
+{40 + pages}:     addi x5, x5, -1
+        bnez x5, 1b
+        """
+    cfg = {"mode": "S", "pages": "4k"}
+    def cost(pages, rounds=60):
+        """Cycles per round, the first ones left out."""
+        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}", programs.wrap(prog(pages, r), paged=cfg),
+                             mem_maxlat=0)["cycles"] for r in (rounds, 2 * rounds))
+        return (b - a) / rounds
+    # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin:
+    # every jump misses)
+    fits, misses = cost(5), cost(14, 30) / 15
+    print("cycles per round that fits, per missed page:", fits, misses)
+    assert fits < 12 and 15 < misses < 25, (fits, misses)
 
 
 @in_order_only

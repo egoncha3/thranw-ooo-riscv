@@ -1,8 +1,8 @@
 """The reference RVC expander (tests/common/iss.py) against the GNU toolchain.
 
 1. Legality: every 16-bit encoding is disassembled by objdump (rv64ic); the
-   ones it can't decode, or decodes as an FP / RV64 instruction, must be the
-   ones the model calls illegal / reserved.
+   ones it can't decode, or decodes as an FP instruction (without fpu=True),
+   must be the ones the model calls illegal / reserved.
 2. Semantics: a list of compressed instructions is assembled twice, once as
    written and once as its documented 32-bit equivalent; the model must map
    the first to the second.
@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+
+import pytest  # noqa: E402
 
 import toolchain  # noqa: E402
 from iss import rvc_expand  # noqa: E402
@@ -39,18 +41,19 @@ def _objdump_halfwords() -> dict[int, str]:
     return res
 
 
-def test_rvc_legality_matches_objdump():
+@pytest.mark.parametrize("fpu", [False, True], ids=["int", "fpu"])
+def test_rvc_legality_matches_objdump(fpu):
     dis = _objdump_halfwords()
     assert len(dis) == 3 * (1 << 14)
     fp = re.compile(r"c\.f")
     mismatches = []
     for c, mnem in dis.items():
         tool_legal = not (mnem in ("unimp", ".insn", "0x") or mnem.startswith(".")
-                          or fp.match(mnem) or mnem == "c.unimp")
+                          or (fp.match(mnem) and not fpu) or mnem == "c.unimp")
         # objdump accepts some reserved encodings as instructions or hints; the
         # spec reserves: addi4spn imm=0, addi16sp imm=0, lui imm=0, lwsp/ldsp
         # rd=0, jr rs1=0, addiw rd=0
-        model_legal = rvc_expand(c) is not None
+        model_legal = rvc_expand(c, fpu) is not None
         if tool_legal != model_legal and not _reserved_per_spec(c):
             mismatches.append((hex(c), mnem, model_legal))
     assert not mismatches, mismatches[:20]
@@ -119,6 +122,20 @@ PAIRS = [
     ("c.swsp x31, 128(x2)", "sw x31, 128(x2)"),
 ]
 
+PAIRS_FP = [
+    ("c.fld f8, 248(x15)", "fld f8, 248(x15)"),
+    ("c.fld f15, 0(x8)", "fld f15, 0(x8)"),
+    ("c.fld f9, 64(x10)", "fld f9, 64(x10)"),
+    ("c.fsd f9, 8(x10)", "fsd f9, 8(x10)"),
+    ("c.fsd f14, 192(x9)", "fsd f14, 192(x9)"),
+    ("c.fldsp f0, 0(x2)", "fld f0, 0(x2)"),
+    ("c.fldsp f31, 504(x2)", "fld f31, 504(x2)"),
+    ("c.fldsp f16, 32(x2)", "fld f16, 32(x2)"),
+    ("c.fsdsp f1, 256(x2)", "fsd f1, 256(x2)"),
+    ("c.fsdsp f0, 448(x2)", "fsd f0, 448(x2)"),
+    ("c.fsdsp f31, 56(x2)", "fsd f31, 56(x2)"),
+]
+
 
 def _assemble(lines: list[str], rvc: bool) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +143,7 @@ def _assemble(lines: list[str], rvc: bool) -> bytes:
         src = tmp / "x.S"
         src.write_text(".text\n.option norelax\n" + ("" if rvc else ".option norvc\n") +
                        "\n".join(lines) + "\n")
-        toolchain.run([toolchain.PREFIX + "as", "-march=rv64ic", "-mabi=lp64",
+        toolchain.run([toolchain.PREFIX + "as", "-march=rv64ifdc", "-mabi=lp64",
                        str(src), "-o", str(tmp / "x.o")])
         toolchain.run([toolchain.PREFIX + "objcopy", "-O", "binary", "-j", ".text",
                        str(tmp / "x.o"), str(tmp / "x.bin")])
@@ -134,12 +151,14 @@ def _assemble(lines: list[str], rvc: bool) -> bytes:
 
 
 def test_rvc_expansion_matches_assembler():
-    for c_asm, base_asm in PAIRS:
+    for c_asm, base_asm in PAIRS + PAIRS_FP:
         # assemble each pair at the same address so pc-relative offsets agree
         c_bin = _assemble([c_asm], True)
         b_bin = _assemble([base_asm], False)
         assert len(c_bin) == 2, (c_asm, c_bin)
         c = int.from_bytes(c_bin, "little")
         exp = int.from_bytes(b_bin, "little")
-        got = rvc_expand(c)
+        fp = c_asm.startswith("c.f")
+        assert not fp or rvc_expand(c) is None        # without F/D: illegal
+        got = rvc_expand(c, fp)
         assert got == exp, f"{c_asm}: model {got and hex(got)}, assembler {exp:#010x}"

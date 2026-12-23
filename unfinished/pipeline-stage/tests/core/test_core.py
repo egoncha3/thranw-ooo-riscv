@@ -934,6 +934,60 @@ func:   li   x8, 42
 7:      nop
         .option pop
     """,
+    # A mispredicted branch right behind a device read: the wrong path's first
+    # instruction is dropped from EX in the very cycle in which the read stalls it
+    "mispredict_behind_device_read": """
+        li   x11, 0x2000000     # msip, reads 0
+        li   x20, 0x2F6E2B1
+        li   x21, 40
+        .balign 8
+1:      slli x22, x20, 13
+        xor  x20, x20, x22
+        srli x22, x20, 7
+        xor  x20, x20, x22
+        slli x22, x20, 17
+        xor  x20, x20, x22
+        andi x22, x20, 1
+        nop
+        nop
+        lw   x5, 0(x11)
+        beqz x22, 2f            # half the time
+        addi x6, x6, 1
+        addi x7, x7, 1
+2:      addi x8, x8, 1
+        addi x21, x21, -1
+        bnez x21, 1b
+    """,
+    # x5's missed load is overwritten before its data arrives, while an instruction
+    # that reads x0 waits in EX for x6: that data must not end up in its x0
+    "x0_while_a_dead_load_lands": "".join(f"""
+        li   x9, {0x8000_0000 + k * 64}       # (the program itself: not zero)
+        ld   x5, 0(x9)          # misses
+        addi x5, x0, {k}        # (commits before that is known)
+        ld   x6, 32(x9)         # misses, and comes later
+        sub  x7, x0, x6
+        sltu x8, x0, x6
+        add  x10, x10, x7
+        add  x10, x10, x8
+    """ for k in range(12)),
+    # A write to mcountinhibit that leaves minstret counting, paired with an ALU
+    # instruction: both count
+    "mcountinhibit_write_pairs": """
+        .option push
+        .option norvc
+        li   x5, 0
+        .align 3
+        csrw mcountinhibit, x5
+        addi x6, x6, 1
+        csrr x7, minstret
+        li   x5, 1              # stops mcycle only
+        .align 3
+        csrw mcountinhibit, x5
+        addi x6, x6, 1
+        csrr x8, minstret
+        csrw mcountinhibit, x0
+        .option pop
+    """,
     # The same beside a load, whose own checks come too late for a redirect in
     # the same cycle: the pair has to wait for them
     "fence_i_selfmod_lane1_load": """
@@ -2173,6 +2227,38 @@ def test_memory_corner_cases():
         seen.update(res["mem_seen"])
     for what in MEMORY_EVENTS:
         assert seen[what] >= 3, (what, seen)
+
+
+@in_order_only
+def test_timing_fetch_walk():
+    """An instruction TLB miss costs one page walk, and then the page is there."""
+    def prog(pages, rounds):
+        # a chain of jumps through that many pages, each in a cache set of its own
+        chain = "".join(f"""
+        .balign 4096
+        .space {64 * k + 128}
+{40 + k}:     j    {41 + k}f""" for k in range(pages))
+        return f"""
+        li   x5, {rounds}
+        j    1f
+        .balign 4096
+1:      j    40f
+        {chain}
+        .balign 64
+{40 + pages}:     addi x5, x5, -1
+        bnez x5, 1b
+        """
+    cfg = {"mode": "S", "pages": "4k"}
+    def cost(pages, rounds=60):
+        """Cycles per round, the first ones left out."""
+        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}", programs.wrap(prog(pages, r), paged=cfg),
+                             mem_maxlat=0)["cycles"] for r in (rounds, 2 * rounds))
+        return (b - a) / rounds
+    # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin:
+    # every jump misses)
+    fits, misses = cost(5), cost(14, 30) / 15
+    print("cycles per round that fits, per missed page:", fits, misses)
+    assert fits < 12 and 15 < misses < 25, (fits, misses)
 
 
 @in_order_only

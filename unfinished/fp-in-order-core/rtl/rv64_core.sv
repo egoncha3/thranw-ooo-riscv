@@ -36,6 +36,9 @@
 // * EX is the commit point. Lane 0 detects all exceptions and takes
 //   interrupts; a lane-0 redirect (trap, interrupt, MRET, FENCE.I,
 //   mispredict) squashes lane 1, which is younger, so traps stay precise.
+// * F and D (FPU = 1): lane 0, in rv64_fpipe. An FP instruction commits in EX and
+//   its result comes later; ID holds what needs it. FP loads and stores use the
+//   memory pipe. CSR instructions wait in ID until no FP flags can come any more.
 // * D$ (write-back, non-blocking) on lane 0. A load that misses leaves the pipe
 //   and writes its register later; only an instruction that needs that register
 //   waits. Stores wait in a small buffer. Uncached accesses (CLINT, MMIO) and
@@ -59,6 +62,7 @@ module rv64_core
   parameter logic [63:0] RESET_PC    = 64'h8000_0000,
   parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
   parameter int          MUL_LATENCY = 2,         // 1: multiply in EX, 2: in M1
+  parameter logic        FPU         = 1'b0,      // F and D extensions
   parameter int          BP_CKPTS    = 16         // branch predictor checkpoints (2^n, >= 4)
 )(
   input  logic        clk,
@@ -106,13 +110,19 @@ module rv64_core
   output logic [31:0] retire_inst,   // lane 0
   // Commit trace (verification; unused outputs are optimised away)
   output logic        retire_we,     // lane 0 writes retire_rd (rd != x0)
-  output logic [4:0]  retire_rd,
+  output logic [5:0]  retire_rd,     // [5]: an f register
   output logic [63:0] retire_wdata,
   output logic        retire_late,   // lane 0 is a load whose data comes later ...
   output logic [1:0]  retire_lid,    // ... with this number, on the late port
   output logic        late_wb_valid, // late load data (after its retire_late)
   output logic [1:0]  late_wb_lid,
   output logic [63:0] late_wb_data,
+  output logic        retire_fp,     // lane 0's result and flags come on the FP port ...
+  output logic [4:0]  retire_fid,    // ... with this number, before or after
+  output logic        fp_wb_valid,
+  output logic [4:0]  fp_wb_id,
+  output logic [63:0] fp_wb_data,
+  output logic [4:0]  fp_wb_fflags,
   output logic        retire_st,     // lane 0 wrote memory (stores, AMO, SC)
   output logic [31:0] retire_st_addr,// its physical address
   output logic [7:0]  retire_st_be,  // byte lanes of the doubleword
@@ -205,7 +215,7 @@ module rv64_core
   } bp_msg_t;
   bp_msg_t bq;
 
-  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS)) u_fetch (
+  rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect_q),
@@ -288,15 +298,20 @@ module rv64_core
   /* verilator lint_on UNUSEDSIGNAL */
   logic [1:0]  a_wb_sel;
   logic [63:0] a_imm;
+  logic        a_fp, a_fp_div, a_fp_sqrt, a_fp_dbl, a_fp_we, a_fp_rm;
+  logic [4:0]  a_fp_op;
+  logic [2:0]  a_fp_use;
 
-  rv64_decoder u_dec_a (
+  rv64_decoder #(.FPU(FPU)) u_dec_a (
     .inst (q_inst0), .alu_op (a_alu_op), .src_a (a_src_a), .src_b (a_src_b),
     .imm_fmt (a_imm_fmt), .reg_we (a_reg_we), .wb_sel (a_wb_sel), .mem_re (a_mem_re),
     .mem_we (a_mem_we), .branch (a_branch), .jal (a_jal), .jalr (a_jalr),
     .muldiv (a_muldiv), .word (a_word), .csr (a_csr), .ecall (a_ecall), .ebreak (a_ebreak),
     .mret (a_mret), .sret (a_sret), .wfi (a_wfi), .sfence (a_sfence),
     .fencei (a_fencei), .amo (a_amo), .uses_rs1 (a_uses_rs1),
-    .uses_rs2 (a_uses_rs2), .pipe1_ok (a_pipe1), .illegal (a_illegal_dec)
+    .uses_rs2 (a_uses_rs2), .pipe1_ok (a_pipe1), .illegal (a_illegal_dec),
+    .fp_arith (a_fp), .fp_op (a_fp_op), .fp_div (a_fp_div), .fp_sqrt (a_fp_sqrt), .fp_dbl (a_fp_dbl),
+    .fp_we (a_fp_we), .fp_use (a_fp_use), .fp_rm (a_fp_rm)
   );
   // SRET, SFENCE.VMA, WFI and MRET are checked against the privilege in EX
   assign a_illegal = a_illegal_dec;
@@ -312,16 +327,21 @@ module rv64_core
   logic        b_ecall, b_ebreak, b_mret, b_fencei, b_amo, b_illegal;
   logic        b_word, b_sret, b_wfi, b_sfence;
   logic [1:0]  b_wb_sel;
+  logic        b_fp, b_fp_div, b_fp_sqrt, b_fp_dbl, b_fp_we, b_fp_rm;
+  logic [4:0]  b_fp_op;
+  logic [2:0]  b_fp_use;
   /* verilator lint_on UNUSEDSIGNAL */
 
-  rv64_decoder u_dec_b (
+  rv64_decoder #(.FPU(1'b0)) u_dec_b (           // FP instructions use lane 0
     .inst (q_inst1), .alu_op (b_alu_op), .src_a (b_src_a), .src_b (b_src_b),
     .imm_fmt (b_imm_fmt), .reg_we (b_reg_we), .wb_sel (b_wb_sel), .mem_re (b_mem_re),
     .mem_we (b_mem_we), .branch (b_branch), .jal (b_jal), .jalr (b_jalr),
     .muldiv (b_muldiv), .word (b_word), .csr (b_csr), .ecall (b_ecall), .ebreak (b_ebreak),
     .mret (b_mret), .sret (b_sret), .wfi (b_wfi), .sfence (b_sfence),
     .fencei (b_fencei), .amo (b_amo), .uses_rs1 (b_uses_rs1),
-    .uses_rs2 (b_uses_rs2), .pipe1_ok (b_pipe1), .illegal (b_illegal)
+    .uses_rs2 (b_uses_rs2), .pipe1_ok (b_pipe1), .illegal (b_illegal),
+    .fp_arith (b_fp), .fp_op (b_fp_op), .fp_div (b_fp_div), .fp_sqrt (b_fp_sqrt), .fp_dbl (b_fp_dbl),
+    .fp_we (b_fp_we), .fp_use (b_fp_use), .fp_rm (b_fp_rm)
   );
   rv64_imm_gen u_imm_b (.inst (q_inst1), .fmt (b_imm_fmt), .imm (b_imm));
 
@@ -348,7 +368,7 @@ module rv64_core
   );
 
   // ---- issue rules ----------------------------------------------------------
-  logic        ex0_valid, ex0_v, ex0_mem_re, ex0_muldiv;
+  logic        ex0_valid, ex0_v, ex0_mem_re, ex0_muldiv, ex0_fp, ex0_fp_we;
   logic [2:0]  ex0_funct3;
   logic        ex_hold;                  // EX can't accept: see below
   logic        ex_opwait;                // EX waits for the data of a missed load
@@ -358,7 +378,7 @@ module rv64_core
   logic ex0_mul, ex0_late;
   assign ex0_mul  = ex0_muldiv && !ex0_funct3[2];
   assign ex0_late = ex0_valid && (ex0_mem_re || (ex0_mul && MUL_LATENCY == 2)) &&
-                    (ex0_rd != 5'd0);
+                    (ex0_rd != 5'd0) && !ex0_fp_we;
 
   logic a_load_use, b_load_use, b_raw_on_a, a_serial, issue_a, issue_b;
 
@@ -374,8 +394,15 @@ module rv64_core
 
   assign ex_hold = mem_stall || ex_opwait || ex_busy;
   logic        pop_a, pop_b;
-  assign pop_a   = q_valid0 && !a_load_use && !ex_hold && !walking;
-  assign pop_b   = pop_a && q_valid1 && b_pipe1 && !b_raw_on_a && !b_load_use && !a_serial;
+  // Floating point: registers that are still being computed, and CSR instructions,
+  // which see (or set) flags and FS only when everything older has raised its own.
+  // An x register written by the FP unit comes late: a pair must not write it twice
+  logic        a_fi, fp_wait, fp_id_wait, fp_busy, b_waw_fi;
+  assign a_fi     = a_fp && a_reg_we;
+  assign fp_wait  = fp_id_wait || (a_csr && (fp_busy || (ex0_valid && ex0_fp)));
+  assign b_waw_fi = a_fi && b_reg_we && (b_rd == a_rd);
+  assign pop_a   = q_valid0 && !a_load_use && !ex_hold && !walking && !fp_wait;
+  assign pop_b   = pop_a && q_valid1 && b_pipe1 && !b_raw_on_a && !b_load_use && !a_serial && !b_waw_fi;
   // A redirect is only seen in the cycle after EX found it: what issued
   // meanwhile is in EX then and is dropped there, along with ID and fetch
   assign issue_a   = pop_a && !redirect_q;
@@ -399,6 +426,9 @@ module rv64_core
   logic        ex0_src_b, ex0_reg_we, ex0_mem_we, ex0_csr;
   logic        ex0_ecall, ex0_ebreak, ex0_mret, ex0_fencei, ex0_illegal, ex0_pt, ex0_amo;
   logic        ex0_pthi, ex0_refetch, ex0_sret, ex0_sfence, ex0_wfi;
+  logic        ex0_fi, ex0_fp_any, ex0_fp_div, ex0_fp_sqrt, ex0_fp_dbl, ex0_fp_rm;
+  logic [4:0]  ex0_fp_op;
+  logic [63:0] ex0_fc, a_fa, a_fb, a_fc;           // third operand; f registers read in ID
   logic [31:0] ex0_raw;                            // original bits (16-bit: zero-extended)
 
   logic        ex1_valid, ex1_v, ex1_reg_we, ex1_src_b, ex1_pt, ex1_pthi, ex1_c;
@@ -423,6 +453,9 @@ module rv64_core
       ex0_pthi <= 1'b0;   ex0_c <= 1'b0;       ex0_raw <= NOP;  ex0_refetch <= 1'b0;
       ex1_pthi <= 1'b0;   ex1_c <= 1'b0;       ex0_word <= 1'b0;
       ex0_sret <= 1'b0;   ex0_sfence <= 1'b0;  ex0_wfi <= 1'b0;
+      ex0_fp <= 1'b0;     ex0_fp_we <= 1'b0;   ex0_fi <= 1'b0;      ex0_fp_any <= 1'b0;
+      ex0_fp_div <= 1'b0; ex0_fp_sqrt <= 1'b0; ex0_fp_dbl <= 1'b0;  ex0_fp_rm <= 1'b0;
+      ex0_fp_op <= 5'd0;  ex0_fc <= 64'b0;
       ex0_fault <= 2'd0;  ex0_ftval <= 64'b0;
       ex0_pc <= 64'b0;    ex0_inst <= NOP;     ex0_rd <= 5'd0;      ex0_rs1 <= 5'd0;
       ex0_rs2 <= 5'd0;    ex0_rs1_data <= 64'b0; ex0_rs2_data <= 64'b0; ex0_imm <= 64'b0;
@@ -449,7 +482,17 @@ module rv64_core
     end else begin
       // ---- lane 0 ----
       ex0_v    <= issue_a;
-      ex0_reg_we   <= issue_a && a_reg_we;
+      ex0_reg_we   <= issue_a && a_reg_we && !a_fp;
+      ex0_fp       <= issue_a && a_fp;
+      ex0_fp_we    <= issue_a && a_fp_we;
+      ex0_fi       <= issue_a && a_fi;
+      ex0_fp_any   <= issue_a && (a_fp || a_fp_we || a_fp_use[1]);
+      ex0_fp_div   <= issue_a && a_fp_div;
+      ex0_fp_sqrt  <= a_fp_sqrt;
+      ex0_fp_dbl   <= a_fp_dbl;
+      ex0_fp_rm    <= issue_a && a_fp_rm;
+      ex0_fp_op    <= a_fp_op;
+      ex0_fc       <= a_fc;
       ex0_mem_re   <= issue_a && a_mem_re;
       ex0_mem_we   <= issue_a && a_mem_we;
       ex0_branch   <= issue_a && a_branch;
@@ -479,10 +522,10 @@ module rv64_core
       ex0_rd       <= a_rd;
       ex0_rs1      <= a_uses_rs1 ? a_rs1 : 5'd0;
       ex0_rs2      <= a_uses_rs2 ? a_rs2 : 5'd0;
-      ex0_rs1_data <= a_rs1_fwd;
-      ex0_rs2_data <= a_rs2_fwd;
-      ex0_rs1_late <= a_rs1_late;
-      ex0_rs2_late <= a_rs2_late;
+      ex0_rs1_data <= a_fp_use[0] ? a_fa : a_rs1_fwd;
+      ex0_rs2_data <= a_fp_use[1] ? a_fb : a_rs2_fwd;
+      ex0_rs1_late <= a_rs1_late && !a_fp_use[0];
+      ex0_rs2_late <= a_rs2_late && !a_fp_use[1];
       ex0_imm      <= a_imm;
       ex0_funct3   <= q_inst0[14:12];
       ex0_alu_op   <= a_alu_op;
@@ -522,6 +565,11 @@ module rv64_core
   // EX/M1
   logic        m1a_valid, m1a_reg_we, m1a_mem_re, m1a_mem_we, m1a_fencei, m1a_mul, m1a_amo;
   logic        m1a_word, m1a_ptw, m2a_ptw;     // PTE read of the walker
+  // FP: arithmetic, with a result for an x register; load of an f register
+  logic        m1a_fp, m1a_fi, m1a_fld, m2a_fp, m2a_fi, m2a_fld, mw0_fp, mw0_fi, mw0_fld;
+  logic        m1a_fd, m2a_fd, mw0_fd;         // (trace) rd is an f register
+  logic [4:0]  m1a_fid, m2a_fid, mw0_fid;      // (trace) FP result number
+  logic [63:0] mw0_fdata;                      // (trace)
   logic [63:0] m1a_pc, m1a_result, m1a_store_data;
   logic [31:0] m1a_raw;
   logic [4:0]  m1a_amo_op;
@@ -576,7 +624,7 @@ module rv64_core
   // register waits in EX (nothing else does). Its operands are already in the EX
   // registers, so it picks the value up there when it arrives (`snoop`, *_keep).
   logic [31:0] pend;
-  assign ex_opwait = (ex0_valid && (pend[ex0_rs1] || pend[ex0_rs2] || (ex0_reg_we && pend[ex0_rd]))) ||
+  assign ex_opwait = (ex0_valid && (pend[ex0_rs1] || pend[ex0_rs2] || ((ex0_reg_we || ex0_fi) && pend[ex0_rd]))) ||
                      (ex1_valid && (pend[ex1_rs1] || pend[ex1_rs2] || (ex1_reg_we && pend[ex1_rd])));
   assign ex_adv    = !mem_stall && !ex_opwait;
 
@@ -661,11 +709,16 @@ module rv64_core
   assign csr_illegal = ex0_csr && !csr_access_ok;
 
   // Privileged instructions below their level (or trapped by TW/TVM/TSR)
+  // FP instructions with FS = Off or a reserved dynamic rounding mode
+  logic       fp_illegal, fs_off;
+  logic [2:0] frm;
+  assign fp_illegal = (ex0_fp_any && fs_off) ||
+                      (ex0_fp_rm && ex0_funct3 == 3'd7 && frm[2] && (frm[1:0] != 2'b00));
   logic priv_illegal;
   assign priv_illegal = (ex0_mret   && priv != PRV_M) ||
                         (ex0_sret   && (priv == PRV_U || (priv == PRV_S && tsr))) ||
                         (ex0_wfi    && (priv == PRV_U || (priv == PRV_S && tw))) ||
-                        (ex0_sfence && (priv == PRV_U || (priv == PRV_S && tvm)));
+                        (ex0_sfence && (priv == PRV_U || (priv == PRV_S && tvm))) || fp_illegal;
 
   // ---- MMU: D-TLB lookup on the EX address, page-table walker --------------
   // The address has its own adder: going through the whole ALU would be slower
@@ -712,7 +765,7 @@ module rv64_core
   // A data access that needs a walk (none for a misaligned one: that
   // exception comes first)
   logic mem_misaligned, d_miss;
-  assign d_miss    = dtrans && ex0_mem && d_canon && !dtlb_hit && !mem_misaligned;
+  assign d_miss    = dtrans && ex0_mem && d_canon && !dtlb_hit && !mem_misaligned && !fp_illegal;
 
   // ---- exceptions (lane 0) -------------------------------------------------
   logic        ld_misaligned, st_misaligned, mem_beyond_pa;
@@ -868,10 +921,10 @@ module rv64_core
   end
 
   // Redirects that don't come from an instruction in EX: a trap, and the end of
-  // a walk for fetch (a data access is fetched again while its walk runs; a
-  // walk that faulted drops it again)
+  // a walk for fetch (a data access is fetched again while its walk runs, and
+  // waits in ID; if the walk faults, the trap drops it)
   logic x_redirect;
-  assign x_redirect = exc_q || (ptw_done && (x_fetch || ptw_fault != 2'd0));
+  assign x_redirect = exc_q || (ptw_done && x_fetch);
 
   assign mret_take   = go && ex0_mret;
   assign sret_take   = go && ex0_sret;
@@ -1003,7 +1056,7 @@ module rv64_core
   assign bp_rel_valid = commit0 || ex_redirect;
   assign bp_mispredict = mispredict0 || mispredict1 || refetch_take;
 
-  rv64_csr #(.MTVEC_RESET(MTVEC_RESET)) u_csr (
+  rv64_csr #(.MTVEC_RESET(MTVEC_RESET), .FPU(FPU)) u_csr (
     .clk             (clk),
     .rst_n           (rst_n),
     .addr            (csr_addr),
@@ -1030,6 +1083,10 @@ module rv64_core
     .irq_timer       (irq_timer),
     .irq_external    (irq_external),
     .irq_external_s  (irq_external_s),
+    .fp_flags        (fp_flags),
+    .fp_dirty        (commit0 && ex0_fp_we),
+    .frm_o           (frm),
+    .fs_off          (fs_off),
     .mtime           (mtime),
     .irq_pending     (irq_pending),
     .irq_cause       (irq_cause),
@@ -1076,6 +1133,39 @@ module rv64_core
     .y  (mul_y)
   );
 
+  // ---- floating point -------------------------------------------------------
+  logic        fl_we, fi_valid, fi_take;
+  logic [4:0]  fl_rd, fi_rd, fp_flags, fp_start_id;
+  logic [63:0] fl_data, fi_data;
+  if (FPU) begin : g_fp
+    rv64_fpipe u_fp (
+      .clk (clk), .rst_n (rst_n),
+      .id_rs1 (a_rs1), .id_rs2 (a_rs2), .id_rs3 (q_inst0[31:27]), .id_rd (a_rd),
+      .id_use (a_fp_use), .id_we (a_fp_we), .id_div (a_fp_div), .id_fi (a_fi),
+      .id_a (a_fa), .id_b (a_fb), .id_c (a_fc), .id_wait (fp_id_wait),
+      .ex_valid (ex0_valid), .ex_we (ex0_fp_we), .ex_div (ex0_fp_div), .ex_fi (ex0_fi), .ex_rd (ex0_rd),
+      .start (commit0 && ex0_fp), .start_load (commit0 && ex0_fp_we && ex0_mem_re),
+      .op (ex0_fp_op), .sqrt (ex0_fp_sqrt), .fmt (ex0_fp_dbl),
+      .rm (ex0_funct3 == 3'd7 ? frm : ex0_funct3),
+      .a (ex0_rs1_val), .b (ex0_rs2_val), .c (ex0_fc),
+      .ld_we (fl_we), .ld_rd (fl_rd), .ld_data (fl_data),
+      .fi_behind ({1'b0, m1a_fi && m1a_rd != 5'd0} + {1'b0, m2a_fi && m2a_rd != 5'd0}),
+      .fi_valid (fi_valid), .fi_rd (fi_rd), .fi_data (fi_data), .fi_take (fi_take),
+      .busy (fp_busy), .flags (fp_flags),
+      .start_id (fp_start_id), .wb_valid (fp_wb_valid), .wb_id (fp_wb_id), .wb_data (fp_wb_data)
+    );
+  end else begin : g_no_fp
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic unused;
+    assign unused = &{1'b0, a_fp_use, ex0_fp_div, ex0_fp_sqrt, ex0_fp_dbl, ex0_fp_op, ex0_fc, fl_we, fl_rd,
+                      fl_data, fi_take, commit0};
+    /* verilator lint_on UNUSEDSIGNAL */
+    assign {a_fa, a_fb, a_fc, fp_id_wait} = '0;
+    assign {fi_valid, fi_rd, fi_data, fp_busy, fp_flags} = '0;
+    assign {fp_start_id, fp_wb_valid, fp_wb_id, fp_wb_data} = '0;
+  end
+  assign fp_wb_fflags = fp_flags;
+
   // ---- results -------------------------------------------------------------
   logic [63:0] ex0_result, ex0_fwd;
   always_comb begin
@@ -1100,9 +1190,15 @@ module rv64_core
       m1a_pc <= 64'b0; m1a_amo_op <= 5'b0; m1a_raw <= NOP;
       m1b_valid <= 1'b0; m1b_reg_we <= 1'b0; m1b_rd <= 5'd0; m1b_result <= 64'b0;
       m1b_pc <= 64'b0;
+      m1a_fp <= 1'b0; m1a_fi <= 1'b0; m1a_fld <= 1'b0; m1a_fd <= 1'b0; m1a_fid <= 5'd0;
     end else if (!mem_stall) begin
       m1a_valid      <= commit0;
       m1a_reg_we     <= commit0 && ex0_reg_we;
+      m1a_fp         <= commit0 && ex0_fp;
+      m1a_fi         <= commit0 && ex0_fi;
+      m1a_fld        <= commit0 && ex0_fp_we && ex0_mem_re;
+      m1a_fd         <= ex0_fp_we;
+      m1a_fid        <= fp_start_id;
       m1a_mem_re     <= commit0 && ex0_mem_re;
       m1a_mem_we     <= commit0 && ex0_mem_we;
       m1a_fencei     <= commit0 && ex0_fencei;
@@ -1161,29 +1257,32 @@ module rv64_core
   logic [7:0]        dw_strb, du_be;
   logic [63:0]       dw_data, dc_rdata, m2_amo_new;
   logic              m2_next_late, m2_amo_wrote, late_valid, late_ready;
-  logic [11:0]       lk_id, late_id;
+  logic [12:0]       lk_id, late_id;
   logic              lk_retry;
   logic [4:0]        lk_rd;
 
-  // Tag of a load: {PTE read, rd, funct3, addr[2:0]}
+  // Tag of a load: {FP load, PTE read, rd, funct3, addr[2:0]}
   assign lk_rd   = lk_retry ? m2a_rd : m1a_rd;
-  assign lk_id   = lk_retry ? {m2a_ptw, lk_rd, m2a_funct3, m2a_addr_lo}
-                            : {m1a_ptw, lk_rd, m1a_funct3, m1a_result[2:0]};
+  assign lk_id   = lk_retry ? {m2a_fld, m2a_ptw, lk_rd, m2a_funct3, m2a_addr_lo}
+                            : {m1a_fld, m1a_ptw, lk_rd, m1a_funct3, m1a_result[2:0]};
 
   // If something younger that has already committed writes the same register, a
   // late load's data must not: its rd becomes x0. Found while the load is in M2
   // (everything that committed without seeing it in `pend` is in M2 or M1).
-  logic       m2_over;
+  // (f registers: ID never lets two writers of one be on their way.)
+  logic       m2_over, m2_over_fi;
   logic [3:0] lq_over;                             // by load-miss queue entry
   assign m2_over = (m2b_valid && m2b_reg_we && m2b_rd == m2a_rd) ||
                    (m1a_valid && m1a_reg_we && m1a_rd == m2a_rd) ||
-                   (m1b_valid && m1b_reg_we && m1b_rd == m2a_rd);
+                   (m1b_valid && m1b_reg_we && m1b_rd == m2a_rd) || m2_over_fi;
+  // (an FP instruction with a result for that x register: the register stays pending)
+  assign m2_over_fi = m1a_valid && m1a_fi && m1a_rd == m2a_rd;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)       lq_over <= 4'b0;
-    else if (m2_late) lq_over[m2_lid] <= m2_over;
+    else if (m2_late) lq_over[m2_lid] <= m2_over && !m2a_fld;
   end
 
-  rv64_dmem u_dmem (
+  rv64_dmem #(.ID_W(13)) u_dmem (
     .clk          (clk),
     .rst_n        (rst_n),
     .m1_req       ((m1a_valid && (m1a_mem_re || m1a_mem_we)) || m1a_ptw),
@@ -1241,7 +1340,13 @@ module rv64_core
       m2b_valid <= 1'b0; m2b_reg_we <= 1'b0; m2b_rd <= 5'd0; m2b_result <= 64'b0;
       m2b_pc <= 64'b0; m2a_st <= 1'b0; m2a_st_addr <= 32'b0; m2a_st_be <= 8'b0;
       m2a_st_data <= 64'b0;
+      m2a_fp <= 1'b0; m2a_fi <= 1'b0; m2a_fld <= 1'b0; m2a_fd <= 1'b0; m2a_fid <= 5'd0;
     end else if (!mem_stall) begin
+      m2a_fp      <= m1a_fp;
+      m2a_fi      <= m1a_fi;
+      m2a_fld     <= m1a_fld;
+      m2a_fd      <= m1a_fd;
+      m2a_fid     <= m1a_fid;
       m2a_valid   <= m1a_valid;
       m2a_reg_we  <= m1a_reg_we;
       m2a_mem_re  <= m1a_mem_re;
@@ -1288,7 +1393,8 @@ module rv64_core
   // PTE in ld_data, or late if the read missed
   assign ptw_rvalid = (m2a_ptw && !mem_stall && !m2_late) || ptw_late;
 
-  // Late loads: into whichever WB lane has no register write this cycle
+  // Late loads, and FP results for x registers: into whichever WB lane has no
+  // register write this cycle
   logic [63:0] late_val;
   logic [4:0]  late_rd;
   logic        late_reg, take0, take1, m2a_wr, m2b_wr;
@@ -1305,22 +1411,38 @@ module rv64_core
     .rdata      (late_dword),
     .load_data  (late_val)
   );
+  logic        late_fl, m2a_fwr;
+  logic [4:0]  lw_rd;                              // what is written late: a load's data
+  logic [63:0] lw_val;                             // or, if there is none, an FP result
+  assign lw_rd      = late_reg ? late_rd  : fi_rd;
+  assign lw_val     = late_reg ? late_val : fi_data;
+  assign fi_take    = !late_reg && (take0 || take1);
   assign late_rd    = lq_over[late_lid] ? 5'd0 : late_id[10:6];
   assign ptw_late   = late_valid && late_id[11];
-  assign late_reg   = late_valid && !late_id[11];
+  assign late_reg   = late_valid && !late_id[11] && !late_id[12];
+  assign late_fl    = late_valid && late_id[12];
   assign m2a_wr     = m2a_valid && m2a_reg_we && !mem_stall && !m2_late;
   assign m2b_wr     = m2b_valid && m2b_reg_we && !mem_stall;
-  assign take0      = late_reg && !m2a_wr;
-  assign take1      = late_reg &&  m2a_wr && !m2b_wr;
-  assign late_ready = ptw_late || !m2a_wr || !m2b_wr;
+  assign take0      = (late_reg || fi_valid) && !m2a_wr;
+  assign take1      = (late_reg || fi_valid) &&  m2a_wr && !m2b_wr;
+  assign late_ready = ptw_late || (late_fl ? !m2a_fwr : (!m2a_wr || !m2b_wr));
+
+  // FP loads: their own write port. Singles are NaN-boxed
+  logic [63:0] fl_raw;
+  assign m2a_fwr = m2a_valid && m2a_fld && !mem_stall && !m2_late;
+  assign fl_we   = m2a_fwr || late_fl;
+  assign fl_rd   = m2a_fwr ? m2a_rd  : late_id[10:6];
+  assign fl_raw  = m2a_fwr ? ld_data : late_val;
+  assign fl_data = (m2a_fwr ? m2a_funct3[0] : late_id[3]) ? fl_raw : {32'hFFFF_FFFF, fl_raw[31:0]};
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       pend <= 32'b0;
     end else begin
-      if (take0 || take1) pend[late_rd] <= 1'b0;
-      if (m2_late && !m2a_ptw && m2_over)              pend[m2a_rd]  <= 1'b0;
-      if (m2_next_late && !lk_id[11] && lk_rd != 5'd0) pend[lk_rd]   <= 1'b1;   // (wins)
+      if (take0 || take1) pend[lw_rd] <= 1'b0;
+      if (m2_late && !m2a_ptw && !m2a_fld && m2_over && !m2_over_fi)      pend[m2a_rd] <= 1'b0;
+      if (m2_next_late && !lk_id[11] && !lk_id[12] && lk_rd != 5'd0)      pend[lk_rd]  <= 1'b1;   // (wins)
+      if (commit0 && ex0_fi && ex0_rd != 5'd0)                            pend[ex0_rd] <= 1'b1;
     end
   end
 
@@ -1334,24 +1456,32 @@ module rv64_core
       late_wb_valid <= 1'b0; late_wb_lid <= 2'd0; late_wb_data <= 64'b0;
       mw1_pc <= 64'b0; mw0_st <= 1'b0; mw0_st_addr <= 32'b0; mw0_st_be <= 8'b0;
       mw0_st_data <= 64'b0;
+      mw0_fp <= 1'b0; mw0_fi <= 1'b0; mw0_fld <= 1'b0; mw0_fd <= 1'b0; mw0_fid <= 5'd0;
+      mw0_fdata <= 64'b0;
     end else begin
+      mw0_fp     <= m2a_valid && !mem_stall && m2a_fp;
+      mw0_fi     <= m2a_fi;
+      mw0_fld    <= m2a_fwr;
+      mw0_fd     <= m2a_fd;
+      mw0_fid    <= m2a_fid;
+      mw0_fdata  <= fl_data;
       mw0_valid  <= m2a_valid && !mem_stall;
       mw0_reg_we <= m2a_wr || take0;
-      mw0_rd     <= take0 ? late_rd : m2a_rd;
-      mw0_data   <= take0 ? late_val : m2a_data;
+      mw0_rd     <= take0 ? lw_rd  : m2a_rd;
+      mw0_data   <= take0 ? lw_val : m2a_data;
       mw0_own    <= m2a_wr;
       mw0_late   <= m2a_valid && !mem_stall && m2_late;
       mw0_lid    <= m2_lid;
       mw0_lrd    <= m2a_rd;
-      late_wb_valid <= late_reg && late_ready;
+      late_wb_valid <= (late_reg || late_fl) && late_ready;
       late_wb_lid   <= late_lid;
-      late_wb_data  <= late_val;
+      late_wb_data  <= late_fl ? fl_data : late_val;
       mw0_pc     <= m2a_pc;
       mw0_inst   <= m2a_inst;
       mw1_valid  <= m2b_valid && !mem_stall;
       mw1_reg_we <= m2b_wr || take1;
-      mw1_rd     <= take1 ? late_rd : m2b_rd;
-      mw1_data   <= take1 ? late_val : m2b_result;
+      mw1_rd     <= take1 ? lw_rd  : m2b_rd;
+      mw1_data   <= take1 ? lw_val : m2b_result;
       mw1_own    <= m2b_wr;
       mw1_pc     <= m2b_pc;
       mw0_st     <= m2a_st || (m2a_valid && m2_amo_wrote);
@@ -1372,11 +1502,11 @@ module rv64_core
   logic [63:0] n_wbb_val, n_wba_val;
   assign n_m2a_late = m1a_mem_re || m1a_mul;
   assign n_wbb_we   = (m2b_valid && m2b_reg_we) || take1;
-  assign n_wbb_rd   = take1 ? late_rd  : m2b_rd;
-  assign n_wbb_val  = take1 ? late_val : m2b_result;
+  assign n_wbb_rd   = take1 ? lw_rd  : m2b_rd;
+  assign n_wbb_val  = take1 ? lw_val : m2b_result;
   assign n_wba_we   = (m2a_valid && m2a_reg_we && !m2_late) || take0;
-  assign n_wba_rd   = take0 ? late_rd  : m2a_rd;
-  assign n_wba_val  = take0 ? late_val : m2a_data;
+  assign n_wba_rd   = take0 ? lw_rd  : m2a_rd;
+  assign n_wba_val  = take0 ? lw_val : m2a_data;
 
 `define RV_FWD_SOURCES \
     .m1b_we (ex1_valid && ex1_reg_we), .m1b_rd (ex1_rd), .m1b_val (alu1_y),     \
@@ -1402,10 +1532,10 @@ module rv64_core
   // missed load it waits for (`pend`) when that is written back.
   logic snoop;
   assign snoop        = take0 || take1;
-  assign ex0_rs1_keep = (snoop && ex0_rs1 != 5'd0 && late_rd == ex0_rs1) ? late_val : ex0_rs1_val;
-  assign ex0_rs2_keep = (snoop && ex0_rs2 != 5'd0 && late_rd == ex0_rs2) ? late_val : ex0_rs2_val;
-  assign ex1_rs1_keep = (snoop && ex1_rs1 != 5'd0 && late_rd == ex1_rs1) ? late_val : ex1_rs1_val;
-  assign ex1_rs2_keep = (snoop && ex1_rs2 != 5'd0 && late_rd == ex1_rs2) ? late_val : ex1_rs2_val;
+  assign ex0_rs1_keep = (snoop && ex0_rs1 != 5'd0 && lw_rd == ex0_rs1) ? lw_val : ex0_rs1_val;
+  assign ex0_rs2_keep = (snoop && ex0_rs2 != 5'd0 && lw_rd == ex0_rs2) ? lw_val : ex0_rs2_val;
+  assign ex1_rs1_keep = (snoop && ex1_rs1 != 5'd0 && lw_rd == ex1_rs1) ? lw_val : ex1_rs1_val;
+  assign ex1_rs2_keep = (snoop && ex1_rs2 != 5'd0 && lw_rd == ex1_rs2) ? lw_val : ex1_rs2_val;
 
   // ===========================================================================
   // WB
@@ -1421,11 +1551,14 @@ module rv64_core
   assign retire_valid1 = mw1_valid;
   assign retire_pc     = mw0_pc;
   assign retire_inst   = mw0_inst;
-  assign retire_late   = mw0_valid && mw0_late && mw0_lrd != 5'd0;
+  assign retire_late   = mw0_valid && mw0_late && (mw0_lrd != 5'd0 || mw0_fd);
+  assign retire_fp     = mw0_fp;
+  assign retire_fid    = mw0_fid;
   assign retire_lid    = mw0_lid;
-  assign retire_we     = (mw0_valid && mw0_own && wb0_rd != 5'd0) || retire_late;
-  assign retire_rd     = mw0_late ? mw0_lrd : wb0_rd;
-  assign retire_wdata  = wb0_data;
+  assign retire_we     = (mw0_valid && mw0_own && wb0_rd != 5'd0) || retire_late || mw0_fld ||
+                         (mw0_fp && (!mw0_fi || mw0_lrd != 5'd0));
+  assign retire_rd     = (mw0_late || mw0_fld || mw0_fp) ? {mw0_fd, mw0_lrd} : {1'b0, wb0_rd};
+  assign retire_wdata  = mw0_fld ? mw0_fdata : wb0_data;
   assign retire_st     = mw0_valid && mw0_st;
   assign retire_st_addr = mw0_st_addr;
   assign retire_st_be  = mw0_st_be;

@@ -460,7 +460,8 @@ module rv64_fpu
   end
 
   // ================================================ 4: leading 1 to the top
-  logic [3:0]   grp, pos;
+  logic [3:0]   grp, pos;                        // left by 16 * grp + pos
+  logic [1:0]   quarter;
   logic [2:0]   qv;
   logic [163:0]  n1;
   /* verilator lint_off UNUSEDSIGNAL */          // below bit 82: see s4_low_a
@@ -469,18 +470,18 @@ module rv64_fpu
   logic [163:99] n3;
   logic         at_stop, once_more;
   always_comb begin
-    grp      = 4'd0;
-    pos[3:2] = 2'd0;
-    qv       = 3'd0;
+    grp     = 4'd0;
+    quarter = 2'd0;
+    qv      = 3'd0;
     for (int k = 10; k >= 0; k--) begin
       if (s3_grp_any[k]) begin
-        grp      = 4'(k);
-        pos[3:2] = s3_grp_hi[2*k +: 2];
-        qv       = s3_grp_qv[3*k +: 3];
+        grp     = 4'(k);
+        quarter = s3_grp_hi[2*k +: 2];
+        qv      = s3_grp_qv[3*k +: 3];
       end
     end
   end
-  assign pos[1:0]  = qv[2] ? 2'd0 : qv[1] ? 2'd1 : qv[0] ? 2'd2 : 2'd3;
+  assign pos       = {quarter, qv[2] ? 2'd0 : qv[1] ? 2'd1 : qv[0] ? 2'd2 : 2'd3};
   assign n1        = s3_mag << {grp, 4'b0};
   assign n2        = n1 << pos;
   assign at_stop   = !s3_room_big && ({grp, pos} == s3_room);

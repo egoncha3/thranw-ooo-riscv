@@ -1,6 +1,6 @@
 // rv64_rvc_expand.sv - RV64C: expand a 16-bit instruction to its 32-bit form
 //
-// Every RV64C instruction (no F/D: C.FLD/C.FSD/C.FLDSP/C.FSDSP are illegal)
+// Every RV64C instruction (C.FLD/C.FSD/C.FLDSP/C.FSDSP are illegal unless FPU = 1)
 // maps onto one base instruction, so the rest of the core only ever sees
 // 32-bit encodings. RV64-specific forms: C.LD/C.SD/C.LDSP/C.SDSP, C.ADDIW
 // (in place of RV32's C.JAL), C.SUBW/C.ADDW, 6-bit shift amounts.
@@ -8,7 +8,9 @@
 // rejects as illegal. HINT encodings (e.g. C.ADDI x0, C.LI x0, C.SLLI
 // shamt=0) expand to their base-ISA HINTs and execute as no-ops.
 
-module rv64_rvc_expand (
+module rv64_rvc_expand #(
+  parameter logic FPU = 1'b0
+)(
   input  logic [15:0] c,
   output logic [31:0] inst
 );
@@ -17,7 +19,7 @@ module rv64_rvc_expand (
   localparam logic [6:0] O_LUI = 7'b0110111, O_JAL = 7'b1101111, O_JALR = 7'b1100111,
                          O_BR  = 7'b1100011, O_LD  = 7'b0000011, O_ST   = 7'b0100011,
                          O_IMM = 7'b0010011, O_OP  = 7'b0110011, O_IMM32 = 7'b0011011,
-                         O_OP32 = 7'b0111011;
+                         O_OP32 = 7'b0111011, O_FLD = 7'b0000111;
 
   logic [4:0] rd, rs2, rdp, rs1p, rs2p;
   assign rd   = c[11:7];                   // also rs1 for the full-register forms
@@ -91,7 +93,9 @@ module rv64_rvc_expand (
           3'b011: inst = enc_i(uimm_ld, rs1p, 3'b011, rdp, O_LD);   // c.ld
           3'b110: inst = enc_s(uimm_lw, rs2p, rs1p, 3'b010);        // c.sw
           3'b111: inst = enc_s(uimm_ld, rs2p, rs1p, 3'b011);        // c.sd
-          default: ;                                                // FP / reserved
+          3'b001: if (FPU) inst = enc_i(uimm_ld, rs1p, 3'b011, rdp, O_FLD);              // c.fld
+          3'b101: if (FPU) inst = enc_s(uimm_ld, rs2p, rs1p, 3'b011) | 32'h4;            // c.fsd
+          default: ;                                                // reserved
         endcase
       end
 
@@ -161,7 +165,8 @@ module rv64_rvc_expand (
           end
           3'b110: inst = enc_s(uimm_swsp, rs2, 5'd2, 3'b010);                          // c.swsp
           3'b111: inst = enc_s(uimm_sdsp, rs2, 5'd2, 3'b011);                          // c.sdsp
-          default: ;                                                                   // FP
+          3'b001:  if (FPU) inst = enc_i(uimm_ldsp, 5'd2, 3'b011, rd, O_FLD);          // c.fldsp
+          default: if (FPU) inst = enc_s(uimm_sdsp, rs2, 5'd2, 3'b011) | 32'h4;        // c.fsdsp
         endcase
       end
 

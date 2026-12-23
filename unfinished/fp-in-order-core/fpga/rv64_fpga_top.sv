@@ -11,6 +11,7 @@ module rv64_fpga_top #(
   parameter int RAM_WORDS = 8192,                // doublewords: 64 KiB
   parameter     INIT_HEX  = "",
   parameter bit OOO       = 1'b0,                // 1: out-of-order core
+  parameter bit FPU       = 1'b0,                // F and D (in-order core)
   parameter int ROB       = 32                   // its reorder buffer entries
 )(
   input  logic       clk,
@@ -76,7 +77,7 @@ module rv64_fpga_top #(
       .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
     );
   end else begin : g_ino
-    rv64_core u_core (
+    rv64_core #(.FPU(FPU)) u_core (
       .clk (clk), .rst_n (rst_n_i),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
@@ -91,6 +92,7 @@ module rv64_fpga_top #(
       .m_axi_rvalid (rvalid), .m_axi_rready (rready),
       .retire_valid (), .retire_valid1 (), .retire_pc (), .retire_inst (),
       .retire_we (), .retire_rd (), .retire_wdata (), .retire_late (), .retire_lid (),
+      .retire_fp (), .retire_fid (), .fp_wb_valid (), .fp_wb_id (), .fp_wb_data (), .fp_wb_fflags (),
       .late_wb_valid (), .late_wb_lid (), .late_wb_data (), .retire_st (), .retire_st_addr (),
       .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_we1 (), .retire_rd1 (),
       .retire_wdata1 (),

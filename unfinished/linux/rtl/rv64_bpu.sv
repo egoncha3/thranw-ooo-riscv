@@ -50,8 +50,8 @@ module rv64_bpu #(
   parameter bit ENABLE      = 1'b1,
   parameter int BTB_SETS    = 128,          // x 2 ways
   parameter int DIR_ENTRIES = 1024,         // per table and way
-  parameter int GHR_BITS    = 12,           // >= log2(DIR_ENTRIES), 2 x log2(ITT_ENTRIES)
-  parameter int ITT_ENTRIES = 64,
+  parameter int GHR_BITS    = 12,           // >= log2(DIR_ENTRIES), log2(ITT_ENTRIES)
+  parameter int ITT_ENTRIES = 256,          // direct mapped
   parameter int PATH_BITS   = 3,            // history bits per indirect jump
   parameter int RAS_DEPTH   = 4,
   parameter int TAG_W       = 20,
@@ -144,7 +144,8 @@ module rv64_bpu #(
   assign is_link_rs1 = (upd_rs1 == 5'd1) || (upd_rs1 == 5'd5);
   assign is_call     = (upd_jal || upd_jalr) && is_link_rd;
   assign is_ret      = upd_jalr && !is_link_rd && is_link_rs1;
-  assign is_ind      = upd_jalr && !is_ret;
+  // (auipc ra + jalr ra, ra is a direct call: always the same target)
+  assign is_ind      = upd_jalr && !is_ret && !(is_link_rd && upd_rd == upd_rs1);
 
   logic [1:0]          u_kind;
   logic [BTB_IW-1:0]   u_idx;
@@ -191,7 +192,7 @@ module rv64_bpu #(
     logic             btb_c      [BTB_SETS];
     logic [37:0]      btb_target [BTB_SETS];       // target[38:1]
     logic [1:0]       btb_kind   [BTB_SETS];
-    logic             btb_ind    [BTB_SETS];       // jalr, not a return
+    logic             btb_ind    [BTB_SETS];       // indirect jump or call
     logic [1:0]       bim        [DIR_ENTRIES];
     logic [1:0]       gsh        [DIR_ENTRIES];
     logic [1:0]       cho        [DIR_ENTRIES];    // >= 2: believe gshare
@@ -279,9 +280,9 @@ module rv64_bpu #(
   logic [ITT_TW-1:0] p_itag, itg;
   logic [37:0]       itt_t;
   logic              itt_v, itt_hit, ind;
-  assign p_ix    = if_pc[ITT_IW+2:3]  ^ ghr[ITT_IW-1:0]   ^ ghr[2*ITT_IW-1:ITT_IW];
+  assign p_ix    = if_pc[ITT_IW+2:3]  ^ ghr[ITT_IW-1:0]   ^ ITT_IW'(ghr >> ITT_IW);
   assign p_itag  = if_pc[ITT_TW+2:3]  ^ ghr[ITT_TW+1:2];
-  assign u_ix    = upd_pc[ITT_IW+2:3] ^ u_ghr[ITT_IW-1:0] ^ u_ghr[2*ITT_IW-1:ITT_IW];
+  assign u_ix    = upd_pc[ITT_IW+2:3] ^ u_ghr[ITT_IW-1:0] ^ ITT_IW'(u_ghr >> ITT_IW);
   assign itt_v   = itt_valid[p_ix];
   assign itg     = itt_tag[p_ix];
   assign itt_t   = itt_target[p_ix];

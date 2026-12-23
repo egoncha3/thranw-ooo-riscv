@@ -257,7 +257,10 @@ module rv64_ooo_core
     /* verilator lint_off UNUSEDSIGNAL */
     logic       pipe1;
     /* verilator lint_on UNUSEDSIGNAL */
-    rv64_decoder u_dec (
+    rv64_decoder #(.FPU(1'b0)) u_dec (
+      /* verilator lint_off PINCONNECTEMPTY */       // no floating point in this core yet
+      .fp_arith (), .fp_op (), .fp_div (), .fp_sqrt (), .fp_dbl (), .fp_we (), .fp_use (), .fp_rm (),
+      /* verilator lint_on PINCONNECTEMPTY */
       .inst (q_inst[g]), .alu_op (d_aluop[g]), .src_a (d_src_a[g]), .src_b (d_src_b[g]),
       .imm_fmt (fmt), .reg_we (d_reg_we[g]), .wb_sel (wb_sel), .mem_re (d_mem_re[g]),
       .mem_we (d_mem_we[g]), .branch (d_branch[g]), .jal (d_jal[g]), .jalr (d_jalr[g]),
@@ -1204,6 +1207,12 @@ module rv64_ooo_core
     .irq_timer       (irq_timer),
     .irq_external    (irq_external),
     .irq_external_s  (irq_external_s),
+    .fp_flags        (5'd0),
+    .fp_dirty        (1'b0),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .frm_o           (),
+    .fs_off          (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .mtime           (mtime),
     .irq_pending     (irq_pending),
     .irq_cause       (irq_cause),

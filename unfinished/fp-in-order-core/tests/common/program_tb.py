@@ -55,6 +55,11 @@ def fmt_sig_diff(got: list[int], exp: list[int], limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def has_fpu(dut) -> bool:
+    """Is this rv64_soc's core built with F and D?"""
+    return bool(int(dut.core_fpu.value))
+
+
 @cocotb.test()
 async def run_program(dut):
     case = json.loads(open(os.environ["PROGRAM_CASE"]).read())
@@ -106,13 +111,19 @@ async def run_program(dut):
     last_commit = 0
 
     late: dict[int, int] = {}          # late-load number -> index in commits
+    # a core with F and D also logs the FP flags (see commit_check.py)
+    log_fp = want_log and has_fpu(dut)
+    fp_wait: dict[int, int] = {}       # FP result number -> index in commits
+    fp_early: dict[int, tuple[int, int]] = {}      # ... -> (value, flags), if it came first
 
     def log_commits() -> None:
         """Commit trace, oldest first: [pc, inst, rd (-1: none), wdata,
-        store dword address (-1: none), byte enables, data]. Lane 1 holds
-        ALU instructions only (inst 0: not traced)."""
+        store dword address (-1: none), byte enables, data] and, with F and
+        D, the flags raised. Lane 1 holds ALU instructions only (inst 0: not
+        traced)."""
         if not want_log:
             return
+        first = len(commits)
         if int(dut.retire_valid.value):
             st = int(dut.retire_st.value)
             commits.append([int(dut.retire_pc.value), int(dut.retire_inst.value),
@@ -129,8 +140,19 @@ async def run_program(dut):
                             int(dut.retire_wdata1.value),
                             int(dut.retire_st_addr1.value) if st else -1,
                             int(dut.retire_st_be1.value), int(dut.retire_st_data1.value)])
+        if log_fp:
+            for entry in commits[first:]:
+                entry.append(0)
+            if int(dut.retire_valid.value) and int(dut.retire_fp.value):
+                fp_wait[int(dut.retire_fid.value)] = first
+            if int(dut.fp_wb_valid.value):
+                fp_early[int(dut.fp_wb_id.value)] = (int(dut.fp_wb_data.value), int(dut.fp_wb_fflags.value))
+            for number in fp_early.keys() & fp_wait.keys():
+                entry = commits[fp_wait.pop(number)]
+                entry[3], entry[7] = fp_early.pop(number)
         if int(dut.late_wb_valid.value) and int(dut.late_wb_lid.value) in late:
-            commits[late.pop(int(dut.late_wb_lid.value))][3] = int(dut.late_wb_data.value)
+            entry = commits[late.pop(int(dut.late_wb_lid.value))]
+            entry[3] = int(dut.late_wb_data.value)
 
     while cycles < max_cycles:
         await RisingEdge(dut.clk)
