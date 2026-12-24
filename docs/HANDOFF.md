@@ -47,7 +47,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions (`fpga/README.md`): only Vivado can say what the clock is now.
+  earlier versions. **Vivado: 130 MHz in order, 111 MHz out of order** (ZU7EV; `fpga/README.md`).
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
 - 600 injected bugs, all caught, each when its file last changed.

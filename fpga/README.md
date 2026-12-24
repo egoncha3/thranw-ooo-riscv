@@ -34,12 +34,18 @@ stand-ins for Vivado's commands.) The ZU48DR needs a Vivado Enterprise licence, 
 Program gives to academics on request. Without one the script takes a ZU7EV: the same kind of logic at the same
 speed grade, and free. A project for the board itself doesn't exist yet.
 
-First results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the branch `vivado-results`):
+Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the branch `vivado-results`):
 
-| | Clock | LUTs | FF | Slowest path |
-|---|---:|---:|---:|---|
-| In-order | 107.9 MHz (100 asked for) | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register: 9.3 ns, 80% of it wires |
-| Out-of-order, before its two long paths were cut | 38.5 MHz (60 asked for) | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels of logic |
+| | Clock | Asked for | LUTs | FF | Slowest path |
+|---|---:|---:|---:|---:|---|
+| **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
+| the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
+| **Out-of-order** | **111.2 MHz** | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
+| before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
+
+Vivado stops once the target is met, so there may be more in both. Next in the out-of-order core, all within
+0.3 ns: FP divider state -> wakeup -> ready table, load lookup -> multiplier operands, parcel buffer ->
+decode -> rename -> ready bits, load lookup -> D$ write enables.
 
 ## v7, first look
 
@@ -71,7 +77,7 @@ LUTs (38,644 and 9,780 flip-flops). The longest logic path is 5% longer by the s
 About half of that comes with the check in fetch; the estimate itself moves by 1 to 2% with
 unrelated changes. `--jobs breakdown` of the out-of-order core now adds up to 74,700 LUTs.
 
-**The clock with 16 KiB caches is not known.** The in-order core no longer fits the ECP5-85F (125%
+**On the ECP5, the clock with 16 KiB caches is not known.** The in-order core no longer fits the ECP5-85F (125%
 of its logic cells), and a version with 8 KiB caches fills 91% of it, which nextpnr could place but
 not route. What can be said: the longest logic path before placement did not grow (27.8 ns
 estimated, 28.0 before), so the caches are not on it. The version before, with 4 KiB caches, the new
