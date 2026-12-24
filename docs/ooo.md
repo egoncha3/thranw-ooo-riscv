@@ -111,6 +111,11 @@ go somewhere else, and is run again if that was wrong.
 - **Page walks** start once every older store has committed, and read through
   the D$ port and the committed part of the store queue: a page-table entry
   written on a wrong path must never reach the TLB.
+- **TLB misses that needn't walk:** any access may look into the walker's second-level TLB at once (`pt_look`), as that reads no
+  memory. If the page is there, the access finds it in the D-TLB on its next try; if not, it waits for its turn to walk as
+  above. A look never holds the port.
+- **Prefetches** (`rv64_dpf`, README) learn from the loads in the lookup stage, wrong-path ones too: they cost
+  a refill at worst.
 - **Misses** wait in the load-miss queue and write back when their doubleword
   arrives, in any order. Later loads and everything else carry on.
 - **Stores** go to the D$ after commit, in order, from the store queue.
