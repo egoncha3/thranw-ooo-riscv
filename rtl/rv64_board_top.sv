@@ -143,7 +143,7 @@ module rv64_board_top #(
   // trace ports the ARM sees a count and the PC; the logic of the others is removed.
   /* verilator lint_off PINCONNECTEMPTY */
   if (OOO) begin : g_ooo
-    rv64_ooo_core #(.ROB (ROB), .FPU (FPU)) u_core (
+    rv64_ooo_core #(.ROB (ROB), .FPU (FPU), .IC_PF (1)) u_core (
       .clk (clk), .rst_n (core_rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
@@ -165,7 +165,7 @@ module rv64_board_top #(
       .irq_software (msip), .irq_timer (mtip), .irq_external (plic_m), .irq_external_s (plic_s), .mtime (mtime)
     );
   end else begin : g_ino
-    rv64_core #(.FPU(FPU)) u_core (
+    rv64_core #(.FPU(FPU), .IC_PF(1)) u_core (
       .clk (clk), .rst_n (core_rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),

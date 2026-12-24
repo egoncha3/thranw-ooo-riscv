@@ -23,8 +23,8 @@ Both have:
   ([linux/README.md](linux/README.md))
 - a TAGE branch predictor (five tagged tables, up to 200 bits of path history) with an
   8192-entry block-based BTB, a history-indexed table for indirect jumps, and a return stack
-- 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next two
-  lines, the D$ is non-blocking and has a stride prefetcher
+- 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next
+  line or two and the targets of jumps, the D$ is non-blocking and has a stride prefetcher
 - optional second-level cache in block RAM, in front of the memory (`L2_KB`, 0 = none; 512 KiB
   recommended): devices see it too, so software doesn't have to know about it
 - a 64-bit AXI4 master port (32-bit physical addresses)
@@ -95,7 +95,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory order: random loads, stores and atomics to overlapping locations, with late addresses and data | 18 | pass |
 | Memory corner cases (every one must occur), hit under miss, store misses | 4 | pass |
 | Timing checks (IPC, stalls, multiplier, divider, traps, predictor, its reach and its recovery, RVC fetch, instruction page walks) | 25 | pass |
-| Cache checks: capacity, replacement, prefetch, FENCE.I behind the last write | 7 | pass |
+| Cache checks: capacity, replacement, prefetch (next lines and jump targets), FENCE.I behind the last write; second-level I-TLB | 10 | pass |
 | Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost; the copying device itself | 30 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers, tagged tables at work) | 8 | pass |
@@ -240,6 +240,19 @@ L2 size there (4 lines ahead, before the last two rows, out of order, 30 cycles)
 
 The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 36% of the misses are the first touch of a line, about
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
+**Ubuntu's programs** behave differently from the kernel starting. 45 million instructions from the first one in user mode
+on (`FROM=user scripts/measure_ubuntu.sh`; `ls` and `perl` in bash, with the kernel's part), `L2_KB=256`, million cycles:
+
+| | In-order | Out-of-order |
+|---|---:|---:|
+| before | 64.93 | 56.13 |
+| **jump targets and one next line prefetched, second-level I-TLB** | **63.03** | **54.03** |
+| the kernel starting, before / after | 41.15 / 40.70 | 34.52 / 34.12 |
+
+Step by step (the out-of-order core still without its two newest pipeline registers): one next line instead of two
+-0.7% out of order, jump targets from 512 entries another -0.7%, the second-level I-TLB -1.8% (in order -0.9%), 1024 entries -0.5%.
+There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark, the C kernels and
+the branch and memory benchmarks take the same cycles as before: they fit into the I$ and run without translation.
 
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
 30 cycles before each read reaches the bus). "Before": 16 KiB caches, but one write-back at a time
@@ -434,7 +447,11 @@ instruction is known.
 - **I-TLB** (in IF): 8 entries, fully associative, round-robin. It translates
   `pc` for the I$ tag compare (the I$ is indexed by the untranslated
   `pc[11:0]`, so it is VIPT). A permission failure or a non-canonical `pc`
-  pushes a page-fault parcel; a miss pushes a "walk" parcel.
+  pushes a page-fault parcel; a miss in both levels pushes a "walk" parcel.
+- **Second-level I-TLB** (`rv64_itlb2.sv`, in the fetch unit): 128 entries, direct-mapped, in distributed
+  RAM. It is looked at only after a miss in the first, from registers, and costs 4 cycles
+  instead of a walk (18 and more, and out of order the walk waits until it is the oldest).
+  Only finished walks fill it, and every flush empties it.
 - **D-TLB** (in EX, with its own address adder): same structure. EX is the commit
   point, so page faults are precise like every other exception, and M1/M2
   and the D$ only see physical addresses.
@@ -530,6 +547,11 @@ the cache itself.
   until the first beat.
 - **Prefetch:** after each lookup the I$ checks the next two lines of the same page and
   refills what is missing. This works from registers, so it adds nothing to the lookup.
+  With the second-level cache it is one line (`IC_PF`): refills are quick then, and the second one is
+  in the way more often than it helps.
+- **Prefetch of jump targets:** a table of 1024 entries (one block RAM) remembers for each line that
+  missed which line was fetched four lines earlier. When that one comes by again, the line that
+  missed is fetched ahead. It knows nothing of jumps; it learns the order of the lines.
 - **Size:** both caches are looked up with untranslated address bits, so a way is at most
   a page (4 KiB). More than 16 KiB takes more ways.
 - **BIU:** one AXI4 master port with independent reads and writes:

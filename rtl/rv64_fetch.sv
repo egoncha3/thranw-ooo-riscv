@@ -60,6 +60,7 @@ module rv64_fetch
   parameter int          IC_WAYS  = 4,
   parameter int          IC_MSHRS = 4,               // I$ refills in flight
   parameter int          IC_PF    = 2,               // I$ lines prefetched ahead
+  parameter int          ITLB2    = 128,             // second-level I-TLB entries (0: none)
   parameter int          CK_IW    = $clog2(BP_CKPTS), // (derived)
   parameter int          IMW      = $clog2(IC_MSHRS)
 )(
@@ -193,6 +194,18 @@ module rv64_fetch
   logic        itlb_hit, it_r, it_w, it_x, it_u, it_d;
   logic [19:0] itlb_ppn;
 
+  // The small TLB is filled by the walker or from the second level (`fl`)
+  logic        t2_wait, t2_none, t2_hit, fl_v;
+  logic [26:0] t2_vpn, fl_vpn;
+  logic [1:0]  t2_level, fl_level;
+  logic [19:0] t2_ppn, fl_ppn;
+  logic [4:0]  t2_perm, fl_perm;
+  assign fl_v     = itlb_fill || t2_hit;
+  assign fl_vpn   = itlb_fill ? itlb_fill_vpn   : t2_vpn;
+  assign fl_level = itlb_fill ? itlb_fill_level : t2_level;
+  assign fl_ppn   = itlb_fill ? itlb_fill_ppn   : t2_ppn;
+  assign fl_perm  = itlb_fill ? itlb_fill_perm  : t2_perm;
+
   /* verilator lint_off UNUSEDSIGNAL */
   logic it_nc;                                    // (the I$ caches such pages all the same: FENCE.I)
   /* verilator lint_on UNUSEDSIGNAL */
@@ -206,12 +219,12 @@ module rv64_fetch
     .hit        (itlb_hit),
     .ppn        (itlb_ppn),
     .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d), .nc (it_nc),
-    .fill       (itlb_fill),
-    .fill_vpn   (itlb_fill_vpn),
-    .fill_level (itlb_fill_level),
-    .fill_ppn   (itlb_fill_ppn),
-    .fill_r (itlb_fill_perm[0]), .fill_w (itlb_fill_perm[1]), .fill_x (itlb_fill_perm[2]),
-    .fill_u (itlb_fill_perm[3]), .fill_d (itlb_fill_perm[4]), .fill_nc (1'b0)
+    .fill       (fl_v),
+    .fill_vpn   (fl_vpn),
+    .fill_level (fl_level),
+    .fill_ppn   (fl_ppn),
+    .fill_r (fl_perm[0]), .fill_w (fl_perm[1]), .fill_x (fl_perm[2]),
+    .fill_u (fl_perm[3]), .fill_d (fl_perm[4]), .fill_nc (1'b0)
   );
 
   logic        canonical, it_ok;
@@ -235,6 +248,25 @@ module rv64_fetch
   end
   assign f_paddr = itrans ? {itlb_ppn, pc[11:0]} : pc[31:0];
   assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);
+
+  if (ITLB2 != 0) begin : g_itlb2
+    rv64_itlb2 #(.ENTRIES(ITLB2)) u_itlb2 (
+      .clk (clk), .rst_n (rst_n), .flush (itlb_flush),
+      .stop (redirect || fault_hold),
+      .miss (want && f_fault == 2'd3), .vpn (pc[38:12]), .none (t2_none),
+      .hit (t2_hit), .h_vpn (t2_vpn), .h_level (t2_level), .h_ppn (t2_ppn), .h_perm (t2_perm),
+      .fill (itlb_fill), .fill_vpn (itlb_fill_vpn), .fill_level (itlb_fill_level),
+      .fill_ppn (itlb_fill_ppn), .fill_perm (itlb_fill_perm)
+    );
+  end else begin : g_no_itlb2
+    assign t2_none  = 1'b1;
+    assign t2_hit   = 1'b0;
+    assign t2_vpn   = 27'b0;
+    assign t2_level = 2'd0;
+    assign t2_ppn   = 20'b0;
+    assign t2_perm  = 5'b0;
+  end
+  assign t2_wait = (f_fault == 2'd3) && !t2_none;  // no walk before the second level has been asked
 
   rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF)) u_icache (
     .clk        (clk),
@@ -317,7 +349,7 @@ module rv64_fetch
   assign last  = pend  ? 2'd0 :
                  taken ? ((bp_c || straddle) ? bp_off : bp_off + 2'd1) : 2'd3;
   logic       fpush;                              // push a fault parcel
-  assign fpush = want && (f_fault != 2'd0);
+  assign fpush = want && (f_fault != 2'd0) && !t2_wait;
   assign npush = fpush ? 3'd1 : {1'b0, last} - {1'b0, s} + 3'd1;
   assign push  = (want && f_fault == 2'd0 && ic_hit) || fpush;
 

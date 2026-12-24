@@ -1,5 +1,5 @@
 // rv64_icache.sv - instruction cache: 16 KiB, 4-way, 32-byte lines, pseudo-LRU,
-//                   MSHRS refills in flight, next-line prefetch
+//                   MSHRS refills in flight, prefetch of next lines and jump targets
 //
 // Virtually indexed, physically tagged: the set and the 8-byte block within
 // the line come from untranslated address bits (a way is at most 4 KiB, the
@@ -22,6 +22,13 @@
 // what is missing. Registers separate this from the lookup. A prefetch goes
 // before a miss found in the same cycle: that decision is ready earlier.
 //
+// Jump prefetch: jumps lead to lines the above can't know. For each miss, a table
+// (one block RAM) keeps the missing line under the line looked up JUMP_BACK lines
+// earlier. When that one comes by again, the table's line is refilled, if it isn't
+// there: in time, as a refill takes about as long as the lines in between. It is a line
+// that fetch was once allowed to read, so always cacheable RAM. All of this
+// starts from registers, two cycles after the lookup.
+//
 // `invalidate` (FENCE.I) clears every valid bit once no refill is in flight;
 // `inv_busy` is high until it has been applied. Fetch asks for nothing meanwhile
 // (so a lookup needn't check it), and no prefetch starts.
@@ -31,6 +38,8 @@ module rv64_icache #(
   parameter int WAYS     = 4,                    // 2 or 4
   parameter int MSHRS    = 4,                    // refills in flight (2..4)
   parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)
+  parameter int JUMP_ENTRIES = 1024,             // jump prefetch: table entries (0: none)
+  parameter int JUMP_BACK    = 4,                // ... and lines between trigger and miss (>= 2)
   parameter int MW       = $clog2(MSHRS)         // (derived)
 )(
   input  logic         clk,
@@ -72,10 +81,13 @@ module rv64_icache #(
   logic [MSHRS-1:0][3:0]      m_got;             // blocks already written
   logic                       inv_pending;
 
-  // Prefetch candidate: a line `pf_n` after the one looked up last
+  // Prefetch candidate, and where it comes from: the lines after `pf_base`, the line
+  // looked up last, or a jump target
   logic                       pf_v;
   logic [26:0]                pf_line, pf_base;
-  logic [1:0]                 pf_n;
+  logic [2:0]                 pf_n;              // next of the lines after it (0: no lookup yet)
+  logic                       jp_v;              // a jump target waits to be the candidate
+  logic [26:0]                jp_line;
 
   // --------------------------------------------------------------- lookup
   logic [26:0]           line;
@@ -146,7 +158,9 @@ module rv64_icache #(
   assign hit      = (h != '0 || m_early != '0);
 
   // --------------------------------------------------------------- refill
-  logic            start, pf_go, pf_there, free_v;
+  logic            start, pf_go, pf_there, pf_next, free_v;
+  logic            look;                         // a new line is looked up
+  logic [7:0]      pf_seq;                       // place in the page of line pf_n (bit 7: in the next page)
   logic [MW-1:0]   free_id;
   logic [WAYS-1:0] lru, pf_lru, vic, pf_vic;
   always_comb begin
@@ -160,6 +174,9 @@ module rv64_icache #(
   assign pf_go      = pf_v && !pf_there && free_v && pf_same == '0 && !inv_busy;
   assign start      = fetch_req && h == '0 && free_v && m_same == '0 && !pf_go;
   assign miss_event = start;
+  assign look       = fetch_req && (line != pf_base || pf_n == '0);
+  assign pf_next    = !pf_v || pf_there || pf_go;  // done with the candidate
+  assign pf_seq     = {1'b0, pf_base[6:0]} + {5'b0, pf_n};
 
   rv64_plru #(.SETS(SETS), .WAYS(WAYS), .R(2), .T(2)) u_lru (
     .clk (clk), .rst_n (rst_n),
@@ -201,17 +218,81 @@ module rv64_icache #(
         end
       end
 
-      if (fetch_req && (line != pf_base || pf_n == '0)) begin
+      if (look) begin
         pf_base <= line;
         pf_line <= {line[26:7], line[6:0] + 7'd1};
         pf_v    <= (PREFETCH != 0) && line[6:0] != '1;
-        pf_n    <= 2'd1;
-      end else if (pf_v && (pf_there || pf_go)) begin
-        pf_line <= {pf_line[26:7], pf_line[6:0] + 7'd1};
-        pf_v    <= pf_n != 2'(PREFETCH) && pf_line[6:0] != '1;
-        pf_n    <= pf_n + 2'd1;
+        pf_n    <= 3'd2;
+      end else if (pf_next) begin
+        pf_v    <= 1'b0;
+        if (jp_v) begin
+          pf_v    <= 1'b1;
+          pf_line <= jp_line;
+        end else if (pf_n != '0 && pf_n <= 3'(PREFETCH) && !pf_seq[7]) begin
+          pf_v    <= 1'b1;
+          pf_line <= {pf_base[26:7], pf_seq[6:0]};
+          pf_n    <= pf_n + 3'd1;
+        end
       end
     end
+  end
+
+  // -------------------------------------------------------- jump prefetch
+  if (JUMP_ENTRIES != 0) begin : g_jump
+    localparam int JW = $clog2(JUMP_ENTRIES);
+    localparam int JT = 8;                       // tag bits (a wrong match only costs a refill)
+    // {valid, tag, line}. (No no_rw_check: a mixture of two lines might not be in RAM, and is never to be fetched)
+    logic [JT+27:0] tab [JUMP_ENTRIES];
+    logic [27*(JUMP_BACK+1)-1:0] past;           // the last lines looked up, the newest in [26:0]
+    logic [26:0]             src;
+    logic [JW-1:0]           r_i, s_i, w_i;
+    logic [JT-1:0]           r_t, r_tq, s_t;
+    logic [JT+27:0]          rd, w_d;
+    logic                    look_q, look_q2, miss_q, miss_q2, w_v;
+    initial begin
+      for (int i = 0; i < JUMP_ENTRIES; i++) tab[i] = '0;
+      past = '0;
+    end
+    assign src = past[27*JUMP_BACK +: 27];
+    assign r_i = pf_base[JW-1:0] ^ pf_base[2*JW-1:JW];
+    assign s_i = src[JW-1:0]     ^ src[2*JW-1:JW];
+    assign r_t = pf_base[18:11] ^ pf_base[26:19];
+    assign s_t = src[18:11]     ^ src[26:19];
+
+    always_ff @(posedge clk) begin
+      if (look_q) past <= {past[27*JUMP_BACK-1:0], pf_base};
+      rd   <= tab[r_i];
+      r_tq <= r_t;
+      w_i  <= s_i;
+      w_d  <= {1'b1, s_t, past[26:0]};         // (`past` has the missing line two cycles after `start`)
+      if (w_v) tab[w_i] <= w_d;
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        look_q  <= 1'b0;
+        look_q2 <= 1'b0;
+        miss_q  <= 1'b0;
+        miss_q2 <= 1'b0;
+        w_v     <= 1'b0;
+        jp_v    <= 1'b0;
+        jp_line <= '0;
+      end else begin
+        look_q  <= look;
+        look_q2 <= look_q;
+        miss_q  <= start;
+        miss_q2 <= miss_q;
+        w_v     <= miss_q2;
+        if (look_q2 && rd[JT+27] && rd[27 +: JT] == r_tq) begin
+          jp_v    <= 1'b1;
+          jp_line <= rd[26:0];
+        end else if (pf_next && !look) begin
+          jp_v    <= 1'b0;
+        end
+      end
+    end
+  end else begin : g_no_jump
+    assign jp_v    = 1'b0;
+    assign jp_line = '0;
   end
 
 endmodule

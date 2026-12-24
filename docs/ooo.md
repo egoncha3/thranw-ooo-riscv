@@ -140,7 +140,7 @@ go somewhere else, and is run again if that was wrong.
   Nothing is dispatched behind one until it has finished; it executes as the
   only instruction in the machine, with the in-order core's rules. So the CSR
   file and the privilege state never see speculation.
-- An I-TLB miss is such a marker: the walk runs when it is the oldest, then
+- An I-TLB miss (in both levels) is such a marker: the walk runs when it is the oldest, then
   fetch restarts at that instruction.
 
 ## Recovery
@@ -223,8 +223,11 @@ Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
 ## Next steps, not in this version
 
 1. More than four D$ misses in flight, or some kept for loads.
-2. Redirect direct jumps at decode instead of EX: 9% of the mispredicts left on Ubuntu are direct
-   jumps that the BTB doesn't know. (Little to gain: there are only 2 mispredicts per 1000 instructions.)
+2. Redirect jumps that the BTB doesn't know before EX. In 45 million instructions of Ubuntu's programs these are
+   48,000 direct jumps and calls, 18,000 returns and 12,000 backward branches, mostly new code (a BTB four times as big saves
+   only 6% of all mispredicts). Direct jumps alone, from the decode register: about 0.3% of the cycles (an estimate). All of
+   them: 0.7 to 1%, but then the return stack and the branch history have to be put right at decode too.
+   Restoring the whole return stack after a mispredict, not only its top, was measured: 0.04%.
 3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
 4. Clock speed: next a stage between select and register read. `fpga/README.md` lists the

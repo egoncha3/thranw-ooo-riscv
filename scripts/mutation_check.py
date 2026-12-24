@@ -2519,6 +2519,78 @@ MUTATIONS = {
         "rv64_icache.sv",
         "else if (inv_pending && m_v == '0)   inv_pending <= 1'b0;",
         "else if (inv_pending)                inv_pending <= 1'b0;"),
+    "icache_jump_never": (
+        "rv64_icache.sv",
+        'if (look_q2 && rd[JT+27] && rd[27 +: JT] == r_tq) begin', "if (1'b0) begin"),
+    "icache_jump_tag_ignored": (
+        "rv64_icache.sv",
+        'rd[JT+27] && rd[27 +: JT] == r_tq)', 'rd[JT+27])'),
+    "icache_jump_lookup_too_early": (
+        "rv64_icache.sv",
+        'if (look_q2 && rd[JT+27]', 'if (look_q && rd[JT+27]'),
+    "icache_jump_tag_of_the_next_lookup": (
+        "rv64_icache.sv",
+        'rd[27 +: JT] == r_tq) begin', 'rd[27 +: JT] == r_t) begin'),
+    "icache_jump_table_trained_too_early": (
+        "rv64_icache.sv",
+        'w_v     <= miss_q2;', 'w_v     <= miss_q;'),
+    "icache_jump_table_never_trained": (
+        "rv64_icache.sv",
+        'w_v     <= miss_q2;', "w_v     <= 1'b0;"),
+    "icache_jump_trigger_is_the_line_before": (
+        "rv64_icache.sv",
+        'assign src = past[27*JUMP_BACK +: 27];', 'assign src = past[27 +: 27];'),
+    "icache_jump_history_repeats_lines": (
+        "rv64_icache.sv",
+        'if (look_q) past <=', 'past <='),
+    "icache_jump_target_dropped_if_candidate_busy": (
+        "rv64_icache.sv",
+        'end else if (pf_next && !look) begin', 'end else begin'),
+    "icache_jump_target_lost_to_a_new_line": (
+        "rv64_icache.sv",
+        'end else if (pf_next && !look) begin', 'end else if (pf_next) begin'),
+    "icache_jump_target_asked_for_again": (
+        "rv64_icache.sv",
+        "          jp_v    <= 1'b0;\n        end\n      end", '          jp_v    <= jp_v;\n        end\n      end'),
+    "icache_jump_bad_line": (
+        "rv64_icache.sv",
+        'jp_line <= rd[26:0];', "jp_line <= {rd[26:1], 1'b0};"),
+    "icache_prefetch_ignores_page_end": (
+        "rv64_icache.sv",
+        '&& !pf_seq[7]) begin', ') begin'),
+    "icache_prefetch_second_line_missing": (
+        "rv64_icache.sv",
+        "pf_n    <= 3'd2;", "pf_n    <= 3'd7;"),
+    "itlb2_tag_ignored": (
+        "rv64_itlb2.sv",
+        "rd_v && rd_tag == vpn_q[26:IW];", "rd_v;"),
+    "itlb2_empty_entry_hits": (
+        "rv64_itlb2.sv",
+        "assign same  = rd_v && ", "assign same  = "),
+    "itlb2_not_flushed": (
+        "rv64_itlb2.sv",
+        "if (flush)     valid <= '0;", "if (1'b0)      valid <= '0;"),
+    "itlb2_never_filled": (
+        "rv64_itlb2.sv",
+        "else if (fill) valid[", "else if (1'b0) valid["),
+    "itlb2_none_kept_after_redirect": (
+        "rv64_itlb2.sv",
+        "(s2 && !same)) && !stop;", "(s2 && !same));"),
+    "itlb2_lookup_survives_redirect": (
+        "rv64_itlb2.sv",
+        "s2   <= s1 && !stop && !flush;", "s2   <= s1 && !flush;"),
+    "itlb2_compares_too_early": (
+        "rv64_itlb2.sv",
+        "assign hit   = s2 && same;", "assign hit   = s1 && same;"),
+    "itlb2_walk_doesnt_wait": (
+        "rv64_fetch.sv",
+        "assign t2_wait = (f_fault == 2'd3) && !t2_none;", "assign t2_wait = 1'b0;"),
+    "itlb2_level_lost": (
+        "rv64_fetch.sv",
+        "itlb_fill ? itlb_fill_level : t2_level;", "itlb_fill ? itlb_fill_level : 2'd0;"),
+    "itlb2_fills_the_walkers_page": (
+        "rv64_fetch.sv",
+        "itlb_fill ? itlb_fill_vpn   : t2_vpn;", "itlb_fill_vpn;"),
     "biu_icache_beats_shared_between_ids": (
         "rv64_biu.sv",
         "assign i_rbeat      = i_cnt[i_rid];", "assign i_rbeat      = i_cnt[0];"),

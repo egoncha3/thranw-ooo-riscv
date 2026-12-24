@@ -55,7 +55,7 @@ BUILD = HERE / "build"
 
 SHARED = ["rv64_pkg", "rv64_alu", "rv64_imm_gen", "rv64_decoder", "rv64_branch_unit", "rv64_lsu",
           "rv64_mul", "rv64_div", "rv64_csr", "rv64_bpu", "rv64_rvc_expand", "rv64_plru", "rv64_icache",
-          "rv64_dcache", "rv64_dpf", "rv64_tlb", "rv64_pte_perm", "rv64_ptw", "rv64_fetch", "rv64_biu",
+          "rv64_dcache", "rv64_dpf", "rv64_tlb", "rv64_itlb2", "rv64_pte_perm", "rv64_ptw", "rv64_fetch", "rv64_biu",
           "rv64_clint", "rv64_axi_regs", "rv64_axi_xbar", "rv64_l2", "rv64_uart", "rv64_plic"]
 IN_ORDER = ["rv64_regfile", "rv64_forward_unit", "rv64_dmem", "rv64_fpu_pkg", "rv64_fpu_unpack",
             "rv64_fpu_round", "rv64_fpu", "rv64_fdivsqrt", "rv64_fpipe", "rv64_core"]

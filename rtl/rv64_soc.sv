@@ -27,13 +27,13 @@ module rv64_soc #(
   parameter int          IC_KB          = 16,       // caches: 4, 8 or 16 KiB
   parameter int          DC_KB          = 16,
   parameter int          IC_MSHRS       = 4,        // I$ refills in flight
-  parameter int          IC_PF          = 2,        // I$ lines prefetched ahead
   parameter int          DPF            = 4,        // loads in equal steps fetched so many ahead (0: off)
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
   parameter int          ROB            = 32,       // its reorder buffer entries
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
-  parameter int          L2_PF          = 4         // ... lines it prefetches ahead
+  parameter int          L2_PF          = 4,        // ... lines it prefetches ahead
+  parameter int          IC_PF          = (L2_KB != 0) ? 1 : 2  // I$ lines prefetched ahead: fewer if a refill is quick
 )(
   input  logic        clk,
   input  logic        rst_n,

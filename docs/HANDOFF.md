@@ -90,10 +90,11 @@ Verilator comes first on `PATH`.
    (All of this is the start of the kernel. On programs the D$ misses 28.6 times per 1000 instructions; 32 KiB with 8 ways would
    remove 14% of that.) Translation is done for now: bigger 8-entry TLBs (16 + 16) would give another 0.5%, ASIDs nothing, as Linux hardly
    writes `satp` there (45 times in 45 million instructions).
+   I$ misses still leave nothing to decode for about 9% of the out-of-order core's cycles there.
 5. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
    odd and even ROB entries each bank needs one. A register file of their own for f registers.
 6. The predictor is done for now: 2 mispredicts per 1000 instructions of Ubuntu. Left, in thousands (model): direction 54,
-   branches and jumps never seen or forgotten 23, indirect targets 5. Direct jumps redirected at decode would save 7.
+   branches and jumps never seen or forgotten 23, indirect targets 5 (that is the kernel starting; programs have 7 per 1000, see `docs/ooo.md`, next steps).
    Clean-up: the cores still carry an "after" bit for the old predictor (`q_after`, `rec_after`; always 0).
 7. Sstc and hardware A/D updates (Svadu) for Linux.
 
