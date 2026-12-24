@@ -615,6 +615,10 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_axi_xbar.sv`, `rv64_axi_regs.sv` | 1→3 interconnect, AXI→register adapter |
 | `rtl/rv64_l2.sv` | second-level cache in front of the RAM |
 | `rtl/rv64_axi_merge.sv` | 2→1: the core and a device share the RAM |
+| `rtl/rv64_board_top.sv` | everything of ours on the RFSoC 4x2 (`docs/board.md`): core, L2, the ARM's memory window and control registers |
+| `rtl/rv64_axi_split.sv`, `rv64_axi_halt.sv` | any AXI4 burst → pieces within a 32-byte line; stops the core's memory port so that it can be reset |
+| `rtl/rv64_virtio_regs.sv`, `rv64_board_ctl.sv` | virtio-mmio registers seen from both sides; what the ARM sees: run, console, status, virtio |
+| `rtl/rv64_board_sim.sv`, `rv64_axi_slave_check.sv` | the board in simulation; AXI rules for ports where we are the slave |
 | `rtl/rv64_axi_copy.sv` | simulation: a device that copies memory, with an AXI4 master of its own |
 | `rtl/rv64_uart.sv`, `rv64_plic.sv` | 16550-compatible UART (registers and FIFOs), interrupt controller |
 | `linux/` | builds and boots Linux on the simulated SoC |
@@ -624,6 +628,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `docs/ooo.md` | design of the out-of-order core |
 | `docs/HANDOFF.md`, `CLAUDE.md` | setup, status, lessons, next steps; working notes for Claude Code |
 | `fpga/` | synthesizable SoC (AXI BRAM), estimate script, v4 results |
+| `fpga/rfsoc4x2/` | the board: Vivado scripts, the ARM's program, **guide for the first day** |
 | `bench/` | freestanding C benchmarks |
 
 ### SoC memory map
@@ -722,6 +727,10 @@ sets, on the same unhelpful memory as everything else. A model knows every versi
 return the one that was confirmed before the read was sent, or a newer one, never an older one
 than somebody has already seen. `tests/common/l2_monitor.py` counts 34 corner cases that must occur
 and checks each decision. `L2_KB=4` runs every other test with a cache so small that it evicts all the time.
+
+**The board's top.** `tests/unit/test_board.py`: random bursts from the ARM through the memory window (all types and sizes) beside a running
+core, the control and virtio registers against a model, and the core stopped and restarted at random moments. AXI rules are checked on all
+its ports. `test_host.py` and `test_vivado_scripts.py` run the ARM's program and the Vivado scripts as far as that goes without either.
 
 **Out-of-order core.** `tests/common/ooo_monitor.py` is a shadow model of the
 bookkeeping. It follows every dispatch, commit and squash, and checks each
@@ -851,8 +860,8 @@ From v6:
 
 ## Limitations / possible next steps
 
-* Linux boots in simulation (`linux/README.md`). Missing for more: storage and network
-  devices; for speed Sstc and hardware A/D updates (Svadu). No `cbo.zero` (Zicboz).
+* Linux boots in simulation (`linux/README.md`), also with the board's disk and network (`docs/board.md`).
+  Neither has run on the board itself. For speed: Sstc and hardware A/D updates (Svadu). No `cbo.zero` (Zicboz).
 * Floating point: one operation at a time issues, divide and square root are iterative (two
   bits per cycle), and nothing is forwarded from inside the FP pipe.
 * 0 PMP entries (OpenSBI works without them, but warns); no ASIDs; no
