@@ -17,12 +17,13 @@
 # the size, paths.txt the slowest paths. Aim a little higher than what you expect: Vivado stops
 # optimising once the target is met, and an absurd target makes the result worse.
 #
-# Not run yet: written without access to Vivado.
+# Run with Vivado 2025.1 on Windows (ZU7EV): the reports are in fpga/vivado/results/.
 
 if {![info exists argv]} { set argv {} }
 set opt [dict create core ooo fpu 1 mhz 125 part "" effort fast]
-foreach a $argv {
-    if {![regexp {^(\w+)=(.*)$} $a -> k v] || ![dict exists $opt $k]} { error "unknown option $a" }
+# On Windows vivado.bat splits its arguments at "=": core=ooo arrives as two words
+foreach {k v} [split [join $argv =] =] {
+    if {![dict exists $opt $k] || ($v eq "" && $k ne "part")} { error "unknown option or no value: $k=$v" }
     dict set opt $k $v
 }
 dict with opt {}

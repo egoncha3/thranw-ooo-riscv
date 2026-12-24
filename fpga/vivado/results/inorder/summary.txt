@@ -1,0 +1,6 @@
+inorder fpu=1 xczu7ev-ffvc1156-2-e effort=fast: 107.9 MHz (target 100, slack 0.730 ns)
+slowest path: 19 levels of logic, g_ino.u_core/u_dmem/m2_rdata_reg[3]/C -> g_ino.u_core/ex0_rs1_data_reg[33]/D
+CLB LUTs: 46374
+CLB Registers: 11616
+Block RAM Tile: 16
+DSPs: 22
