@@ -4,8 +4,8 @@ in-flight instruction (not just the oldest), as an out-of-order core would do.
 The rest of the suite can't see a wrong recovery or a table that trains wrongly:
 predictions are always checked, so it only costs cycles. Here every prediction output, the
 whole speculative state (history, RAS, checkpoint pointers) and what the last lookups read are
-compared each cycle, and all tables at the end. The sizes come from the design's parameters:
-test_units.py runs it with small tables as well, where everything collides.
+compared each cycle. The sizes come from the design's parameters: test_units.py runs it with small
+tables as well, where everything collides, and with fetch blocks of 8 and 16 bytes (HB halves of 8).
 """
 
 import random
@@ -51,10 +51,12 @@ class Model:
         self.sets, self.bims, self.tages, self.itts = p("BTB_SETS"), p("BIM_ENTRIES"), p("TAGE_ENTRIES"), p("ITT_ENTRIES")
         self.depth, self.ckpts, self.unit, self.tag = p("RAS_DEPTH"), p("CKPTS"), p("STAMP_UNIT"), (1 << p("TAG_W")) - 1
         w = lambda n: n.bit_length() - 1  # noqa: E731
+        self.hb = p("HB")                   # a block's parcels, and where its number begins in a PC
+        self.parcels, self.at = 4 * self.hb, 2 + self.hb
         self.btb_w, self.tage_w, self.itt_w = w(self.sets), w(self.tages), w(self.itts)
-        self.btb = {}                       # (way, index) -> (tag, off, c, target, kind, indirect)
-        self.stamp = Counter()              # (way, index)
-        self.bim = Counter({(b, o): 1 for b in range(self.bims) for o in range(4)})
+        self.btb = {}                       # (2 * half + way, index) -> (tag, off, c, target, kind, indirect)
+        self.stamp = Counter()              # (2 * half + way, index)
+        self.bim = Counter({(b, o): 1 for b in range(self.bims // self.hb) for o in range(self.parcels)})
         self.tage = [{} for _ in LENGTHS]   # (bank, index) -> [tag, parcel bit, counter]
         self.useful = [Counter() for _ in LENGTHS]
         self.itt, self.conf = {}, Counter()  # index -> (tag, target); confidence
@@ -65,15 +67,20 @@ class Model:
         self.pc = None                      # of the group being fetched
         self.known = None                   # what the tables said about it: read as its fetch began
         self.look = None                    # tagged lookup: made by the group before
-        self.older = False                  # way 1 is the one to replace
+        self.older = [False] * self.hb      # per half: way 1 is the one to replace
 
     def state(self):
         return self.phr, self.top, self.cnt, self.ras[self.top]
 
     # ---- lookups
     def ways(self, pc):
-        i = (pc >> 3) % self.sets
-        return i, i ^ (pc >> 3 + self.btb_w) % self.sets
+        """Where the block's entries are, those of each half (one BTB bank each) in two ways."""
+        sets = self.sets // self.hb
+        i = (pc >> self.at) % sets
+        return (i, i ^ (pc >> self.at + self.btb_w) % sets) * self.hb
+
+    def half(self, pc):
+        return pc >> 3 & self.hb - 1
 
     def btag(self, pc):
         return pc >> 3 + self.btb_w & self.tag
@@ -82,7 +89,7 @@ class Model:
         """BTB and bimodal counters, as a new fetch address is taken."""
         self.pc = pc
         self.known = [(self.btb.get((w, i)), self.stamp[w, i]) for w, i in enumerate(self.ways(pc))], \
-                     [self.bim[(pc >> 3) % self.bims, o] for o in range(4)]
+                     [self.bim[(pc >> self.at) % (self.bims // self.hb), o] for o in range(self.parcels)]
 
     def next_look(self):
         """The tagged tables, for the group behind this one."""
@@ -90,31 +97,31 @@ class Model:
         rows = []
         for t, n in enumerate(LENGTHS):
             i = fold(self.pc >> 1, self.tage_w, 3) ^ hist(n, self.tage_w)
-            rows.append((i, hist(n, TT), [tuple(self.tage[t].get((h, i), (0, 0, 0))) for h in (0, 1)],
-                         [self.useful[t][h, i] for h in (0, 1)]))
+            rows.append((i, hist(n, TT), [tuple(self.tage[t].get((h, i), (0, 0, 0))) for h in range(2 * self.hb)],
+                         [self.useful[t][h, i] for h in range(2 * self.hb)]))
         i = fold(self.pc >> 1, self.itt_w, 3) ^ hist(ITT_LENGTH, self.itt_w)
         return rows, (i, hist(ITT_LENGTH, TT), self.itt.get(i), self.conf[i])
 
     def knows(self, look, pc, off):
         """[(table, counter)] that know a branch at this parcel, shortest history first."""
-        t = fold(pc >> 3, TT, 3)
+        t = fold(pc >> self.at, TT, 3)
         return [] if look is None else \
             [(n, e[off >> 1][2]) for n, (_, h, e, _) in enumerate(look[0]) if e[off >> 1][:2] == (t ^ h, off & 1)]
 
     def itt_hit(self, look, pc):
-        return look is not None and look[1][2] is not None and look[1][2][0] == fold(pc >> 3, TT, 3) ^ look[1][1]
+        return look is not None and look[1][2] is not None and look[1][2][0] == fold(pc >> self.at, TT, 3) ^ look[1][1]
 
     def predict(self):
         """(taken, offset, c, target, kind), or None."""
         pc, (ways, bim), known = self.pc, self.known, []
-        for e, _ in ways:
-            if e and e[0] == self.btag(pc) and e[1] >= (pc >> 1) & 3:
-                hits = self.knows(self.look, pc, e[1])
-                if e[4] != BRANCH or (hits[-1][1] >= 4 if hits else bim[e[1]] >= 2):
-                    known.append(e)
+        for x, (e, _) in enumerate(ways):
+            if e and e[0] == self.btag(pc) and (off := 4 * (x // 2) + e[1]) >= (pc >> 1) % self.parcels:
+                hits = self.knows(self.look, pc, off)
+                if e[4] != BRANCH or (hits[-1][1] >= 4 if hits else bim[off] >= 2):
+                    known.append((off, *e[2:]))
         if not known:
             return None
-        _, off, c, target, kind, ind = min(known, key=lambda e: e[1])
+        off, c, target, kind, ind = min(known, key=lambda e: e[0])
         if kind == RET and self.cnt:
             target = self.ras[self.top] << 1
         elif ind and self.itt_hit(self.look, pc):
@@ -157,35 +164,36 @@ class Model:
     # ---- training: from what the group read, not from the tables as they are now
     def train(self, i, miss, seen):
         _, _, (ways, bim), look, older = self.ck[i["ck"]]
-        pc, taken, off = i["pc"], i["taken"], (i["pc"] >> 1) & 3
+        pc, taken, off = i["pc"], i["taken"], (i["pc"] >> 1) % self.parcels
+        ways, first = ways[2 * self.half(pc):][:2], 2 * self.half(pc)
         writes, now = [], (self.clock >> self.unit) & 15
         self.clock += 1
-        me = self.btag(pc), off
+        me = self.btag(pc), off & 3
         found = [w for w in range(2) if ways[w][0] and ways[w][0][:2] == me]
         if i["ind"] and look is not None:
             x, h, _, conf = look[1]
             good = self.itt_hit(look, pc) and not miss
             seen["indirect right" if good else "indirect kept" if conf else "indirect new"] += 1
             if not good and not conf:
-                writes.append((self.itt, x, (fold(pc >> 3, TT, 3) ^ h, i["target"] & ~1)))
+                writes.append((self.itt, x, (fold(pc >> self.at, TT, 3) ^ h, i["target"] & ~1)))
             writes.append((self.conf, x, count(conf, good)))
         if not found and not taken:
             seen["train unknown"] += 1
             return writes
-        way = found[-1] if found else int(older)
+        way = found[-1] if found else int(older[self.half(pc)])
         seen["train known" if found else f"train new way {way}"] += 1
-        writes.append((self.stamp, (way, self.ways(pc)[way]), now))
+        writes.append((self.stamp, (first + way, self.ways(pc)[way]), now))
         if taken:
-            writes.append((self.btb, (way, self.ways(pc)[way]), (*me, i["c"], i["target"] & ~1, i["kind"], i["ind"])))
+            writes.append((self.btb, (first + way, self.ways(pc)[way]), (*me, i["c"], i["target"] & ~1, i["kind"], i["ind"])))
         if i["kind"] != BRANCH:
             return writes
         rnd, bit = self.rnd, self.rnd >> 7 ^ self.rnd >> 5 ^ self.rnd >> 4 ^ self.rnd >> 3
         self.rnd = (self.rnd << 1 | bit & 1) & 255
-        writes.append((self.bim, ((pc >> 3) % self.bims, off), count(bim[off], taken)))
+        writes.append((self.bim, ((pc >> self.at) % (self.bims // self.hb), off), count(bim[off], taken)))
         dirs = [(-1, None, bim[off] >= 2)] + [(t, c, c >= 4) for t, c in self.knows(look, pc, off)]
         t, ctr, d = dirs[-1]
         half = off >> 1
-        entry = lambda t, c: (self.tage[t], (half, look[0][t][0]), (fold(pc >> 3, TT, 3) ^ look[0][t][1], off & 1, c))  # noqa: E731
+        entry = lambda t, c: (self.tage[t], (half, look[0][t][0]), (fold(pc >> self.at, TT, 3) ^ look[0][t][1], off & 1, c))  # noqa: E731
         if t >= 0:
             writes.append(entry(t, count(ctr, taken, 7)))
             seen["tagged entry decides"] += 1
@@ -205,26 +213,25 @@ class Model:
         return writes
 
     def kill(self, pc):
-        return [(self.btb, (w, i), None) for w, i in enumerate(self.ways(pc))]
-
+        return [(self.btb, (w, i), None) for w, i in enumerate(self.ways(pc)) if w // 2 == self.half(pc)]
 
     def read_now(self):
         """What rd_now must show (training works from it): a list of (name, bits, value); None: don't care."""
-        look, (ways, bim) = self.look, self.known
-        rows, (_, _, _, conf) = look if look is not None else ([(0, 0, [(0, 0, 0)] * 2, [0, 0])] * 5, (0, 0, None, None))
-        t = fold(self.pc >> 3, TT, 3)
-        per = lambda f: [f(h, r) for r in rows for h in (0, 1)]  # noqa: E731
+        look, (ways, bim), nb = self.look, self.known, 2 * self.hb
+        rows, (_, _, _, conf) = look if look is not None else ([(0, 0, [(0, 0, 0)] * nb, [0] * nb)] * 5, (0, 0, None, None))
+        t = fold(self.pc >> self.at, TT, 3)
+        per = lambda f: [f(h, r) for r in rows for h in range(nb)]  # noqa: E731
         ages = [((self.clock >> self.unit) - s) & 15 for _, s in ways]
-        self.older = ages[0] < ages[1] or (ages[0] == ages[1] and bool(self.clock & 1))
+        self.older = [a < b or (a == b and bool(self.clock & 1)) for a, b in zip(ages[::2], ages[1::2])]
         join = lambda v, w: sum(x << (w * n) for n, x in enumerate(v))  # noqa: E731
         ok = look is not None
         off = [e[1] if e else 0 for e, _ in ways]
-        return [("offsets", 4, join(off, 2)), ("matches", 2, join([int(bool(e) and e[0] == self.btag(self.pc)) for e, _ in ways], 1)),
-                ("older way", 1, int(self.older)), ("bimodal", 8, join(bim, 2)),
-                ("counters", 30, join(per(lambda h, r: r[2][h][2]), 3) if ok else None),
-                ("useful", 10, join(per(lambda h, r: r[3][h]), 1) if ok else None),
-                ("parcel bits", 10, join(per(lambda h, r: r[2][h][1]), 1) if ok else None),
-                ("tag matches", 10, join(per(lambda h, r: int(r[2][h][0] == t ^ r[1])), 1) if ok else 0),
+        return [("offsets", 2 * nb, join(off, 2)), ("matches", nb, join([int(bool(e) and e[0] == self.btag(self.pc)) for e, _ in ways], 1)),
+                ("older way", self.hb, join([int(o) for o in self.older], 1)), ("bimodal", 2 * self.parcels, join(bim, 2)),
+                ("counters", 15 * nb, join(per(lambda h, r: r[2][h][2]), 3) if ok else None),
+                ("useful", 5 * nb, join(per(lambda h, r: r[3][h]), 1) if ok else None),
+                ("parcel bits", 5 * nb, join(per(lambda h, r: r[2][h][1]), 1) if ok else None),
+                ("tag matches", 5 * nb, join(per(lambda h, r: int(r[2][h][0] == t ^ r[1])), 1) if ok else 0),
                 ("confidence", 2, conf), ("ITT hit", 1, int(self.itt_hit(look, self.pc))), ("looked up", 1, int(ok))]
 
 
@@ -235,9 +242,11 @@ async def checkpoints_vs_model(dut):
     m, seen, rate = Model(dut), Counter(), Counter()
     sets, ckpts = m.sets, m.ckpts
     small = sets < 1024
+    size, parcels = 2 * m.parcels, m.parcels               # of a block: bytes, parcels
+    start = lambda pc: pc & -size  # noqa: E731
     # Few blocks, some sharing BTB sets, so everything collides often
-    blocks = [0x8000_0000 + 8 * b for b in range(12)] + \
-             [0x8000_0000 + 8 * sets * n + 8 * b for n in (1, 2, 3) for b in range(4)] + [0xFFFF_FFC0_0000_0000 + 8 * b for b in range(12, 16)]
+    blocks = [0x8000_0000 + size * b for b in range(12)] + \
+             [0x8000_0000 + 8 * sets * n + size * b for n in (1, 2, 3) for b in range(4)] + [0xFFFF_FFC0_0000_0000 + size * b for b in range(12, 16)]
     # each parcel has a fixed instruction kind, so training converges
     # (parcels 0 and 1 are mostly branches). Every third block has more than its two entries can hold,
     # half of them have no jumps, which would end nearly every group.
@@ -246,9 +255,9 @@ async def checkpoints_vs_model(dut):
     def program():
         kinds = {b + 2 * p: rng.choice([(BRANCH, False)] * (9 if p < 2 else 2) + [(None, False)] +
                                        (jumps if n % 2 else [(None, False)] * 3))
-                 if n % 3 == 0 or p % 2 == n // 3 % 2 else (None, False) for n, b in enumerate(blocks) for p in range(4)}
+                 if n % 3 == 0 or p % 2 == n // 3 % 2 else (None, False) for n, b in enumerate(blocks) for p in range(parcels)}
         # ... and few targets; what a branch does depends on the last ones, on its own count, or on nothing
-        targets = {a: [rng.choice(blocks) + 2 * rng.choice([0, 0, 0, 1, 2, 3]) for _ in range(3)] for a in kinds}
+        targets = {a: [rng.choice(blocks) + 2 * rng.choice([0, 0, 0, *range(1, parcels)]) for _ in range(3)] for a in kinds}
         habit = {a: rng.choice(["path", "path", "path", "path", "count", "random", "often"]) for a in kinds}
         return kinds, targets, habit
 
@@ -292,7 +301,7 @@ async def checkpoints_vs_model(dut):
             kinds, targets, habit = program()
             if small:                       # and most of them useful, which takes long to come about by itself
                 for t in range(len(LENGTHS)):
-                    for h in range(2):
+                    for h in range(parcels // 2):
                         for x in range(m.tages):
                             m.useful[t][h, x] = u = int(rng.random() < 0.8)
                             dut.g_tab[t].g_bank[h].use_[x].value = u
@@ -301,7 +310,7 @@ async def checkpoints_vs_model(dut):
             # quiet phases run the same paths again and again, as programs do: the tagged tables need that
             noise = rng.choice([0, 0, 1])
         dut.if_pc.value = pc
-        kill = rng.choice(blocks) + 2 * rng.randrange(4) if rng.random() < (0.02 if noise else 0.002) else None
+        kill = rng.choice(blocks) + 2 * rng.randrange(parcels) if rng.random() < (0.02 if noise else 0.002) else None
         dut.kill_valid.value, dut.kill_pc.value = kill is not None, kill or 0
         full = m.tail - m.head == ckpts
 
@@ -356,13 +365,13 @@ async def checkpoints_vs_model(dut):
         what = rng.choices(["group", "fault", "2nd half"], [94, 3 * noise, 3])[0]
         follows = what == "group"
         pred = m.predict()
-        link = (pc & ~7) + (2 * pred[1] + (2 if pred[2] else 4) if pred else 0)
+        link = start(pc) + (2 * pred[1] + (2 if pred[2] else 4) if pred else 0)
         # where fetch goes next: mostly where it should
-        nx = rng.choice(blocks) if rng.random() < (0.05 if noise else 0.002) else pred[3] if pred and follows else (pc & ~7) + 8
+        nx = rng.choice(blocks) if rng.random() < (0.05 if noise else 0.002) else pred[3] if pred and follows else start(pc) + size
         if redirect:
-            nx = act["target"] if apply and act["taken"] else (act["pc"] & ~7) + 8
-        if nx & ~7 not in blocks:
-            nx = blocks[(nx >> 3) % len(blocks)]
+            nx = act["target"] if apply and act["taken"] else start(act["pc"]) + size
+        if start(nx) not in blocks:
+            nx = blocks[nx // size % len(blocks)]
         moves = redirect or (fetch and what != "fault")
         dut.alloc.value, dut.spec_valid.value = fetch, fetch and follows
         dut.nx_valid.value, dut.nx_pc.value, dut.nx_group.value = moves, nx, what != "2nd half"
@@ -402,14 +411,14 @@ async def checkpoints_vs_model(dut):
             before, ret = m.phr, m.ras[m.top] << 1
             m.fetch(pred if follows else None, link)
             seen["group " + ("nothing" if not pred else "taken")] += 1
-            for p in range((pc >> 1) & 3, 4):
+            for p in range((pc >> 1) % parcels, parcels):
                 if follows and pred and p > pred[1]:
                     break                   # the group ends at a predicted-taken one
-                a = (pc & ~7) + 2 * p
+                a = start(pc) + 2 * p
                 k, ind = kinds[a]
                 taken, target = outcome(a, before, ret)
                 predicted = follows and pred is not None and p == pred[1]
-                flight.append({"pc": a, "ck": ck, "kind": k, "ind": ind, "c": a >> 1 & 1 or p == 3, "taken": taken,
+                flight.append({"pc": a, "ck": ck, "kind": k, "ind": ind, "c": a >> 1 & 1 or p == parcels - 1, "taken": taken,
                                "target": target, "done": k is None and rng.random() < 0.9,
                                "wrong": taken != predicted or (taken and sext39(target) != pred[3])})
         if moves:

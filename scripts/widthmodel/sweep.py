@@ -6,8 +6,8 @@ traces = sys.argv[1].split(","); common = sys.argv[2:]
 cfg = [l.strip().split(":") for l in sys.stdin if ":" in l]
 def one(a):
     t, c = a
-    extra = ["mem=33"] if "membench" in t or "ubuntu" in t else []
-    extra += ["l2=256"] if "ubuntu" in t else []
+    extra = ["mem=33"] if "membench" in t or "ubuntu" in t or t == "user" else []
+    extra += ["l2=256"] if "ubuntu" in t or t == "user" else []
     o = subprocess.run(["build/widthmodel", f"build/widthmodel_traces/{t}.itr", *extra, *common, *c.split()], capture_output=True, text=True)
     m = re.search(r"cycles\s+(\d+) IPC ([\d.]+)", o.stdout)
     return (int(m[1]), float(m[2])) if m else None

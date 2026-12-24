@@ -36,6 +36,8 @@ module rv64_ooo_iq #(
   parameter int ROB     = 32,
   parameter int ENTRIES = 16,
   parameter int NWK     = 6,
+  parameter int W       = 3,                     // dispatched per cycle, and ports for ALU operations: 2 or 3
+  parameter int NP      = 2 + W,                 // (derived) issue ports
   parameter int NA      = 32,                    // architectural registers
   parameter int RW      = $clog2(ROB),           // (derived)
   parameter int PW      = $clog2(NA + ROB),
@@ -45,23 +47,23 @@ module rv64_ooo_iq #(
   input  logic            rst_n,
   input  logic [RW-1:0]      rob_head,              // for ages
 
-  // Dispatch, up to two
-  input  logic [1:0]      d_valid,
-  input  logic [1:0][RW-1:0] d_rob,
-  input  logic [1:0][1:0] d_cls,
-  input  logic [1:0][2:0] d_kind,                // {FP divide, MUL, DIV}: `p0_wait` applies
-  input  logic [1:0]      d_fast,                // has a result, one cycle after it issues
-  input  logic [1:0]      d_st,                  // store
-  input  logic [1:0]      d_amo,                 // atomic
-  input  logic [1:0]      d_wait,                // load: wait for older store addresses
-  input  logic [1:0][PW-1:0] d_s1,
-  input  logic [1:0][PW-1:0] d_s2,
-  input  logic [1:0][PW-1:0] d_s3,
-  input  logic [1:0]      d_r1,                  // ready already (wakeups of this
-  input  logic [1:0]      d_r2,                  // cycle included)
-  input  logic [1:0]      d_r3,
-  input  logic [1:0][PW-1:0] d_d,                   // destination (p0: none)
-  output logic [1:0]      space,                 // free entries: 0, 1, 2 or more
+  // Dispatch, up to W, slot 0 first
+  input  logic [W-1:0]      d_valid,
+  input  logic [W-1:0][RW-1:0] d_rob,
+  input  logic [W-1:0][1:0] d_cls,
+  input  logic [W-1:0][2:0] d_kind,                // {FP divide, MUL, DIV}: `p0_wait` applies
+  input  logic [W-1:0]      d_fast,                // has a result, one cycle after it issues
+  input  logic [W-1:0]      d_st,                  // store
+  input  logic [W-1:0]      d_amo,                 // atomic
+  input  logic [W-1:0]      d_wait,                // load: wait for older store addresses
+  input  logic [W-1:0][PW-1:0] d_s1,
+  input  logic [W-1:0][PW-1:0] d_s2,
+  input  logic [W-1:0][PW-1:0] d_s3,
+  input  logic [W-1:0]      d_r1,                  // ready already (wakeups of this
+  input  logic [W-1:0]      d_r2,                  // cycle included)
+  input  logic [W-1:0]      d_r3,
+  input  logic [W-1:0][PW-1:0] d_d,                   // destination (p0: none)
+  output logic [1:0]      space,                 // free entries: 0, 1, 2, 3 or more (up to W)
 
   // Wakeup
   input  logic [NWK-1:0]      wk_v,
@@ -72,20 +74,20 @@ module rv64_ooo_iq #(
   input  logic [PW-1:0]       ln_tag,
   input  logic                ln_hold,           // the one that is there stays (never both)
 
-  // Issue: port 0 (ALU, P0), port 1 (ALU), port 2 (MEM), port 3 (store data)
+  // Issue: port 0 (ALU, P0), port 1 (ALU), port 2 (MEM), port 3 (store data), port 4 (ALU)
   input  logic [2:0]      p0_wait,               // by d_kind: port 0 can't take these now
   input  logic            mem_ok,                // the AGU can take one
-  output logic [3:0]      i_valid,
-  output logic [3:0][RW-1:0] i_rob,
-  output logic [3:0][PW-1:0] i_s1,
-  output logic [3:0][PW-1:0] i_s2,
-  output logic [3:0]      i_s1_ld,
-  output logic [3:0]      i_s2_ld,
+  output logic [NP-1:0]      i_valid,
+  output logic [NP-1:0][RW-1:0] i_rob,
+  output logic [NP-1:0][PW-1:0] i_s1,
+  output logic [NP-1:0][PW-1:0] i_s2,
+  output logic [NP-1:0]      i_s1_ld,
+  output logic [NP-1:0]      i_s2_ld,
   output logic [PW-1:0]   i_s3,                  // port 0 only
   output logic            i_s3_ld,
-  output logic [3:0][PW-1:0] i_d,
+  output logic [NP-1:0][PW-1:0] i_d,
   output logic [EW-1:0]   i_ix,                  // port 2: entry number, for the answer
-  output logic [1:0]      i_wk,                  // ports 0 and 1: wakes up what needs i_d
+  output logic [W-1:0]    i_wk,                  // ports 0, 1 and 4: wakes up what needs i_d
 
   // Answers of the load/store unit: from the AGU and from the lookup stage
   input  logic            ag_done,
@@ -118,7 +120,7 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]      ho, hd;               // held until oldest / until some store data
   logic [ENTRIES-1:0]      l1, l2, l3;           // source is the load in the lookup stage
   logic [ENTRIES-1:0][ENTRIES-1:0] older;        // [g][h]: h was there before g
-  logic [1:0][ENTRIES-1:0] take;                 // entries for dispatch slots 0 and 1
+  logic [W-1:0][ENTRIES-1:0] take;               // entries for the dispatch slots
 
   // ------------------------------------------------------ per-entry status
   logic [ENTRIES-1:0]      ok1, ok2, ok3, ready; // these count the load in lookup
@@ -171,9 +173,9 @@ module rv64_ooo_iq #(
   // --------------------------------------------------------------- select
   // The oldest of each group is the one with no older one in it. The choice stays one-hot
   // up to the reads.
-  // a1 / a2: oldest and second oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
+  // a1 / a2 / a3: oldest, second and third oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
   logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
-  logic [ENTRIES-1:0]              a1, a2, bo, mo, so;
+  logic [ENTRIES-1:0]              a1, a2, a3, al, bo, mo, so;
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
     logic [ENTRIES-1:0] ahead;                             // ready ALU ops before this one
     assign alu[g] = ready[g] && (cls[g] == CLS_ALU);
@@ -183,17 +185,29 @@ module rv64_ooo_iq #(
     assign ahead  = alu & older[g];
     assign a1[g]  = alu[g] && (ahead == '0);
     assign a2[g]  = alu[g] && (ahead != '0) && ((ahead & (ahead - 1'b1)) == '0);  // exactly one
+    if (W == 3) begin : g_a3                               // exactly two
+      logic [ENTRIES-1:0] a_rest;                          // without the first (by number) of them
+      assign a_rest = ahead & (ahead - 1'b1);
+      assign a3[g]  = alu[g] && (a_rest != '0) && ((a_rest & (a_rest - 1'b1)) == '0);
+    end else begin : g_no_a3
+      assign a3[g]  = 1'b0;
+    end
     assign bo[g]  = own[g] && ((own & older[g]) == '0);
     assign mo[g]  = may[g] && ((may & older[g]) == '0);
     assign so[g]  = sdt[g] && ((sdt & older[g]) == '0);
   end
 
-  logic [3:0]              pk_v, pk_ok;
-  logic [3:0][ENTRIES-1:0] pk;                             // one-hot, or nothing
-  assign pk_v = {sdt != '0, (may != '0) && mem_ok, alu != '0, (own != '0) || (a2 != '0)};
-  assign pk   = {so,        mo,                    a1,        (own != '0) ? bo : a2};
+  logic [NP-1:0]              pk_v, pk_ok;
+  logic [NP-1:0][ENTRIES-1:0] pk;                          // one-hot, or nothing
+  assign al        = (W == 3) ? a3 : a2;                   // the youngest that still gets a port: port 0, if that is free
+  assign pk_v[3:0] = {sdt != '0, (may != '0) && mem_ok, alu != '0, (own != '0) || (al != '0)};
+  assign pk[3:0]   = {so,        mo,                    a1,        (own != '0) ? bo : al};
+  if (W == 3) begin : g_p4
+    assign pk_v[4] = (a2 != '0);
+    assign pk[4]   = a2;
+  end
 
-  for (genvar p = 0; p < 4; p++) begin : g_port
+  for (genvar p = 0; p < NP; p++) begin : g_port
     logic [ENTRIES-1:0] ix;
     logic [RW-1:0]      q_rob;
     logic [PW-1:0]      q_s1, q_s2, q_d;
@@ -234,7 +248,10 @@ module rv64_ooo_iq #(
     end
   end
   assign i_s3_ld = ((pk[0] & r3) == '0);
-  assign i_wk    = {i_valid[1] && (pk[1] & fast) != '0, i_valid[0] && (pk[0] & fast) != '0};
+  assign i_wk[1:0] = {i_valid[1] && (pk[1] & fast) != '0, i_valid[0] && (pk[0] & fast) != '0};
+  if (W == 3) begin : g_wk4
+    assign i_wk[2] = i_valid[4] && (pk[4] & fast) != '0;
+  end
 
   // ---------------------------------------------------------------- leave
   // ALU and P0 at issue, loads and atomics when done, stores when both halves are
@@ -247,41 +264,44 @@ module rv64_ooo_iq #(
     gone = st & ad_n & dd_n;
     if (i_valid[0]) gone = gone | pk[0];
     if (i_valid[1]) gone = gone | pk[1];
+    if (i_valid[NP-1] && W == 3) gone = gone | pk[NP-1];
     if (ag_done && !st[ag_ix]) gone[ag_ix] = 1'b1;
     if (lk_done)               gone[lk_ix] = 1'b1;
   end
 
   // ------------------------------------------------------------- allocate
-  logic [EW-1:0] f0, f1;
+  logic [W-1:0][ENTRIES-1:0] fr;                 // the first W free entries, one-hot
   always_comb begin
-    space = 2'd0; f0 = '0; f1 = '0;
+    space = 2'd0;
+    fr    = '0;
     for (int i = 0; i < ENTRIES; i++)
-      if (!v[i]) begin
-        if (space == 2'd0)      begin f0 = EW'(i); space = 2'd1; end
-        else if (space == 2'd1) begin f1 = EW'(i); space = 2'd2; end
+      if (!v[i] && space != 2'(W)) begin
+        for (int k = 0; k < W; k++) if (space == 2'(k)) fr[k][i] = 1'b1;
+        space = space + 2'd1;
       end
   end
 
   // Sources that are the load in the lookup stage next cycle
-  logic [1:0] dl1, dl2, dl3;
-  for (genvar k = 0; k < 2; k++) begin : g_dl
+  logic [W-1:0] dl1, dl2, dl3;
+  for (genvar k = 0; k < W; k++) begin : g_dl
     assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);
     assign dl2[k] = ln_go ? (ln_tag == d_s2[k]) : (ln_hold && ld_tag == d_s2[k]);
     assign dl3[k] = ln_go ? (ln_tag == d_s3[k]) : (ln_hold && ld_tag == d_s3[k]);
   end
 
-  // slot 1 takes the first free entry if slot 0 needs none
-  logic [1:0][EW-1:0] al;
-  assign al = {d_valid[0] ? f1 : f0, f0};
-  for (genvar g = 0; g < ENTRIES; g++) begin : g_take
-    assign take[0][g] = d_valid[0] && (al[0] == EW'(g));
-    assign take[1][g] = d_valid[1] && (al[1] == EW'(g));
-    // A new entry comes after all that are there, slot 1's also after slot 0's
-    always_ff @(posedge clk or negedge rst_n) begin
-      if (!rst_n)          older[g] <= '0;
-      else if (take[0][g]) older[g] <= v;
-      else if (take[1][g]) older[g] <= v | take[0];
-      else                 older[g] <= older[g] & ~(take[0] | take[1]);
+  // Slot k takes the k-th free entry (none is valid without those before it). A new entry comes
+  // after all that are there and after those of the slots before its own
+  logic [W-1:0][ENTRIES-1:0] there;              // ... all those, for each slot
+  for (genvar k = 0; k < W; k++) begin : g_take
+    assign take[k] = fr[k] & {ENTRIES{d_valid[k]}};
+    if (k == 0) begin : g_f assign there[k] = v; end
+    else        begin : g_l assign there[k] = there[k-1] | take[k-1]; end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) older <= '0;
+    else for (int g = 0; g < ENTRIES; g++) begin
+      older[g] <= older[g] & ~(there[W-1] & ~v) & ~take[W-1];
+      for (int k = 0; k < W; k++) if (take[k][g]) older[g] <= there[k];
     end
   end
 
@@ -305,7 +325,7 @@ module rv64_ooo_iq #(
       if (i_valid[2])    fl        <= fl | mo;
       if (ag_retry_old)  begin fl[ag_ix] <= 1'b0; ho[ag_ix] <= 1'b1; end
       if (lk_retry_data) begin fl[lk_ix] <= 1'b0; hd[lk_ix] <= !st_data; end
-      for (int k = 0; k < 2; k++) begin
+      for (int k = 0; k < W; k++) begin
         for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
           if (take[k][i]) begin
             v[i]   <= 1'b1;     rob[i] <= d_rob[k]; cls[i] <= d_cls[k];

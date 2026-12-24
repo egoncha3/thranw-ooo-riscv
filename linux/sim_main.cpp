@@ -99,6 +99,7 @@ int main(int argc, char** argv) {
         top->clk = 1; top->eval(); cyc++;
         if (top->retire_valid) { insts++; last = cyc; hist[h++ & 15] = top->retire_pc; trace.commit(top->retire_pc, top->retire_inst); }
         if (top->retire_valid1) { insts++; trace.commit(top->retire_pc1, top->retire_inst1); }
+        if (top->retire_valid2) { insts++; trace.commit(top->retire_pc2, top->retire_inst2); }
         if (top->trap_valid) trace.trap(top->trap_pc);
 #ifdef ITRACE
         itrace.cycle(top, cyc);

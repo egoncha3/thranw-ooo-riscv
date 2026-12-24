@@ -30,6 +30,7 @@ module rv64_soc #(
   parameter int          IC_PF          = 2,        // I$ lines prefetched ahead
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
   parameter int          ROB            = 32,       // its reorder buffer entries
+  parameter int          WIDTH          = OOO ? 3 : 2,   // instructions per cycle (out-of-order: 2 or 3)
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
   parameter int          L2_PF          = 2         // ... lines it prefetches ahead
@@ -84,6 +85,17 @@ module rv64_soc #(
   output logic [31:0] retire_st_addr1,
   output logic [7:0]  retire_st_be1,
   output logic [63:0] retire_st_data1,
+  output logic        retire_valid2,       // lane 2 (3-wide out-of-order core only)
+  output logic [63:0] retire_pc2,
+  output logic [31:0] retire_inst2,
+  output logic        retire_we2,
+  output logic [5:0]  retire_rd2,
+  output logic [4:0]  retire_fflags2,
+  output logic [63:0] retire_wdata2,
+  output logic        retire_st2,
+  output logic [31:0] retire_st_addr2,
+  output logic [7:0]  retire_st_be2,
+  output logic [63:0] retire_st_data2,
   output logic        trap_valid,
   output logic [63:0] trap_cause,
   output logic [63:0] trap_pc,
@@ -120,7 +132,7 @@ module rv64_soc #(
 
   // The core: in-order (rv64_core) or out-of-order (rv64_ooo_core)
   if (OOO) begin : g_ooo
-    rv64_ooo_core #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .FPU(FPU),
+    rv64_ooo_core #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .W(WIDTH), .FPU(FPU),
                     .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_core (
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
@@ -143,6 +155,9 @@ module rv64_soc #(
       .retire_rd1 (retire_rd1), .retire_wdata1 (retire_wdata1),
       .retire_inst1 (retire_inst1), .retire_st1 (retire_st1), .retire_st_addr1 (retire_st_addr1),
       .retire_st_be1 (retire_st_be1), .retire_st_data1 (retire_st_data1),
+      .retire_valid2 (retire_valid2), .retire_pc2 (retire_pc2), .retire_inst2 (retire_inst2), .retire_we2 (retire_we2),
+      .retire_rd2 (retire_rd2), .retire_fflags2 (retire_fflags2), .retire_wdata2 (retire_wdata2), .retire_st2 (retire_st2),
+      .retire_st_addr2 (retire_st_addr2), .retire_st_be2 (retire_st_be2), .retire_st_data2 (retire_st_data2),
       .trap_valid (trap_valid), .trap_cause (trap_cause), .trap_pc (trap_pc),
       .trap_instret (trap_instret), .bp_mispredict (bp_mispredict),
       .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1] || plic_m),
@@ -194,6 +209,8 @@ module rv64_soc #(
     assign retire_st_addr1 = 32'b0;
     assign retire_st_be1   = 8'b0;
     assign retire_st_data1 = 64'b0;
+    assign {retire_valid2, retire_pc2, retire_inst2, retire_we2, retire_rd2, retire_fflags2,
+            retire_wdata2, retire_st2, retire_st_addr2, retire_st_be2, retire_st_data2} = '0;
   end
 
   rv64_axi_check u_axi_check (

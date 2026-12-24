@@ -72,6 +72,7 @@ public:
         unsigned h = r->rv64_soc__DOT__g_ooo__DOT__u_core__DOT__rob_head & (ROBN - 1);
         if (t->retire_valid)  commit(cyc, h, t->retire_pc, t->retire_inst, t->retire_we, t->retire_rd, t->retire_wdata);
         if (t->retire_valid1) commit(cyc, (h + 1) & (ROBN - 1), t->retire_pc1, t->retire_inst1, t->retire_we1, t->retire_rd1, t->retire_wdata1);
+        if (t->retire_valid2) commit(cyc, (h + 2) & (ROBN - 1), t->retire_pc2, t->retire_inst2, t->retire_we2, t->retire_rd2, t->retire_wdata2);
         if (r->rv64_soc__DOT__g_ooo__DOT__u_core__DOT__kill) {               // (what is squashed may have been a mispredict, too)
             unsigned k = r->rv64_soc__DOT__g_ooo__DOT__u_core__DOT__kill_rob; miss[k] = true;
             for (k = (k + 1) & (ROBN - 1); k != h; k = (k + 1) & (ROBN - 1)) miss[k] = false;
