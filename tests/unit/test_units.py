@@ -40,3 +40,28 @@ def test_rvc_expand_with_fp():
     """The same exhaustive check with the compressed FP loads and stores."""
     sim.run_test("rv64_rvc_expand", "tb_rvc", sim.BUILD / "unit" / "rv64_rvc_expand_fp",
                  extra_env={"RVC_FPU": "1"}, params=(("FPU", 1),))
+
+
+L2_RUNS = {                                 # (cache, memory latency: random up to, fixed; what can't happen)
+    "slow": (dict(L2_KB=1), 0, 30, []),
+    "random": (dict(L2_KB=4), 6, 0, ["miss waits: no free MSHR"]),
+    "both": (dict(L2_KB=1), 15, 20, []),
+    "8ways": (dict(L2_KB=4, L2_WAYS=8), 3, 25, ["prefetch dropped", "read takes over a prefetch"]),
+    "fast": (dict(L2_KB=1, L2_PF=0), 0, 0, ["prefetch starts", "prefetch: line already there", "prefetch dropped", "read takes over a prefetch",
+                                            "miss waits: write-back queue full", "miss waits: no free MSHR"]),
+    "none": (dict(L2_KB=0), 6, 10, []),
+}
+
+
+@pytest.mark.parametrize("name", L2_RUNS)
+def test_l2(name):
+    """Random traffic of a core and a device through the second-level cache, against a model."""
+    params, maxlat, minlat, never = L2_RUNS[name]
+    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / f"l2_{name}", test_filter="l2_random", params=tuple(params.items()),
+                 plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"], extra_env={"TB_L2_CASES": ";".join(never)})
+
+
+def test_l2_timing():
+    """What a hit and a miss cost."""
+    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_timing", test_filter="l2_timing", params=(("L2_KB", 4), ("L2_PF", 0)),
+                 plusargs=["+mem_maxlat=0", "+mem_minlat=30"])

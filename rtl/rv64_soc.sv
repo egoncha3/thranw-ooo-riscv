@@ -29,7 +29,10 @@ module rv64_soc #(
   parameter int          IC_MSHRS       = 4,        // I$ refills in flight
   parameter int          IC_PF          = 2,        // I$ lines prefetched ahead
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
-  parameter int          ROB            = 32        // its reorder buffer entries
+  parameter int          ROB            = 32,       // its reorder buffer entries
+  parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
+  parameter int          L2_WAYS        = 4,
+  parameter int          L2_PF          = 1         // ... does it prefetch?
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -250,17 +253,104 @@ module rv64_soc #(
   logic [31:0] dma_src, dma_dst;
   logic        dma_busy;
 
+  // The copying device: a master of its own, beside the core
+  logic [31:0] v_awaddr, v_araddr;
+  logic [63:0] v_wdata;
+  logic [7:0]  v_awlen, v_arlen, v_wstrb;
+  logic        v_awvalid, v_awready, v_wlast, v_wvalid, v_wready, v_bvalid, v_bready;
+  logic [3:0]  v_arid;
+  logic        v_arvalid, v_arready, v_rvalid, v_rready;
+  logic        dma_go;
+  assign dma_go = t_we && t_dma && t_addr[4:3] == 2'd2;
+
+  rv64_axi_copy u_copy (
+    .clk (clk), .rst_n (rst_n), .go (dma_go), .src (dma_src), .dst (dma_dst), .n (t_wdata[15:0]), .busy (dma_busy),
+    .m_awaddr (v_awaddr), .m_awlen (v_awlen), .m_awvalid (v_awvalid), .m_awready (v_awready),
+    .m_wdata (v_wdata), .m_wstrb (v_wstrb), .m_wlast (v_wlast), .m_wvalid (v_wvalid), .m_wready (v_wready),
+    .m_bvalid (v_bvalid), .m_bready (v_bready),
+    .m_arid (v_arid), .m_araddr (v_araddr), .m_arlen (v_arlen), .m_arvalid (v_arvalid), .m_arready (v_arready),
+    .m_rdata (s_rdata[0]), .m_rlast (s_rlast[0]), .m_rvalid (v_rvalid), .m_rready (v_rready)
+  );
+
+  rv64_axi_check u_copy_check (
+    .clk (clk), .rst_n (rst_n),
+    .awaddr (v_awaddr), .awlen (v_awlen), .awsize (3'd3), .awvalid (v_awvalid), .awready (v_awready),
+    .wdata (v_wdata), .wstrb (v_wstrb), .wlast (v_wlast), .wvalid (v_wvalid), .wready (v_wready),
+    .bvalid (v_bvalid), .bready (v_bready),
+    .arid (v_arid), .araddr (v_araddr), .arlen (v_arlen), .arsize (3'd3), .arvalid (v_arvalid), .arready (v_arready),
+    .rid (s_rid[0]), .rlast (s_rlast[0]), .rvalid (v_rvalid), .rready (v_rready)
+  );
+
+  // x_: what reaches the RAM, from both. y_: what reaches the memory behind the second-level cache
+  logic [31:0] x_awaddr, x_araddr, y_awaddr, y_araddr;
+  logic [63:0] x_wdata, y_wdata, y_rdata;
+  logic [7:0]  x_awlen, x_arlen, x_wstrb, y_awlen, y_arlen, y_wstrb;
+  logic        x_awvalid, x_awready, x_wlast, x_wvalid, x_wready, x_bvalid, x_bready;
+  logic        x_arvalid, x_arready, x_rvalid, x_rready;
+  logic        y_awvalid, y_awready, y_wlast, y_wvalid, y_wready, y_bvalid, y_bready;
+  logic        y_arvalid, y_arready, y_rvalid, y_rready, y_rlast;
+  logic [3:0]  x_arid, y_arid, y_rid;
+  logic [1:0]  y_bresp, y_rresp;
+
+  rv64_axi_merge u_merge (
+    .clk (clk), .rst_n (rst_n),
+    .s_awaddr ({v_awaddr, s_awaddr[0]}), .s_awlen ({v_awlen, s_awlen[0]}),
+    .s_awvalid ({v_awvalid, s_awvalid[0]}), .s_awready ({v_awready, s_awready[0]}),
+    .s_wdata ({v_wdata, s_wdata[0]}), .s_wstrb ({v_wstrb, s_wstrb[0]}), .s_wlast ({v_wlast, s_wlast[0]}),
+    .s_wvalid ({v_wvalid, s_wvalid[0]}), .s_wready ({v_wready, s_wready[0]}),
+    .s_bvalid ({v_bvalid, s_bvalid[0]}), .s_bready ({v_bready, s_bready[0]}),
+    .s_arid ({v_arid, s_arid[0]}), .s_araddr ({v_araddr, s_araddr[0]}), .s_arlen ({v_arlen, s_arlen[0]}),
+    .s_arvalid ({v_arvalid, s_arvalid[0]}), .s_arready ({v_arready, s_arready[0]}),
+    .s_rvalid ({v_rvalid, s_rvalid[0]}), .s_rready ({v_rready, s_rready[0]}),
+    .m_awaddr (x_awaddr), .m_awlen (x_awlen), .m_awvalid (x_awvalid), .m_awready (x_awready),
+    .m_wdata (x_wdata), .m_wstrb (x_wstrb), .m_wlast (x_wlast), .m_wvalid (x_wvalid), .m_wready (x_wready),
+    .m_bvalid (x_bvalid), .m_bready (x_bready),
+    .m_arid (x_arid), .m_araddr (x_araddr), .m_arlen (x_arlen), .m_arvalid (x_arvalid), .m_arready (x_arready),
+    .m_rid (s_rid[0]), .m_rvalid (x_rvalid), .m_rready (x_rready)
+  );
+
+  if (L2_KB != 0) begin : g_l2
+    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .PREFETCH (L2_PF != 0)) u_l2 (
+      .clk (clk), .rst_n (rst_n),
+      .s_awaddr (x_awaddr), .s_awlen (x_awlen), .s_awvalid (x_awvalid), .s_awready (x_awready),
+      .s_wdata (x_wdata), .s_wstrb (x_wstrb), .s_wlast (x_wlast), .s_wvalid (x_wvalid), .s_wready (x_wready),
+      .s_bresp (s_bresp[0]), .s_bvalid (x_bvalid), .s_bready (x_bready),
+      .s_arid (x_arid), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
+      .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]), .s_rlast (s_rlast[0]),
+      .s_rvalid (x_rvalid), .s_rready (x_rready),
+      .m_awaddr (y_awaddr), .m_awlen (y_awlen), .m_awvalid (y_awvalid), .m_awready (y_awready),
+      .m_wdata (y_wdata), .m_wstrb (y_wstrb), .m_wlast (y_wlast), .m_wvalid (y_wvalid), .m_wready (y_wready),
+      .m_bvalid (y_bvalid), .m_bready (y_bready),
+      .m_arid (y_arid), .m_araddr (y_araddr), .m_arlen (y_arlen), .m_arvalid (y_arvalid), .m_arready (y_arready),
+      .m_rid (y_rid), .m_rdata (y_rdata), .m_rvalid (y_rvalid), .m_rready (y_rready)
+    );
+    rv64_axi_check u_mem_check (
+      .clk (clk), .rst_n (rst_n),
+      .awaddr (y_awaddr), .awlen (y_awlen), .awsize (3'd3), .awvalid (y_awvalid), .awready (y_awready),
+      .wdata (y_wdata), .wstrb (y_wstrb), .wlast (y_wlast), .wvalid (y_wvalid), .wready (y_wready),
+      .bvalid (y_bvalid), .bready (y_bready),
+      .arid (y_arid), .araddr (y_araddr), .arlen (y_arlen), .arsize (3'd3), .arvalid (y_arvalid), .arready (y_arready),
+      .rid (y_rid), .rlast (y_rlast), .rvalid (y_rvalid), .rready (y_rready)
+    );
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [3:0] unused;
+    assign unused = {y_bresp, y_rresp};
+    /* verilator lint_on UNUSEDSIGNAL */
+  end else begin : g_no_l2
+    assign {y_awaddr, y_awlen, y_awvalid, y_wdata, y_wstrb, y_wlast, y_wvalid, y_bready} =
+           {x_awaddr, x_awlen, x_awvalid, x_wdata, x_wstrb, x_wlast, x_wvalid, x_bready};
+    assign {y_arid, y_araddr, y_arlen, y_arvalid, y_rready} = {x_arid, x_araddr, x_arlen, x_arvalid, x_rready};
+    assign {x_awready, x_wready, x_bvalid, x_arready, x_rvalid} = {y_awready, y_wready, y_bvalid, y_arready, y_rvalid};
+    assign {s_bresp[0], s_rid[0], s_rdata[0], s_rresp[0], s_rlast[0]} = {y_bresp, y_rid, y_rdata, y_rresp, y_rlast};
+  end
+
   rv64_axi_mem_sim #(.ADDR_WIDTH (RAM_ADDR_WIDTH)) u_mem (
     .clk (clk), .rst_n (rst_n),
-    .s_awaddr (s_awaddr[0]), .s_awlen (s_awlen[0]), .s_awvalid (s_awvalid[0]),
-    .s_awready (s_awready[0]), .s_wdata (s_wdata[0]), .s_wstrb (s_wstrb[0]),
-    .s_wlast (s_wlast[0]), .s_wvalid (s_wvalid[0]), .s_wready (s_wready[0]),
-    .s_bresp (s_bresp[0]), .s_bvalid (s_bvalid[0]), .s_bready (s_bready[0]),
-    .s_arid (s_arid[0]), .s_araddr (s_araddr[0]), .s_arlen (s_arlen[0]), .s_arvalid (s_arvalid[0]),
-    .s_arready (s_arready[0]), .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]),
-    .s_rlast (s_rlast[0]), .s_rvalid (s_rvalid[0]), .s_rready (s_rready[0]),
-    .dma_go (t_we && t_dma && t_addr[4:3] == 2'd2), .dma_src (dma_src), .dma_dst (dma_dst),
-    .dma_n (t_wdata[15:0]), .dma_busy (dma_busy)
+    .s_awaddr (y_awaddr), .s_awlen (y_awlen), .s_awvalid (y_awvalid), .s_awready (y_awready),
+    .s_wdata (y_wdata), .s_wstrb (y_wstrb), .s_wlast (y_wlast), .s_wvalid (y_wvalid), .s_wready (y_wready),
+    .s_bresp (y_bresp), .s_bvalid (y_bvalid), .s_bready (y_bready),
+    .s_arid (y_arid), .s_araddr (y_araddr), .s_arlen (y_arlen), .s_arvalid (y_arvalid), .s_arready (y_arready),
+    .s_rid (y_rid), .s_rdata (y_rdata), .s_rresp (y_rresp), .s_rlast (y_rlast), .s_rvalid (y_rvalid), .s_rready (y_rready)
   );
 
   // -------------------------------------------------------- slave 1: CLINT

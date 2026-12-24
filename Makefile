@@ -34,9 +34,10 @@ RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
       rtl/rv64_ooo_rename.sv rtl/rv64_ooo_prf.sv rtl/rv64_ooo_iq.sv rtl/rv64_ooo_lsu.sv \
       rtl/rv64_ooo_core.sv \
       rtl/rv64_core.sv rtl/rv64_clint.sv rtl/rv64_axi_regs.sv rtl/rv64_axi_xbar.sv rtl/rv64_uart.sv rtl/rv64_plic.sv \
-      rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_soc.sv
+      rtl/rv64_axi_merge.sv rtl/rv64_l2.sv \
+      rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_axi_copy.sv rtl/rv64_soc.sv
 
-FPGA_RTL = $(filter-out rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_soc.sv,$(RTL)) \
+FPGA_RTL = $(filter-out rtl/rv64_axi_merge.sv rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_axi_copy.sv rtl/rv64_soc.sv,$(RTL)) \
            fpga/rv64_axi_bram.sv fpga/rv64_fpga_top.sv
 
 .PHONY: all test unit core compliance riscv-tests arch-test bench mutation lint synth suites clean \
@@ -71,6 +72,8 @@ mutation: suites
 lint:
 	verilator --lint-only -Wall --top-module rv64_soc $(RTL)
 	verilator --lint-only -Wall --top-module rv64_soc -GOOO=1 $(RTL)
+	verilator --lint-only -Wall --top-module rv64_soc -GL2_KB=256 $(RTL)
+	verilator --lint-only -Wall --top-module rv64_soc -GL2_KB=4 -GL2_WAYS=8 -GL2_PF=0 $(RTL)
 	for ooo in 0 1; do for fpu in 0 1; do \
 	    verilator --lint-only -Wall --top-module rv64_fpga_top -GOOO=$$ooo -GFPU=$$fpu $(FPGA_RTL) || exit 1; done; done
 
