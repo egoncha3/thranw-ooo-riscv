@@ -133,6 +133,14 @@ static int fdt_text(struct blob *b, const char *node, const char *prop, const ch
     return 0;
 }
 
+/* The kernel's command line, with the date for systemd: the processor has no clock that knows it. Others ignore it. */
+static int fdt_args(struct blob *b, const char *text) {
+    uint32_t n; char s[512]; uint8_t *p = fdt_find(b, "chosen", "bootargs", &n);
+    if (!p) return fail("device tree: no chosen/bootargs");
+    snprintf(s, sizeof s, "%s systemd.clock_usec=%llu", text ? text : (char *)p, (unsigned long long)today());
+    return fdt_text(b, "chosen", "bootargs", s);
+}
+
 /* ------------------------------------------------------------------ virtio */
 enum { DISK, NET, RANDOM, DEVICES };
 enum { RX = 0, TX = 1 };
@@ -505,7 +513,7 @@ int host_main(int argc, char **argv) {
             for (int i = 0; i < 3; i++) { snprintf(name, sizeof name, "%s/%s", dir, f[i]); if (read_file(name, b[i])) return 1; }
             uint32_t hz = reg_rd(HZ);
             if (fdt_word(&t, "cpus", "timebase-frequency", 0, hz) || fdt_word(&t, "serial", "clock-frequency", 0, hz) ||
-                fdt_word(&t, "memory", "reg", 3, mb << 20) || (append && fdt_text(&t, "chosen", "bootargs", append))) return 1;
+                fdt_word(&t, "memory", "reg", 3, mb << 20) || fdt_args(&t, append)) return 1;
             uint32_t end = RAM + (mb << 20);
             if (initrd) {
                 struct blob r;

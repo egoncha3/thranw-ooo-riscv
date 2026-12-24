@@ -1,7 +1,7 @@
 // board_sim.cpp - the RFSoC 4x2 without the board: rv64_board_sim, and the ARM's own program (fpga/rfsoc4x2/host/rv64host.c)
 // on its two AXI ports.
 //
-//   Vrv64_board_sim COMMAND ... [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+leave=CLOCKS] [+mem_minlat=...]
+//   Vrv64_board_sim COMMAND ... [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+leave=CLOCKS] [+date=SECONDS] [+mem_minlat=...]
 //
 // Commands and options are rv64host's. Only what platform.h asks for is different: a register access is a
 // transaction on the simulated bus, and the clock runs only during accesses and pauses. So the ARM thinks in no
@@ -99,6 +99,7 @@ void mem_wr(uint32_t a, const void* from, size_t n) {
 }
 void idle(int busy) { for (int i = busy ? 200 : 2000; i; i--) clock_(); }
 double seconds(void) { return cyc / 100e6; }
+uint64_t today(void) { return strtoull(arg("date=", "1798106400").c_str(), nullptr, 0) * 1000000 + cyc / 100; }     // (always the same: every run is alike)
 
 int key(void) {
     if (!typing || typed >= type_.size()) return -1;
