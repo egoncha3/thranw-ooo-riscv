@@ -29,26 +29,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # name: (file, original text, mutated text)
 MUTATIONS = {
     # ------------------------------------------------------ out-of-order core
-    "ooo_decode_second_slot_lost": (
-        "rv64_ooo_core.sv",
-        "if (q_free0) q_all[0] <= q_free1 ? n_all[0] : q_all[1];",
-        "if (q_free0) q_all[0] <= n_all[0];"),
-    "ooo_decode_survives_redirect": (
-        "rv64_ooo_core.sv",
-        "    else if (redirect) q_valid <= 2'b00;\n",
-        ""),
-    "ooo_decode_takes_twice": (
-        "rv64_ooo_core.sv",
-        "(q_free0 || q_free1) ? {1'b0, n_valid[0]} : 2'd0;",
-        "2'd0;"),
-    "ooo_decode_marker_in_slot1_ignored": (
-        "rv64_ooo_core.sv",
-        "|| q_refetch[g] || (q_fault[g] != 2'd0);",
-        "|| (g == 0 && (q_refetch[g] || (q_fault[g] != 2'd0)));"),
-    "ooo_decode_fault_address_lost": (
-        "rv64_ooo_core.sv",
-        "assign n_ptgt[0]    = (n_fault[0] != 2'd0) ? n_ftval : n_ptgt0;",
-        "assign n_ptgt[0]    = n_ptgt0;"),
     "ooo_mul_takes_load_too_early": (
         "rv64_ooo_iq.sv",
         " && !(kmul[g] && (l1[g] || l2[g]));",
@@ -241,8 +221,8 @@ MUTATIONS = {
         'ck_v <= ck_v;'),
     "ooo_dispatch_past_system": (
         'rv64_ooo_core.sv',
-        '!sy_v && (rob_free',
-        "1'b1 && (rob_free"),
+        '!flush && !sy_v &&',
+        '!flush &&'),
     "ooo_system_survives_squash": (
         'rv64_ooo_core.sv',
         'else if (flush || kill || sy_commit) begin',
@@ -1850,8 +1830,8 @@ MUTATIONS = {
         ");"),
     "ooo_fp_fs_off_ignored": (
         "rv64_ooo_core.sv",
-        "(d_fst[g] && fs_off) ||",
-        "(d_fst[g] && 1'b0) ||"),
+        "d_fuse[g][1]) && fs_off) ||",
+        "d_fuse[g][1]) && 1'b0) ||"),
     "ooo_fp_bad_frm_ignored": (
         "rv64_ooo_core.sv",
         "frm[2] && frm[1:0] != 2'b00);",

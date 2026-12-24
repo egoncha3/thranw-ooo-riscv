@@ -37,8 +37,7 @@ EVENTS = [
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
-    "dispatch needs the last cycle's wakeup", "only the first of two decoded instructions dispatched",
-    "fetch marker decoded in the second slot",
+    "dispatch needs the last cycle's wakeup",
     "mispredict squashes branch in EX", "older branch in EX behind a mispredict",
     "mispredict squashes fetch outside RAM",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
@@ -48,7 +47,6 @@ FP_EVENTS = [                          # with F and D, in programs that use them
     "MUL held back for an FP result", "FP divide waits for write port", "FP divide waits for FP divide",
     "FP result and FP dispatch in one cycle", "five FP operations in flight", "third operand from load align stage",
     "two FP instructions committed", "FP flags of both lanes",
-    "decoded before the CSR instruction that decides if it is legal",
 ]
 
 
@@ -142,7 +140,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["store data before its address"] += i(lsu.sd_v) and not i(lsu.sd_done)
         seen["two committed"] += commit == 3
         seen["two stores committed"] += i(c.c_store) == 2
-        if i(c.q_valid) & 1 and not fire and not i(c.redirect) and not i(c.sy_v):
+        if i(c.q_valid0) and not fire and not i(c.redirect) and not i(c.sy_v):
             sys0 = i(c.d_sys) & 1
             seen["ROB full"] += i(c.rob_free) == 0
             seen["issue queue full"] += not sys0 and i(c.iq_space) == 0
@@ -173,9 +171,6 @@ async def monitor(dut, seen: Counter) -> None:
             qv >> k & 1 and idx.get(q_rob[k], 999) < idx.get(i(c.x1_rob), -1) for k in range(8))
         seen["divide waits for write port"] += i(c.dv_v) and i(c.dv_ready) and i(c.mu_v)
         seen["special access"] += i(lsu.a_go_sp)
-        seen["only the first of two decoded instructions dispatched"] += i(c.q_valid) == 3 and fire == 1
-        seen["fetch marker decoded in the second slot"] += i(c.q_valid) == 3 and \
-            bool(i(c.q_refetch) >> 1 or i(c.q_fault) >> 2)
         if fire and i(c.wq_v):
             last = {q for k, q in enumerate(fields(i(c.wq_tag), pw, 7)) if i(c.wq_v) >> k & 1}
             src = [s for h in (c.d_s1, c.d_s2) for k, s in enumerate(fields(i(h), pw, 2)) if fire >> k & 1]
@@ -192,8 +187,6 @@ async def monitor(dut, seen: Counter) -> None:
                 want_mul >> k & 1 and i(iq.kmul) >> k & 1 for k in range(16))
             seen["FP divide waits for FP divide"] += i(fp.fd_busy) and any(
                 want_mul >> k & 1 and i(iq.kfdiv) >> k & 1 for k in range(16))
-            seen["decoded before the CSR instruction that decides if it is legal"] += i(c.sy_v) and i(c.sy_csr) \
-                and i(c.q_valid) & 1 and (i(c.d_fst) | i(c.d_frm)) & 1
             seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
             seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
             seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)
@@ -311,9 +304,9 @@ async def profile(dut, seen: Counter) -> None:
             continue
         s = n                          # the slot that didn't go
         bit = lambda h: i(h) >> s & 1  # noqa: E731
-        if redirect or (s == 0 and recovering and not i(c.q_valid) & 1):
+        if redirect or (s == 0 and recovering and not i(c.q_valid0)):
             why = "redirect"
-        elif not i(c.q_valid) >> s & 1:
+        elif not i(c.q_valid1 if s else c.q_valid0):
             why = "fetch"
         elif i(c.sy_v) or bit(c.d_sys):
             why = "system instruction"
