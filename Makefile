@@ -37,11 +37,16 @@ RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
       rtl/rv64_axi_merge.sv rtl/rv64_l2.sv \
       rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_axi_copy.sv rtl/rv64_soc.sv
 
+# The RFSoC 4x2 (docs/board.md): the synthesizable part, and the simulation top around it
+BOARD_RTL = $(filter-out rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_axi_copy.sv rtl/rv64_soc.sv,$(RTL)) \
+            rtl/rv64_axi_split.sv rtl/rv64_axi_halt.sv rtl/rv64_virtio_regs.sv rtl/rv64_board_ctl.sv rtl/rv64_board_top.sv
+BOARD_SIM = $(BOARD_RTL) rtl/rv64_axi_check.sv rtl/rv64_axi_slave_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_board_sim.sv
+
 FPGA_RTL = $(filter-out rtl/rv64_axi_merge.sv rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_axi_copy.sv rtl/rv64_soc.sv,$(RTL)) \
            fpga/rv64_axi_bram.sv fpga/rv64_fpga_top.sv
 
 .PHONY: all test unit core compliance riscv-tests arch-test bench mutation lint synth suites clean \
-        linux linux-boot ubuntu ubuntu-boot print-rtl
+        linux linux-boot ubuntu ubuntu-boot print-rtl print-board
 
 all: test
 
@@ -77,6 +82,9 @@ lint:
 	for ooo in 0 1; do for fpu in 0 1; do \
 	    verilator --lint-only -Wall --top-module rv64_fpga_top -GOOO=$$ooo -GFPU=$$fpu $(FPGA_RTL) || exit 1; done; done
 	verilator --lint-only -Wall --top-module rv64_fpga_top -GL2_KB=256 $(FPGA_RTL)
+	verilator --lint-only -Wall --top-module rv64_board_sim $(BOARD_SIM)
+	verilator --lint-only -Wall --top-module rv64_board_sim -GOOO=0 $(BOARD_SIM)
+	verilator --lint-only -Wall -Wno-UNUSEDSIGNAL -Wno-WIDTHTRUNC --top-module rv64_board $(BOARD_RTL) fpga/rfsoc4x2/rv64_board.v
 
 synth:
 	python3 fpga/synth.py
@@ -111,3 +119,6 @@ ubuntu-boot:
 
 print-rtl:
 	@echo $(RTL)
+
+print-board:
+	@echo $(BOARD_SIM)

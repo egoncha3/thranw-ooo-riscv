@@ -476,7 +476,7 @@ module rv64_l2 #(
   assign m_wdata   = eq_data[{eq_w[1:0], eq_beat}];
   assign m_wstrb   = 8'hFF;
   assign m_wlast   = eq_beat == 2'd3;
-  assign m_wvalid  = eq_w != eq_aw;
+  assign m_wvalid  = eq_w != eq_f;               // (never waits for AWREADY: the memory may wait for data first)
   assign m_bready  = 1'b1;
 
   // ================================================================= state
