@@ -31,10 +31,10 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1200 | 83 |
-| Out-of-order | 1211 | 72 |
-| In-order, `L2_KB=4` | 1193 | 90 |
-| Out-of-order, `L2_KB=4` | 1203 | 80 |
+| In-order | 1202 | 83 |
+| Out-of-order | 1213 | 72 |
+| In-order, `L2_KB=4` | 1195 | 90 |
+| Out-of-order, `L2_KB=4` | 1205 | 80 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -53,6 +53,8 @@ Verilator comes first on `PATH`.
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 256 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
+- Predictor and second-level cache (256 KiB) together, Ubuntu, 30-cycle memory: 61.6 -> 41.1 million cycles in
+  order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
 - 681 injected bugs, all caught, each when its file last changed.
