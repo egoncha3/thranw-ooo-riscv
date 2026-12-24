@@ -63,9 +63,21 @@ module rv64_ooo_rename #(
   assign free_cnt = (RW+1)'(ROB) - (head - chead);
 
   // ---------------------------------------------------------------- lookup
-  logic [PW-1:0] new0, new1;
-  assign new0  = ring[head[RW-1:0]];
-  assign new1  = ring[RW'(head[RW-1:0] + RW'(rd_we[0]))];
+  // For reading, entries padded to a power of two: an index into 6- or 7-bit ones would be
+  // a multiplication. (A loop comparing the index with every entry number is about 1.5 times as big.)
+  localparam int EW = 1 << $clog2(PW);
+  logic [NA-1:0][EW-1:0]  rat_r;
+  logic [ROB-1:0][EW-1:0] ring_r;
+  for (genvar i = 0; i < NA; i++)  begin : g_rat  assign rat_r[i]  = EW'(rat[i]);  end
+  for (genvar i = 0; i < ROB; i++) begin : g_ring assign ring_r[i] = EW'(ring[i]); end
+
+  logic [PW-1:0] new0, new1, next1;
+  logic [RW-1:0] hx, hx1;
+  assign hx    = head[RW-1:0];
+  assign hx1   = hx + 1'b1;
+  assign new0  = PW'(ring_r[hx]);
+  assign next1 = PW'(ring_r[hx1]);
+  assign new1  = rd_we[0] ? next1 : new0;
   assign rd_p  = {rd_we[1] ? new1 : PW'(0), rd_we[0] ? new0 : PW'(0)};
 
   logic dep1, dep2, dep3, depd;
@@ -75,24 +87,28 @@ module rv64_ooo_rename #(
   assign dep3 = rd_we[0] && (rs3[1] == rd[0]);
   assign src1_dep = {dep3, dep2, dep1};
 
-  assign rs1_p[0] = rat[rs1[0]];
-  assign rs2_p[0] = rat[rs2[0]];
-  assign rs3_p[0] = rat[rs3[0]];
-  assign rs3_p[1] = dep3 ? new0 : rat[rs3[1]];
-  assign old_p[0] = rat[rd[0]];
-  assign rs1_p[1] = dep1 ? new0 : rat[rs1[1]];
-  assign rs2_p[1] = dep2 ? new0 : rat[rs2[1]];
-  assign old_p[1] = depd ? new0 : rat[rd[1]];
+  assign rs1_p[0] = PW'(rat_r[rs1[0]]);
+  assign rs2_p[0] = PW'(rat_r[rs2[0]]);
+  assign rs3_p[0] = PW'(rat_r[rs3[0]]);
+  assign rs3_p[1] = dep3 ? new0 : PW'(rat_r[rs3[1]]);
+  assign old_p[0] = PW'(rat_r[rd[0]]);
+  assign rs1_p[1] = dep1 ? new0 : PW'(rat_r[rs1[1]]);
+  assign rs2_p[1] = dep2 ? new0 : PW'(rat_r[rs2[1]]);
+  assign old_p[1] = depd ? new0 : PW'(rat_r[rd[1]]);
 
   // ------------------------------------------------------------ next state
+  logic [RW-1:0] cx1;                            // ring slot for c_old[1]
+  assign cx1 = chead[RW-1:0] + RW'(c_we[0]);
   always_comb begin
     rat1 = rat;
-    if (fire[0] && rd_we[0]) rat1[rd[0]] = new0;
+    for (int i = 0; i < NA; i++) if (fire[0] && rd_we[0] && rd[0] == AW'(i)) rat1[i] = new0;
     rat2 = rat1;
-    if (fire[1] && rd_we[1]) rat2[rd[1]] = new1;
+    for (int i = 0; i < NA; i++) if (fire[1] && rd_we[1] && rd[1] == AW'(i)) rat2[i] = new1;
     arat_n = arat;
-    if (c_we[0]) arat_n[c_rd[0]] = c_new[0];
-    if (c_we[1]) arat_n[c_rd[1]] = c_new[1];
+    for (int i = 0; i < NA; i++) begin
+      if (c_we[0] && c_rd[0] == AW'(i)) arat_n[i] = c_new[0];
+      if (c_we[1] && c_rd[1] == AW'(i)) arat_n[i] = c_new[1];
+    end
   end
   assign head1 = head  + (RW+1)'(fire[0] && rd_we[0]);
   assign head2 = head1 + (RW+1)'(fire[1] && rd_we[1]);
@@ -108,8 +124,10 @@ module rv64_ooo_rename #(
       chead <= '0;
     end else begin
       arat <= arat_n;
-      if (c_we[0]) ring[chead[RW-1:0]]                      <= c_old[0];
-      if (c_we[1]) ring[RW'(chead[RW-1:0] + RW'(c_we[0]))]    <= c_old[1];
+      for (int i = 0; i < ROB; i++) begin
+        if (c_we[0] && chead[RW-1:0] == RW'(i)) ring[i] <= c_old[0];
+        if (c_we[1] && cx1 == RW'(i))           ring[i] <= c_old[1];
+      end
       chead <= chead + (RW+1)'(c_we[0]) + (RW+1)'(c_we[1]);
 
       if (flush) begin                           // (no commit in the same cycle)

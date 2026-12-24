@@ -47,7 +47,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions (`fpga/README.md`): only Vivado can say what the clock is now.
+  earlier versions. **Vivado: 130 MHz in order, 111 MHz out of order** (ZU7EV; `fpga/README.md`).
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
 - 630 injected bugs, all caught, each when its file last changed.
@@ -56,13 +56,14 @@ Verilator comes first on `PATH`.
 
 1. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
    UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
-   Its first report says what to do about the clock.
+   `fpga/vivado/timing.tcl` gives the clock before that, without the board (not run yet).
 2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
-   more cycles). OOO: never measured. Expect select + register read, and decode + rename, to need
-   separate stages; `rv64_ooo_rename`, `_iq` and `_lsu` still have the accidental multipliers (see
-   Lessons). A pipeline stage costs IPC: benchmark each one.
+   more cycles). OOO: only the logic depth is known, 28 ns against the in-order core's 24
+   to 27 (`fpga/README.md`, "The out-of-order core's longest paths"). Next, decode + rename needs a
+   register in between, then select + register read. A pipeline
+   stage costs IPC: benchmark each one.
 3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
    "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.
 4. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
@@ -101,7 +102,11 @@ Verilator comes first on `PATH`.
 
 - **An index into packed elements whose width isn't a power of two becomes a
   multiplier** in Yosys (`arr[i]` with 38-bit elements). Use a loop with
-  `if (idx == i)`, or an AND-OR read.
+  `if (idx == i)`, or an AND-OR read. For a large table read by number, a copy of it padded
+  to 8 or 16 bits per entry is a third smaller than the loop (`rv64_ooo_rename`).
+- **Don't search for the oldest entry one after the other**, reading by the best number so far
+  (`age[i] < age[best]`): 16 comparisons and multiplexers in a row. An entry is the oldest if no older
+  one takes part: compare all pairs at once and keep the choice one-hot (`rv64_ooo_iq`).
 - **Route before believing a clock number.** The estimate after placement was 8.6-13
   MHz where the routed result was 11-20. Compare at least two seeds: they differ by
   up to 15%. `--router router2` finishes; now and then a seed never does.
