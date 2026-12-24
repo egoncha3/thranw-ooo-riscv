@@ -18,7 +18,7 @@ from collections import Counter, deque
 
 from cocotb.triggers import ReadOnly, RisingEdge
 
-from bp_monitor import RAS_DEPTH, Groups
+from bp_monitor import Groups
 
 EVENTS = [
     "ROB full", "issue queue full", "store queue full", "no checkpoint",
@@ -37,6 +37,7 @@ EVENTS = [
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
     "mispredict squashes fetch outside RAM",
+    "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
     "mispredict squashes FP operation", "mispredict squashes FP divide", "flush squashes FP operation",
@@ -199,21 +200,21 @@ async def monitor(dut, seen: Counter) -> None:
         # --------------------------------------------------------- predictor
         redirect = i(c.redirect)
         if redirect:
-            after, ck = i(c.bp_rec_after), i(c.bp_rec_ck)
+            ck = i(c.bp_rec_ck)
             # whose checkpoint it must be: the instruction fetch restarts at or behind
             pc = (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
                 i(c.sy_pc) if i(c.sy_go) else i(c.x0_pc)
             if not (flush and i(c.fa_pend)):
-                groups.check(pc, ck, after, "redirect")
-            expect_bp = (groups.recovered(ck, after, None if not kill or flush else (
+                groups.check(pc, ck, "redirect")
+            expect_bp = (groups.recovered(ck, pc, None if not kill or flush else (
                 "branch" if i(c.x0_branch) else "jalr" if i(c.x0_jalr) else "jal",
                 i(c.x0_taken), i(c.x0_rd), i(c.x0_rs1), i(c.x0_target))), f"recovery at pc={pc:#x}")
         for s in range(2):
             if fire >> s & 1:
                 groups.check(i(c.q_pc) >> (64 * s) & (1 << 64) - 1, fields(i(c.q_ck), ck_w, 2)[s],
-                             i(c.q_after) >> s & 1, f"dispatch slot {s}")
+                             f"dispatch slot {s}")
                 seen["instructions"] += 1
-        pushed = groups.push()
+        pushed = groups.push(seen)
         if expect_bp is None:
             expect_bp = pushed
 

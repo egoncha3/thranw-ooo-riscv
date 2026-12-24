@@ -31,10 +31,10 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1195 | 83 |
-| Out-of-order | 1206 | 72 |
-| In-order, `L2_KB=4` | 1188 | 90 |
-| Out-of-order, `L2_KB=4` | 1198 | 80 |
+| In-order | 1200 | 83 |
+| Out-of-order | 1211 | 72 |
+| In-order, `L2_KB=4` | 1193 | 90 |
+| Out-of-order, `L2_KB=4` | 1203 | 80 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -55,7 +55,7 @@ Verilator comes first on `PATH`.
   It has not run on Icarus either.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 651 injected bugs, all caught, each when its file last changed.
+- 681 injected bugs, all caught, each when its file last changed.
 
 ## Next steps, in the order I'd take them
 
@@ -87,7 +87,10 @@ Verilator comes first on `PATH`.
    Page walks took 2.6% of the cycles at most: the 8-entry TLBs can wait.
 5. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
    odd and even ROB entries each bank needs one. A register file of their own for f registers.
-6. Direct jumps redirected at decode; Sstc and hardware A/D updates (Svadu) for Linux.
+6. The predictor is done for now: 2 mispredicts per 1000 instructions of Ubuntu. Left, in thousands (model): direction 54,
+   branches and jumps never seen or forgotten 23, indirect targets 5. Direct jumps redirected at decode would save 7.
+   Clean-up: the cores still carry an "after" bit for the old predictor (`q_after`, `rec_after`; always 0).
+7. Sstc and hardware A/D updates (Svadu) for Linux.
 
 ## Decisions to keep, unless there's a reason
 
@@ -139,6 +142,10 @@ Verilator comes first on `PATH`.
   each and seemed safe behind each other, until one read doubleword 3 first and the write before it wrote that last.
   Only bursts that begin anywhere showed it.
 - **Give every loop of a test a limit.** An injected bug that hangs is only caught if the test ends.
+- **Measure real programs before choosing a design.** The predictor was to get better at directions; on Ubuntu 80% of the
+  mispredicts were a BTB that was too small. Small kernels can't show that.
+- **A bug that is "caught" by a test that fails anyway isn't caught.** After the last change, run the whole suite on the
+  unchanged tree, then repeat every injected bug whose test failed there.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
 
 ## Measuring
@@ -148,7 +155,9 @@ Verilator comes first on `PATH`.
   first: `linux/ubuntu.sh`). The number that counts for caches, predictor and memory.
 - Second-level cache: add `-GL2_KB=256` to it, `MEM=60` for a slower memory. `scripts/l2model/`: records what reaches the
   RAM and models hit rates by size, ways, line size and prefetch (2 seconds). It said what to build before there was RTL.
-- `scripts/bpmodel/`: branch traces and a predictor model, to try ideas before writing RTL.
+- `scripts/bpmodel/`: a predictor model on branch traces, to try ideas before writing RTL. `TRACE=file scripts/measure_ubuntu.sh ...`
+  records Ubuntu's (or `+trace=file` on the simulator); a run of the model takes 4 seconds, so sweeps are cheap. It has
+  been within 2% of the in-order RTL each time.
 - `fpga/paths.py`: the longest logic paths of a netlist.
 
 ## Debugging

@@ -144,6 +144,30 @@ The 115 accidental multipliers of the `rv64_ooo_*` files (an index into elements
 bits) are gone, with the same cycles. Yosys had removed most of them itself; what they cost was the code
 around them. The largest gain is in the issue queue's logic depth: 99 ns -> 44 ns for the module alone.
 
+### The TAGE predictor and the 8192-entry BTB
+
+Before and after, by the same means (without F and D):
+
+| | Before | After |
+|---|---:|---:|
+| `rv64_bpu`: LUT, FF, LUT-RAM cells | 1,773 / 563 / 281 | 2,402 / 1,062 / 570 |
+| In-order SoC (sum of `breakdown`): LUT, LUT-RAM cells | 37,179 / 2,164 | 37,806 / 2,453 |
+| Out-of-order SoC, the same | 74,741 / 2,877 | 75,380 / 3,166 |
+| Block RAM, ECP5 (18 kbit each) | 32 | 69 |
+| Longest path, in-order core (`fpga/paths.py`, an estimate) | 28.2 ns | 29.0 ns |
+
+Taken alone, the last row is 2.8% longer. But this path has no predictor logic on it: it goes from the parcel buffer
+through decode and issue to the EX registers, and its source is the same in both. As a control, each version
+was built again with only the size of a small predictor table changed. Before: 28.2, 28.2 (names scrambled), 28.7,
+29.0 ns, 28.5 on average. After: 29.0, 28.8 (scrambled), 29.4, 27.4 ns, 28.7 on average. So the synthesis moves this
+path by up to 7% for no reason, and a difference of 2% can't be seen this way. Vivado has to decide.
+
+The first version had the tagged tables in block RAM. Its longest path was 2.4% longer than before: a block RAM's
+output comes late (5 ns in this estimate) and the tag check, the choice of a table and the choice of a way follow.
+In distributed RAM, read a cycle ahead into flip-flops, they are no longer on it. The BTB is
+in block RAM; on the ZU48DR that should be quicker compared to a LUT than on the ECP5. Vivado
+hasn't seen this version yet.
+
 ### The out-of-order core's longest paths
 
 A first look, without F and D. The design is too big for the ECP5-85F, so this is the logic depth

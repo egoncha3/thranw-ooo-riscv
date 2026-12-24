@@ -11,6 +11,7 @@ CORE=inorder (default) or ooo selects the core; ROB=32 (default) sets the
 out-of-order core's reorder buffer (16, 32, 64, ...).
 BP_CKPTS=16 (default; 32 for the out-of-order core), or a smaller power of two >= 4, sets the number of
 branch predictor checkpoints (4 makes fetch stall on them often).
+BP_SMALL=1 builds the cores with tiny predictor tables, where everything collides.
 BP_CHECK=1 runs the predictor checkpoint monitor on every program.
 WAVES=1 dumps waveforms.
 """
@@ -38,6 +39,7 @@ assert MUL_LATENCY in (1, 2), "MUL_LATENCY must be 1 or 2"
 OOO = os.environ.get("CORE", "inorder") == "ooo"
 BP_CKPTS_DEFAULT = 32 if OOO else 16
 BP_CKPTS = int(os.environ.get("BP_CKPTS", BP_CKPTS_DEFAULT))
+BP_SMALL = os.environ.get("BP_SMALL") == "1"
 assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be inorder or ooo"
 ROB = int(os.environ.get("ROB", "32"))
 FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and D
@@ -46,7 +48,7 @@ CACHES = {k: int(os.environ.get(k, v)) for k, v in _CACHES.items()}
 CACHES_TAG = "".join(f"_{k.lower()}{v}" for k, v in CACHES.items() if v != _CACHES[k])
 L2 = CACHES["L2_KB"] != 0
 SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
-           + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}") + CACHES_TAG)
+           + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}") + ("_bpsmall" if BP_SMALL else "") + CACHES_TAG)
 
 RTL_FILES = [RTL / f for f in (
     "rv64_pkg.sv",
@@ -125,7 +127,7 @@ def build(toplevel: str, params: tuple[tuple[str, int], ...] = ()):
             sources=RTL_FILES,
             hdl_toplevel=toplevel,
             build_dir=build_dir,
-            build_args=_build_args(),
+            build_args=_build_args() + (["-DBP_SMALL"] if BP_SMALL else []),
             parameters={"MUL_LATENCY": MUL_LATENCY, "BP_CKPTS": BP_CKPTS,
                         "OOO": int(OOO), "ROB": ROB, "FPU": FPU, **CACHES} if toplevel == "rv64_soc" else dict(params),
             timescale=("1ns", "1ps"),
