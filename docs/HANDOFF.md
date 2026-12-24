@@ -56,7 +56,7 @@ Verilator comes first on `PATH`.
 
 1. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
    UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
-   Its first report says what to do about the clock.
+   `fpga/vivado/timing.tcl` gives the clock before that, without the board (not run yet).
 2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%

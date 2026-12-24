@@ -25,7 +25,14 @@ side by side; results go to `fpga/build/report.md`.
 RFSoC 4x2: Zynq UltraScale+ ZU48DR, speed grade -2. About 425,000 LUTs, 4,272 DSPs, 38 Mb of BRAM,
 4 GB of DDR4 on the programmable logic and as much on the ARM cores. `synth_xilinx` below counts
 7-series LUTs, which are the same kind; the clocks are for a much slower chip (ECP5) and only good for
-comparing versions. There is no Vivado project yet.
+comparing versions.
+
+**The real clock on this chip:** `vivado -mode batch -source fpga/vivado/timing.tcl -tclargs core=ooo`
+synthesises, places and routes the core for it and writes the clock, the size and the slowest paths to
+`fpga/vivado/build/`. No board needed. (Written without Vivado at hand: only its flow is tested, with
+stand-ins for Vivado's commands.) The ZU48DR needs a Vivado Enterprise licence, which AMD's University
+Program gives to academics on request. Without one the script takes a ZU7EV: the same kind of logic at the same
+speed grade, and free. A project for the board itself doesn't exist yet.
 
 ## v7, first look
 
