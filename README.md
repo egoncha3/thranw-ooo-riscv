@@ -176,8 +176,8 @@ Branch-heavy kernels (`bench/branchbench.c`). "Before": bimodal and gshare count
 | small calls | 7537 | 8522 | 6159 | 7218 |
 | mispredicts, whole program | 8655 | 10207 | 8846 | 10631 |
 
-Real programs: the first 45 million instructions of an Ubuntu 24.04 session (kernel, `ls`,
-`perl`, part of `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
+Linux starting: the first 45 million instructions of an Ubuntu 24.04 session. All of them are the
+kernel's (earlier versions of this file wrongly called them `ls`, `perl` and `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
 
 | | In-order | Out-of-order |
 |---|---:|---:|
