@@ -6,6 +6,7 @@
 #
 #   core=inorder|ooo   which core                                  (default ooo)
 #   fpu=0|1            with F and D                                (default 1)
+#   l2=<KiB>           second-level cache                          (default 0: none)
 #   mhz=<n>            clock to aim for                            (default 125)
 #   part=<name>        chip (default: the RFSoC 4x2's ZU48DR; without a licence for it the
 #                      ZU7EV, which has the same kind of logic at the same speed grade and
@@ -20,7 +21,7 @@
 # Run with Vivado 2025.1 on Windows (ZU7EV): results in fpga/README.md.
 
 if {![info exists argv]} { set argv {} }
-set opt [dict create core ooo fpu 1 mhz 125 part "" effort fast]
+set opt [dict create core ooo fpu 1 l2 0 mhz 125 part "" effort fast]
 # On Windows vivado.bat splits its arguments at "=": core=ooo arrives as two words
 foreach {k v} [split [join $argv =] =] {
     if {![dict exists $opt $k] || ($v eq "" && $k ne "part")} { error "unknown option or no value: $k=$v" }
@@ -37,7 +38,7 @@ if {$part eq ""} {
 }
 
 set root [file normalize [file join [file dirname [info script]] .. ..]]
-set out  [file join $root fpga vivado build ${core}_fpu${fpu}_${mhz}MHz_[lindex [split $part -] 0]]
+set out  [file join $root fpga vivado build ${core}_fpu${fpu}[expr {$l2 ? "_l2_$l2" : ""}]_${mhz}MHz_[lindex [split $part -] 0]]
 file mkdir $out
 
 # The files of fpga/synth.py, packages first
@@ -64,7 +65,7 @@ read_xdc -mode out_of_context $xdc
 
 set high [expr {$effort eq "high"}]
 synth_design -top rv64_fpga_top -part $part -mode out_of_context -flatten_hierarchy rebuilt \
-    -generic OOO=1'b[expr {$core eq "ooo"}] -generic FPU=1'b$fpu \
+    -generic OOO=1'b[expr {$core eq "ooo"}] -generic FPU=1'b$fpu -generic L2_KB=$l2 \
     -directive [expr {$high ? "PerformanceOptimized" : "Default"}]
 write_checkpoint -force [file join $out synth.dcp]
 opt_design

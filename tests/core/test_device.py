@@ -119,6 +119,20 @@ def test_flush_more_lines_than_the_queue_holds():
     check_vs_iss("flush_many", programs.wrap(body), mem_maxlat=0, mem_minlat=40)
 
 
+def test_copy_any_alignment():
+    """The device itself: from and to every place in a line, 1 to 11 doublewords."""
+    body = "        li   x9, 4096\n        add  x20, x19, x9\n        li   x9, 0x1234567\n"
+    body += "".join(f"        mul  x9, x9, x9\n        addi x9, x9, {k + 1}\n        sd   x9, {8 * k}(x19)\n" for k in range(16))
+    body += "".join(f"        addi x6, x19, {32 * k}\n        {cbo(1, 'x6')}\n" for k in range(4))
+    for k in range(16):
+        n = 1 + 7 * k % 11
+        body += (f"        addi x6, x19, {8 * (k % 4)}\n        addi x7, x20, {8 * (k // 4)}\n" + copy("x6", "x7", n) +
+                 "        ld   x8, 24(x13)\n        fence\n" +
+                 "".join(f"        addi x6, x20, {32 * j}\n        {cbo(0, 'x6')}\n" for j in range(4)) +
+                 "".join(f"        ld   x10, {8 * j}(x20)\n        slli x11, x11, 1\n        xor  x11, x11, x10\n" for j in range(14)))
+    check_vs_iss("copy_alignment", programs.wrap(body))
+
+
 def test_clean_line_isnt_written_again():
     """A line that was cleaned is clean: when the device has written to that memory since,
     neither another CLEAN nor a FLUSH may put the old data back."""

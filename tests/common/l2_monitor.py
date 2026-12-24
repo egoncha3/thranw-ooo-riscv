@@ -15,7 +15,7 @@ CASES = ["read hit", "write hit", "read miss", "whole line written without readi
          "miss waits: write-back queue full", "miss waits: no free MSHR", "miss waits: way being filled", "write waits",
          "younger read goes first", "hit under a miss", "several misses in flight", "output queue used", "beat of a miss waits for a hit",
          "beat of a hit waits for a miss", "beat from memory waits for the write port", "read of part of a line, hit",
-         "read of part of a line, miss", "writes first", "read waits for a doubleword being written", "read queue full", "write queue full"]
+         "read of part of a line, miss", "writes first", "read waits for a doubleword being written", "read waits for the last beat of a refill", "read queue full", "write queue full"]
 
 
 async def monitor(dut, u, seen: Counter) -> None:
@@ -24,6 +24,8 @@ async def monitor(dut, u, seen: Counter) -> None:
 
     ways = len(u.hit_w)
     unread: set[int] = set()                      # prefetched lines that nobody has read yet
+    jobs: list[list[int]] = []                    # prefetch jobs: their lines (one under way, one waiting)
+    raced = 0                                     # ways in which the last cycle wrote what it read
     prefetch = None                               # what the operation just decided should start
     while True:
         await RisingEdge(dut.clk)
@@ -42,12 +44,26 @@ async def monitor(dut, u, seen: Counter) -> None:
         seen["read queue full"] += i(u.rq_n) == 4 and i(u.s_arvalid)
         seen["write queue full"] += i(u.s_awvalid) and not i(u.s_awready)
         seen["younger read goes first"] += i(u.start) and i(u.st_kind) == READ and i(u.rq_sel) > 0
+        # no beat may have been read in the cycle in which it was written
+        assert not (i(u.b_read) and raced & i(u.b_way)), "a doubleword was read while it was being written"
+        raced = i(u.dw_en) if i(u.dw_addr) == i(u.rd_idx) * 4 + i(u.rd_beat) else 0
+        waits = i(u.behind) and i(u.ph) == 0 and i(u.can_rd) and i(u.st_kind) == READ
+        seen["read waits for the last beat of a refill"] += waits and not i(u.wr_v)
+        if i(u.start) and i(u.st_kind) == FETCH:
+            assert jobs and i(u.st_line) == jobs[0][0], f"prefetches line {i(u.st_line):#x}, wanted {jobs}"
+            jobs[0].pop(0)
+            if not jobs[0]:
+                jobs.pop(0)
+        else:
+            assert bool(i(u.pf_v)) == bool(jobs), "a prefetch job got lost"
         seen["read waits for a doubleword being written"] += i(u.behind) and i(u.ph) == 0 and i(u.can_rd) and i(u.st_kind) == READ
         seen["writes first"] += i(u.start) and i(u.st_kind) == WRITE and i(u.w_first)
         if not i(u.dec):                                      # (the cycle after a decision: what gets prefetched)
             n, at = i(u.pa_n), i(u.pa_at)
             assert [at + k for k in range(n)] == (prefetch or []), f"prefetches {n} lines from {at}, not {prefetch}"
             seen["a second prefetch job waits"] += i(u.pf_v) and n > 0
+            if prefetch:
+                jobs = jobs[:1] + [[i(u.line_q) // 128 * 128 + x for x in prefetch]]
             prefetch = None
             continue
         # ------------------------------------------------------ an operation is decided

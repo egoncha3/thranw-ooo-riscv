@@ -2738,7 +2738,7 @@ def tests_for(name: str) -> list[str]:
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):
-        return [t for t in TESTS if "test_l2" in t or "test_device" in t]
+        return [t for t in TESTS if "test_l2" in t] + sorted((t for t in TESTS if "test_device" in t), key=lambda t: "alignment" not in t)
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
         core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)

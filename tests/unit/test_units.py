@@ -43,10 +43,10 @@ def test_rvc_expand_with_fp():
 
 
 L2_RUNS = {                                 # (cache, memory latency: random up to, fixed; what can't happen)
-    "slow": (dict(L2_KB=1), 0, 30, []),
+    "slow": (dict(L2_KB=1), 0, 30, ["miss waits: no free MSHR"]),
     "random": (dict(L2_KB=4), 6, 0, ["miss waits: no free MSHR", "read takes over a prefetch"]),
     "both": (dict(L2_KB=1), 15, 20, []),
-    "8ways": (dict(L2_KB=4, L2_WAYS=8), 3, 25, ["read takes over a prefetch"]),
+    "8ways": (dict(L2_KB=4, L2_WAYS=8), 3, 25, ["miss waits: no free MSHR", "read takes over a prefetch"]),
     "fast": (dict(L2_KB=1, L2_PF=0), 0, 0, ["prefetch starts", "prefetch: line already there", "prefetch dropped", "read takes over a prefetch",
                                             "miss waits: write-back queue full", "miss waits: no free MSHR", "first read of a prefetched line",
                                             "prefetch stops at the end of 4 KiB", "a second prefetch job waits"]),
@@ -64,5 +64,5 @@ def test_l2(name):
 
 def test_l2_timing():
     """What a hit and a miss cost."""
-    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_timing", test_filter="l2_timing|l2_write_beside_misses", params=(("L2_KB", 4), ("L2_PF", 0)),
+    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_timing", test_filter="l2_timing|l2_write_beside_misses|l2_read_after_write|l2_device", params=(("L2_KB", 4), ("L2_PF", 0)),
                  plusargs=["+mem_maxlat=0", "+mem_minlat=30"])

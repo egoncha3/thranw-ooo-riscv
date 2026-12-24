@@ -72,7 +72,7 @@ class Master:
             free = [x for x in IDS[self.port] if x not in self.reads]
             if free:
                 rid, a = r.choice(free), self.line()
-                off = r.choice([0, 0, 0, r.randrange(4)]) if rid != 15 else r.randrange(4)
+                off = 0 if rid != 15 and r.random() > p.get("part", .25) else r.randrange(4)
                 n = 1 if rid == 15 else 4 - off if off == 0 or r.random() < .5 else r.randint(1, 4 - off)
                 # (as the core does: IDs below 8 don't read a line with a write under way)
                 if rid >= 8 or all(w[0] & ~31 != a for w in self.todo):
@@ -196,6 +196,7 @@ async def l2_random(dut):
               dict(base, read=.9, write=.1, near=0, send=1, take=1, sets=1, more=12),        # misses, all in one set
               dict(base, read=.9, write=.9, whole=1, near=.1, send=1, take=1, more=8),       # both, as fast as it goes
               dict(base, read=.3, write=.2, near=.8, end=1),
+              dict(base, read=.6, write=.1, near=.7, send=1, take=1, more=8, part=.9),       # reads from the middle of a line
               dict(base, read=.2, write=.9, send=1, ack=.03),                               # responses are taken late
               dict(base, read=.3, write=.3, near=.6, send=1, take=1, more=12)]              # misses in pairs
     n = int(os.environ.get("N_L2", "1200"))
@@ -287,7 +288,7 @@ async def l2_write_beside_misses(dut):
     cocotb.start_soon(l2_monitor.monitor(dut, dut.g_l2.u_l2, seen))
     p = dict(read=0, write=0, whole=1, near=0, send=1, take=1)
     m, other = Master(0, random.Random(1), model, [0], p), Master(1, random.Random(1), model, [0], p)
-    reads = [(rid, 0x8000_0000 + 32 * k, 3) for k, rid in enumerate(IDS[0][:8])]
+    reads = [(rid, 0x8000_0000 + 32 * k, 3) for k, rid in enumerate(IDS[0])]
     wrote = False
     for _ in range(600):
         if m.ar is None and reads:
@@ -296,5 +297,39 @@ async def l2_write_beside_misses(dut):
             wrote = True
             m.todo += [[0x8000_0400 + 32 * k, [(m.rng.getrandbits(64), FULL) for _ in range(4)]] for k in range(4)]
         await step(dut, [m, other], model, s, done)
-    assert m.idle() and wrote and done["reads"] == 8
+    assert m.idle() and wrote and done["reads"] == 9
+    assert seen["miss waits: no free MSHR"], dict(seen)
     assert seen["whole line written while all MSHRs are taken"], dict(seen)
+
+
+@cocotb.test()
+async def l2_read_after_write(dut):
+    """A read that comes 0..11 cycles after a write to its line, and then nothing else that could wake it up."""
+    await reset(dut)
+    model, s, done = Model(), {"last": (0, 0)}, Counter()
+    p = dict(read=0, write=0, whole=1, near=0, send=1, take=1)
+    m, other = Master(0, random.Random(1), model, [0], p), Master(1, random.Random(1), model, [0], p)
+    for part in (1, 4):
+        for wait in range(12):
+            m.todo.append([0x8000_0000, [(m.rng.getrandbits(64), FULL) for _ in range(part)]])
+            for k in range(200):
+                if k == wait:
+                    m.ar = (8, 0x8000_0000, 3)
+                await step(dut, [m, other], model, s, done)
+            assert m.idle(), f"read {wait} cycles after a write of {part} doublewords hangs"
+
+
+@cocotb.test()
+async def l2_device_gets_its_turn(dut):
+    """The core reads without a pause: a device's read still gets through."""
+    await reset(dut)
+    model, s, done = Model(), {"last": (0, 0)}, Counter()
+    p = dict(read=1, write=0, whole=1, near=0, send=1, take=1, part=0)
+    lines = [0x8000_0000 + 32 * k for k in range(4)]
+    core, dev = (Master(q, random.Random(q), model, lines, p) for q in (0, 1))
+    for k in range(900):
+        core.ask()
+        if k > 300 and k % 100 == 0:
+            assert dev.idle(), "the device waits forever"
+            dev.ar = (4, lines[0], 3)
+        await step(dut, [core, dev], model, s, done)
