@@ -18,8 +18,10 @@ void *memcpy(void *d, const void *s, unsigned n) {
     uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d;
 }
 
+#ifndef N                                      // (bench/boom also runs larger ones)
 #define N 8192                                 // 64 KiB per array
 #define M 2048                                 // elements a kernel works on (16 KiB)
+#endif
 // (padding staggers the arrays, so equal indices don't share a cache set)
 static struct { uint64_t a[N], p0[76], b[N], p1[76], c[N]; } m;
 #define a m.a

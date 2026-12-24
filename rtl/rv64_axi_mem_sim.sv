@@ -2,8 +2,8 @@
 //
 // Doubleword-addressed RAM (aliased: upper address bits ignored), loaded
 // from the +hex=<file> plusarg (one 64-bit doubleword per line). Handles INCR
-// bursts of up to 4 beats and byte strobes, up to 4 reads (each with its own
-// ID) and 8 writes in flight. Writes are confirmed in order.
+// bursts of up to BEATS beats and byte strobes, up to READS reads and 8 writes in
+// flight. Writes are confirmed in order.
 //
 // As unhelpful as AXI allows about the order of reads and writes: a read
 // returns what was there when its address was accepted, and a write takes
@@ -23,7 +23,9 @@
 // AXI allows for different IDs (reads with the same ID stay in order).
 
 module rv64_axi_mem_sim #(
-  parameter int ADDR_WIDTH = 18                 // 2**18 x 8 B = 2 MiB
+  parameter int ADDR_WIDTH = 18,                // 2**18 x 8 B = 2 MiB
+  parameter int BEATS      = 4,                 // longest burst, a power of two
+  parameter int READS      = 4                  // in flight
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -56,7 +58,8 @@ module rv64_axi_mem_sim #(
 );
 
   localparam int DEPTH = 1 << ADDR_WIDTH;
-  localparam int NQ    = 4;                     // reads in flight
+  localparam int NQ    = READS;
+  localparam int BW    = $clog2(BEATS);
 
   logic [63:0] mem [0:DEPTH-1];
 
@@ -96,8 +99,8 @@ module rv64_axi_mem_sim #(
   logic [11:0]           q_wait [NQ];
   logic [11:0]           ar_wait;
   logic                  full;
-  logic [63:0]           q_data [16][4];           // by ID: read when accepted
-  logic [1:0]            q_beat [NQ];
+  logic [63:0]           q_data [NQ][BEATS];       // read when accepted
+  logic [BW-1:0]         q_beat [NQ];
 
   assign s_arready = !full && (ar_wait == 0);
   assign s_rresp   = 2'b00;
@@ -108,7 +111,7 @@ module rv64_axi_mem_sim #(
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       for (int i = 0; i < NQ; i++) begin
-        q_v[i] = 1'b0; q_id[i] = 4'd0; q_beat[i] = 2'd0; q_left[i] = 8'd0; q_wait[i] = 12'd0;
+        q_v[i] = 1'b0; q_id[i] = 4'd0; q_beat[i] = '0; q_left[i] = 8'd0; q_wait[i] = 12'd0;
       end
       ar_wait  <= 12'd0;
       full     <= 1'b0;
@@ -134,15 +137,16 @@ module rv64_axi_mem_sim #(
         if (sel >= 0) begin
           s_rvalid <= 1'b1;
           s_rid    <= q_id[sel];
-          s_rdata  <= q_data[q_id[sel]][q_beat[sel]];
+          s_rdata  <= q_data[sel][q_beat[sel]];
           s_rlast  <= (q_left[sel] == 0);
-          q_beat[sel] = q_beat[sel] + 2'd1;
+          q_beat[sel] = q_beat[sel] + 1'b1;
           q_wait[sel] = pick(lfsr >> 16, maxlat);
           if (q_left[sel] == 0) begin
             for (int j = 0; j < NQ - 1; j++)
               if (j >= sel) begin
                 q_v[j] = q_v[j+1]; q_id[j] = q_id[j+1]; q_beat[j] = q_beat[j+1];
                 q_left[j] = q_left[j+1]; q_wait[j] = q_wait[j+1];
+                for (int b = 0; b < BEATS; b++) q_data[j][b] = q_data[j+1][b];
               end
             q_v[NQ-1] = 1'b0;
           end else begin
@@ -159,8 +163,8 @@ module rv64_axi_mem_sim #(
         for (int i = 0; i < NQ; i++) if (sel < 0 && !q_v[i]) sel = i;
         q_v[sel]    = 1'b1;
         q_id[sel]   = s_arid;
-        q_beat[sel] = 2'd0;
-        for (int b = 0; b < 4; b++) q_data[s_arid][b] = mem[s_araddr[ADDR_WIDTH+2:3] + ADDR_WIDTH'(b)];
+        q_beat[sel] = '0;
+        for (int b = 0; b < BEATS; b++) q_data[sel][b] = mem[s_araddr[ADDR_WIDTH+2:3] + ADDR_WIDTH'(b)];
         q_left[sel] = s_arlen;
         q_wait[sel] = pick(lfsr >> 8, maxlat) + 12'(minlat);
         ar_wait     <= pick(lfsr, maxlat);
@@ -178,11 +182,11 @@ module rv64_axi_mem_sim #(
   logic [ADDR_WIDTH-1:0] a_idx [NW];
   // Written but not confirmed, by number: address, beats, data
   logic [2:0]            d_num, c_num;             // next to be written, next confirmed
-  logic [1:0]            d_beat;
+  logic [BW-1:0]         d_beat;
   logic [ADDR_WIDTH-1:0] d_idx  [NW];
-  logic [1:0]            d_last [NW];
-  logic [63:0]           d_data [NW][4];
-  logic [7:0]            d_strb [NW][4];
+  logic [BW-1:0]         d_last [NW];
+  logic [63:0]           d_data [NW][BEATS];
+  logic [7:0]            d_strb [NW][BEATS];
   logic                  b_v [NW];                 // responses owed, 0 = oldest
   logic [11:0]           b_wait [NW];
   logic [11:0]           aw_wait, w_wait;
@@ -205,7 +209,7 @@ module rv64_axi_mem_sim #(
       w_wait  <= 12'd0;
       aw_full <= 1'b0;
       b_full  <= 1'b0;
-      d_num = 3'd0;  c_num = 3'd0;  d_beat = 2'd0;
+      d_num = 3'd0;  c_num = 3'd0;  d_beat = '0;
       for (int i = 0; i < NW; i++) begin
         a_v[i] = 1'b0; a_idx[i] = '0; b_v[i] = 1'b0; b_wait[i] = 12'd0;
       end
@@ -233,10 +237,10 @@ module rv64_axi_mem_sim #(
         d_strb[d_num][d_beat] = s_wstrb;
         d_idx[d_num]          = a_idx[0];
         d_last[d_num]         = d_beat;
-        d_beat                = d_beat + 2'd1;
+        d_beat                = d_beat + 1'b1;
         w_wait <= pick(lfsr >> 12, maxlat);
         if (s_wlast) begin
-          d_beat = 2'd0;
+          d_beat = '0;
           d_num  = d_num + 3'd1;
           for (int i = 0; i < NW - 1; i++) begin a_v[i] = a_v[i+1]; a_idx[i] = a_idx[i+1]; end
           a_v[NW-1] = 1'b0;
