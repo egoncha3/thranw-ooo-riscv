@@ -711,5 +711,7 @@
  "board_ctl_partial_write_counts": "tests/unit/test_board.py::test_board[registers-fast]",
  "board_ctl_irq_not_masked": "tests/unit/test_board.py::test_board[hello-fast]",
  "board_top_memory_ok_ignored": "tests/unit/test_board.py::test_board[window_random-fast]",
- "l2_data_waits_for_address": "tests/unit/test_units.py::test_l2[random]"
+ "l2_data_waits_for_address": "tests/unit/test_units.py::test_l2[random]",
+ "board_split_fixed_moves_on": "tests/unit/test_board.py::test_board[window_random-fast]",
+ "board_split_answers_before_memory": "tests/unit/test_board.py::test_board[window_random-fast]"
 }

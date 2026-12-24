@@ -2752,10 +2752,10 @@ MUTATIONS = {
         'rv64_l2.sv',
         'assign lw_en   = init || t_lru;',
         'assign lw_en   = init;'),
-    "l2_write_back_sent_too_early": (
+    "l2_write_back_sent_too_early": (              # (the address may go early, the data not)
         'rv64_l2.sv',
-        'assign m_awvalid = eq_aw != eq_f;',
-        'assign m_awvalid = eq_aw != eq_a;'),
+        "assign m_wvalid  = eq_w != eq_f;",
+        "assign m_wvalid  = eq_w != eq_a;"),
     "l2_address_changes_while_offered": (
         'rv64_l2.sv',
         'assign ar_free = !m_arvalid || m_arready;',
