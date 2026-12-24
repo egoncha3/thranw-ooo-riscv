@@ -31,8 +31,8 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1187 | 83 |
-| Out-of-order | 1198 | 72 |
+| In-order | 1192 | 83 |
+| Out-of-order | 1203 | 72 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
