@@ -57,7 +57,9 @@ Verilator comes first on `PATH`.
   order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 715 injected bugs, all caught, each when its file last changed.
+- The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
+  starting, +12% on Ubuntu's programs.
+- 775 injected bugs; the full run on the three-wide core is still to do (the new ones are caught).
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
@@ -102,6 +104,8 @@ Verilator comes first on `PATH`.
 - Misaligned accesses trap; A/D bits are set by software; no PMP entries.
 - OOO: CSR and system instructions run alone. A load that read too early is fetched
   again once it is the oldest instruction, not repaired in place.
+- OOO, three wide: one branch dispatched and one memory instruction issued per cycle, no fused instruction pairs (hardly any
+  in GCC's code), ROB of 32: the model says the rest brings 1 to 2%, a second load port 5% on Ubuntu.
 - One parameter, `ROB`, also sets the number of physical registers (64 + ROB, or 32 + ROB
   without F and D).
 - x and f registers of the OOO core share their physical registers: simpler, but bigger.
@@ -140,6 +144,11 @@ Verilator comes first on `PATH`.
 - **A read from the middle of a line overtakes the write before it.** The second-level cache's operations take 4 cycles
   each and seemed safe behind each other, until one read doubleword 3 first and the write before it wrote that last.
   Only bursts that begin anywhere showed it.
+- **A memory with many read ports may silently turn into flip-flops** (`rv64_ooo_prf`, 13 ports: 254,000 LUTs instead of
+  30,000, and a synthesis that never ends). Give it `ram_style = "distributed"`, and synthesise single modules
+  (`fpga/synth.py --top NAME`) before the whole.
+- **"Drop what comes behind" must not depend on when it comes.** Fetch dropped the stray half behind a patched jump only if it
+  was already in the buffer; it hid until a test put the jump into every position of a block.
 - **Give every loop of a test a limit.** An injected bug that hangs is only caught if the test ends.
 - **Measure real programs before choosing a design.** The predictor was to get better at directions; on Ubuntu 80% of the
   mispredicts were a BTB that was too small. Small kernels can't show that.
@@ -157,6 +166,9 @@ Verilator comes first on `PATH`.
 - `scripts/bpmodel/`: a predictor model on branch traces, to try ideas before writing RTL. `TRACE=file scripts/measure_ubuntu.sh ...`
   records Ubuntu's (or `+trace=file` on the simulator); a run of the model takes 4 seconds, so sweeps are cheap. It has
   been within 2% of the in-order RTL each time.
+- `scripts/quick.sh NAME [inorder|ooo]`: whole-program cycles of the kernels and CoreMark in a minute, to compare versions.
+- `scripts/widthmodel/`: a timing model of the out-of-order core on instruction traces, to try widths, ports and queue sizes before
+  writing RTL (within 3% of it).
 - `fpga/paths.py`: the longest logic paths of a netlist.
 
 ## Debugging

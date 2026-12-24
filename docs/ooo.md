@@ -241,7 +241,7 @@ the memory kernels, 2.8% on Linux starting. Its gains in instructions per cycle,
 | | CoreMark | C kernels | branch kernels | Linux starting | Ubuntu, user mode |
 |---|---:|---:|---:|---:|---:|
 | 16-byte fetch, 3 dispatched and committed, third ALU | +24.0% | +9.8% | +21.5% | +17.6% | +8.9% |
-| ... built (RTL) | +23.1% | +9.9% | +20.7% | | |
+| ... built (RTL, with the store queue of 16) | +23.2% | +9.9% | +21.1% | +20.2% | +12.2% |
 | store queue of 16 alone | 0 | 0 | 0 | +4.1% | +3.1% |
 | both | | | | +23.2% | +12.3% |
 | + `ROB=64`, issue queue of 24 | +25.4% | +10.1% | +23.6% | +24.4% | +14.2% |
@@ -256,10 +256,12 @@ op ever limits the clock).
 
 ## Next steps, not in this version
 
-1. More than four D$ misses in flight, or some kept for loads.
-2. Redirect direct jumps at decode instead of EX: 9% of the mispredicts left on Ubuntu are direct
+1. A second load port: the best next piece, +5% on Ubuntu's programs by the model (D$ and D-TLB banks, a
+   second lookup, one more wakeup).
+2. More than four D$ misses in flight, or some kept for loads.
+3. Redirect direct jumps at decode instead of EX: 9% of the mispredicts left on Ubuntu are direct
    jumps that the BTB doesn't know. (Little to gain: there are only 2 mispredicts per 1000 instructions.)
-3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
+4. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
-4. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
+5. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
    longest paths.
