@@ -28,7 +28,7 @@ module rv64_soc #(
   parameter int          DC_KB          = 16,
   parameter int          IC_MSHRS       = 4,        // I$ refills in flight
   parameter int          IC_PF          = 2,        // I$ lines prefetched ahead
-  parameter int          DPF            = 2,        // loads in equal steps: fetched so many steps ahead (0: off)
+  parameter int          DPF            = 4,        // in-order core: loads in equal steps fetched so many ahead (0: off)
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
   parameter int          ROB            = 32,       // its reorder buffer entries
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
@@ -122,7 +122,7 @@ module rv64_soc #(
   // The core: in-order (rv64_core) or out-of-order (rv64_ooo_core)
   if (OOO) begin : g_ooo
     rv64_ooo_core #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .FPU(FPU),
-                    .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF), .DPF(DPF)) u_core (
+                    .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_core (
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),

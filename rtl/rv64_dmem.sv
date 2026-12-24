@@ -28,7 +28,7 @@ module rv64_dmem #(
   parameter int MSHRS    = 2,
   parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
   parameter int DC_WAYS  = 4,
-  parameter int DPF      = 2,                    // rv64_dpf: how far ahead (0: none)
+  parameter int DPF      = 4,                    // rv64_dpf: how far ahead (0: none)
   parameter int ID_W     = 12,                   // caller's tag for late loads
   parameter int LW       = $clog2(LMQ),          // (derived)
   parameter int MW       = $clog2(MSHRS)         // (derived)
@@ -337,7 +337,7 @@ module rv64_dmem #(
   logic [26:0] hp_line;
   if (DPF != 0) begin : g_dpf
     rv64_dpf #(.AHEAD (DPF)) u_dpf (
-      .clk (clk), .rst_n (rst_n), .ld_v (m1_ld && !m1_ptw), .ld_pc (m1_pc), .ld_addr (m1_addr),
+      .clk (clk), .rst_n (rst_n), .clear (sp_req), .ld_v (m1_ld && !m1_ptw), .ld_pc (m1_pc), .ld_addr (m1_addr),
       .req (hp_req), .line (hp_line), .done (hp_done)
     );
   end else begin : g_no_dpf

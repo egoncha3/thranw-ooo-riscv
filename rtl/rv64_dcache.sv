@@ -169,15 +169,11 @@ module rv64_dcache #(
   logic          p1_req, p0_wbh, p1_wbh;          // (wbh: in the write-back queue)
   assign p0_line = ld_addr[31:5];
   logic          pf_turn;                         // port 1 looks up `pf`, not the store
-  logic          pf_hw;                           // ... no, `hp`
-  logic          pf_ask;
-  logic [26:0]   pf_line;
-  assign pf_ask  = pf_hw ? hp_req : pf_req;
-  assign pf_line = pf_hw ? hp_line : pf_addr[31:5];
-  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_turn ? pf_line : st_addr[31:5];
+  logic          pf_hw;                           // ... or `hp` (only with pf_turn)
+  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_hw ? hp_line : pf_turn ? pf_addr[31:5] : st_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
   assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
-  assign p1_req  = ((pf_turn ? pf_ask : st_req) && state == S_IDLE) || (state == S_LOOK);
+  assign p1_req  = ((pf_turn ? (pf_hw || pf_req) : st_req) && state == S_IDLE) || (state == S_LOOK);
 
   // Per way: tag, valid and dirty bit at each port's set
   logic [WAYS-1:0][TW-1:0] p0_t, p1_t;
@@ -377,7 +373,7 @@ module rv64_dcache #(
   assign st_clash = (fill_valid && fill_beat == st_addr[4:3]) ||
                     (go0 && go_idx == p1_idx && (go_way & p1_h) != '0);
   assign st_ack   = st_hit && !st_clash;
-  assign hp_done  = pf_turn && pf_hw;
+  assign hp_done  = pf_hw;
   assign pf_done  = pf_turn && !pf_hw && pf_req && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
 
   assign w_st   = st_ack || amo_write;
@@ -464,6 +460,8 @@ module rv64_dcache #(
   assign fl_wb  = (state == S_FLUSH) && p1_d != '0 && !wb_full;
   assign sp_done = (state == S_DONE);
 
+  // A line for rv64_dpf gets port 1 for a cycle when no store wants it (or after 7 cycles), and only while
+  // two MSHRs are free: loads and stores that miss come first. One try, then it is forgotten
   logic       hp_go;
   logic [2:0] hp_late;
   logic       two_free;
@@ -471,7 +469,7 @@ module rv64_dcache #(
     two_free = 1'b0;
     for (int i = 0; i < MSHRS; i++) for (int j = 0; j < i; j++) if (!m_v[i] && !m_v[j]) two_free = 1'b1;
   end
-  assign hp_go = hp_req && !sp_req && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
+  assign hp_go = hp_req && !pf_hw && !sp_req && state == S_IDLE && !pf_turn && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
 
   // ================================================================= state
   always_ff @(posedge clk or negedge rst_n) begin
@@ -502,8 +500,7 @@ module rv64_dcache #(
       sp_new     <= 64'b0;
     end else begin
       // The store's line is on its way, no beat of it yet: time for a later store
-      // A line for rv64_dpf: when no store wants the port (or after 7 cycles), and two MSHRs are free
-      pf_turn <= (state == S_IDLE) && !pf_turn && ((st_req && p1_mm && !fill_valid && pf_req) || hp_go);
+      pf_turn <= ((state == S_IDLE) && !pf_turn && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
       pf_hw   <= hp_go;
       hp_late <= (!hp_req || pf_hw) ? 3'd0 : (hp_late == 3'd7) ? 3'd7 : hp_late + 3'd1;
 

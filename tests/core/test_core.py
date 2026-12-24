@@ -12,6 +12,7 @@ the same SIGOUT stream and the same trap sequence.
 from __future__ import annotations
 
 import os
+import random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -2762,6 +2763,60 @@ def test_timing_store_misses_overlap():
     per_line = res["signature"][SIG_X24] / 64
     print("cycles per line:", per_line)
     assert per_line < 20, per_line               # about 38 one by one
+
+
+with_dpf = pytest.mark.skipif(sim.OOO or not sim.CACHES["DPF"], reason="needs the data prefetcher (in-order core)")
+
+
+@with_dpf
+@no_l2
+@pytest.mark.parametrize("step", [8, 32, -32, 96, 200])
+def test_timing_loads_in_steps(step):
+    """Loads that walk through memory in equal steps, 30 cycles away: their lines are fetched ahead. One by
+    one a line would cost about 40 cycles."""
+    n = min(4096 // abs(step), 256)
+    body = f"        li   x9, {4096 if step < 0 else 0}\n        add  x5, x19, x9\n        li   x6, {n}\n" + f"""
+1:      ld   x7, 0(x5)
+        add  x8, x8, x7
+        addi x5, x5, {step}
+        addi x6, x6, -1
+        bnez x6, 1b
+"""
+    res = check_vs_iss(f"steps_{step}", programs.wrap(timed(body, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0,
+                       mem_minlat=30, mem_check=True)
+    lines = n * min(abs(step), 32) // 32
+    print(f"step {step}: {res['signature'][SIG_X24] / lines:.1f} cycles per line, {res['mem_seen']['prefetch starts']} prefetches")
+    assert res["signature"][SIG_X24] < 26 * lines
+    assert res["mem_seen"]["prefetch starts"] > lines // 2
+
+
+PREFETCH_EVENTS = ["prefetch starts", "prefetch: line already there", "prefetch can't start", "prefetch waits for MSHRs",
+                   "prefetch goes before a store", "prefetch forgotten: cache control, atomic, device", "prefetch forgotten: queue full"]
+
+
+@with_dpf
+def test_prefetch_corner_cases():
+    """Walks of every kind through 12 KiB, up to four at a time, with stores, atomics and cache control between
+    them: what is loaded stays right, and every corner case is reached."""
+    seen = Counter()
+    for k, (lat, extra) in enumerate([(None, 0), (0, 30), (0, 0), (3, 15), (2, 30), (8, 0)]):
+        rng = random.Random(k)
+        body = ""
+        for r in range(14):
+            steps = [rng.choice([8, 8, 16, 32, 40, 64, 72, 128, 264, -8, -32, -64]) for _ in range(rng.randint(1, 4))]
+            body += f"        li   x15, {rng.randint(12, 24)}\n" + "".join(
+                f"        li   x9, {8 * rng.randrange(64) + (0 if s > 0 else 8192)}\n        add  x{10 + j}, x19, x9\n" for j, s in enumerate(steps))
+            body += f"{100 + r}:\n"
+            for j, s in enumerate(steps):
+                body += f"        ld   x{5 + j}, 0(x{10 + j})\n        add  x20, x20, x{5 + j}\n        addi x{10 + j}, x{10 + j}, {s}\n"
+                if rng.random() < .5:
+                    body += f"        sd   x20, {8 * rng.randrange(4)}(x{10 + j})\n"
+            extra_op = rng.choice(["", "", "        amoadd.d x9, x20, (x19)\n", f"        {programs.cbo(2, 'x10')}\n", "        sd x20, 8(x19)\n        sd x20, 48(x19)\n        sd x20, 88(x19)\n"])
+            body += extra_op + f"        addi x15, x15, -1\n        bnez x15, {100 + r}b\n"
+        res = check_vs_iss(f"prefetch_corners_{k}", programs.wrap(body), mem_check=True, mem_maxlat=lat, mem_minlat=extra)
+        seen.update(res["mem_seen"])
+    for what in PREFETCH_EVENTS:
+        assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "prefetch" in k})
 
 
 # ----------------------------------------------------------------- caches

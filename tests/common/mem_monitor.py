@@ -41,6 +41,17 @@ async def monitor(dut, seen: Counter) -> None:
         seen["miss waits for write-back"] += i(c.ld_req) and i(c.p0_wbh)
         seen["write-back queue full"] += i(c.ld_req) and i(c.p0_vd) and i(c.wb_full) and not i(c.ld_hit)
         seen["several write-backs in flight"] += bin(i(c.wb_v)).count("1") > i(c.wb_todo) + 1
+        if hasattr(m, "g_dpf"):
+            p = m.g_dpf.u_dpf
+            seen["prefetch starts"] += i(c.pf_hw) and i(c.go1)
+            seen["prefetch: line already there"] += i(c.pf_hw) and (i(c.p1_h) != 0 or i(c.p1_mm))
+            seen["prefetch can't start"] += i(c.pf_hw) and not i(c.p1_h) and not i(c.p1_mm) and not i(c.go1)
+            seen["prefetch waits for MSHRs"] += i(c.hp_req) and not i(c.two_free)
+            seen["prefetch goes before a store"] += i(c.pf_hw) and i(c.st_req)
+            seen["prefetch forgotten: cache control, atomic, device"] += i(p.clear) and i(p.q_v) != 0
+            seen["prefetch forgotten: queue full"] += i(p.push) and i(p.q_v) >> i(p.q_wr) & 1
+            line = i(c.hp_line)
+            assert not i(c.pf_hw) or 0x8000_0000 <= 32 * line < 0xF000_0000, f"prefetch from {32 * line:#x}"
         seen["operand wait"] += i(core.ex_opwait)
         seen["late write, lane 0"] += i(core.take0)
         seen["late write, lane 1"] += i(core.take1)

@@ -68,7 +68,7 @@ module rv64_core
   parameter int          DC_MSHRS    = 4,         // D$ misses in flight
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
-  parameter int          DPF         = 2,         // rv64_dpf: loads in equal steps fetched so many ahead (0: none)
+  parameter int          DPF         = 4,         // rv64_dpf: loads in equal steps fetched so many ahead (0: none)
   parameter int          BP_CKPTS    = 16         // branch predictor checkpoints (2^n, >= 4)
 )(
   input  logic        clk,

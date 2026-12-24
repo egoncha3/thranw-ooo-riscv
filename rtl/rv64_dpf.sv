@@ -8,13 +8,18 @@
 // Everything works from registers, three cycles behind the lookup. The lines wait in a queue of four;
 // the D$ takes one when it has nothing better to do. A line that is among the last four isn't asked for again;
 // when the queue is full, the oldest is forgotten.
+//
+// `clear` (a cache-control, atomic or device access is waiting for its turn) empties everything that is
+// under way: a line that software has just dropped from the cache must not come back because of a load
+// from before that.
 
 module rv64_dpf #(
   parameter int ENTRIES = 64,                    // power of two
-  parameter int AHEAD   = 2                      // 1, 2 or 4
+  parameter int AHEAD   = 4                      // 1, 2 or 4
 )(
   input  logic         clk,
   input  logic         rst_n,
+  input  logic         clear,
   input  logic         ld_v,                     // a load from cacheable memory; may repeat
   input  logic [15:0]  ld_pc,                    // PC[16:1]
   input  logic [31:0]  ld_addr,                  // physical
@@ -32,7 +37,7 @@ module rv64_dpf #(
   logic [31:0]  a1;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) v1 <= 1'b0;
-    else        v1 <= ld_v;
+    else        v1 <= ld_v && !clear;
   end
   always_ff @(posedge clk) begin
     pc1 <= ld_pc;
@@ -72,7 +77,7 @@ module rv64_dpf #(
   logic [26:0]  new_line;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) v2 <= 1'b0;
-    else        v2 <= v1 && known && d != 16'd0 && same && n >= 2'd1;
+    else        v2 <= !clear && v1 && known && d != 16'd0 && same && n >= 2'd1;
   end
   always_ff @(posedge clk) begin
     a2 <= a1;
@@ -102,7 +107,8 @@ module rv64_dpf #(
       for (int i = 0; i < 4; i++) q[i] <= '0;
     end else begin
       if (done) q_v[q_rd] <= 1'b0;
-      if (push) begin
+      if (clear) q_v <= '0;
+      else if (push) begin
         q[q_wr]   <= new_line;
         q_v[q_wr] <= 1'b1;
         q_wr      <= q_wr + 2'd1;

@@ -119,6 +119,36 @@ def test_flush_more_lines_than_the_queue_holds():
     check_vs_iss("flush_many", programs.wrap(body), mem_maxlat=0, mem_minlat=40)
 
 
+def test_prefetch_doesnt_bring_back_a_dropped_line():
+    """Loads walk towards a line that the program then drops, for a device to write to. The data
+    prefetcher wants that line, but may not fetch it any more: it would be the old one."""
+    body = "        li   x9, 4096\n        add  x20, x19, x9\n"
+    for k in range(4):
+        body += f"""
+        li   x5, {0x4321 + k:#x}
+        sd   x5, {256 * k}(x19)
+        addi x6, x19, {256 * k}
+        {cbo(1, "x6")}
+        addi x7, x20, {512 * k}
+        li   x9, {4 + k % 3}
+        mv   x15, x7
+1:      ld   x8, 0(x15)
+        addi x15, x15, 32
+        addi x9, x9, -1
+        bnez x9, 1b
+        addi x15, x15, 96
+        {cbo(0, "x15")}
+""" + copy("x6", "x15", 1) + f"""
+        ld   x8, 24(x13)
+        fence
+        ld   x10, 0(x15)
+        slli x11, x11, 4
+        add  x11, x11, x10
+"""
+    for lat in (0, 30):
+        check_vs_iss(f"prefetch_dropped_{lat}", programs.wrap(body), mem_maxlat=0, mem_minlat=lat)
+
+
 def test_copy_any_alignment():
     """The device itself: from and to every place in a line, 1 to 11 doublewords."""
     body = "        li   x9, 4096\n        add  x20, x19, x9\n        li   x9, 0x1234567\n"

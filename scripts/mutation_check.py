@@ -2957,6 +2957,71 @@ MUTATIONS = {
         'rv64_l2.sv',
         'assign m_wvalid  = eq_w != eq_f;',
         'assign m_wvalid  = eq_w != eq_f && !m_awvalid;'),
+    # ---------------------------------------- data prefetcher of the in-order core
+    "dpf_not_cleared": (
+        'rv64_dpf.sv',
+        "      if (clear) q_v <= '0;\n      else if (push) begin",
+        '      if (push) begin'),
+    "dpf_load_under_way_survives_clear": (
+        'rv64_dpf.sv',
+        'else        v1 <= ld_v && !clear;',
+        'else        v1 <= ld_v;'),
+    "dpf_leaves_page": (
+        'rv64_dpf.sv',
+        "v2 && t2[14:12] == 3'd0 && !there",
+        'v2 && !there'),
+    "dpf_asks_again": (
+        'rv64_dpf.sv',
+        "v2 && t2[14:12] == 3'd0 && !there",
+        "v2 && t2[14:12] == 3'd0"),
+    "dpf_any_pc": (
+        'rv64_dpf.sv',
+        'assign known   = e[PW+29:30] == pc1[15:IW];',
+        "assign known   = 1'b1;"),
+    "dpf_goes_too_early": (
+        'rv64_dpf.sv',
+        "d != 16'd0 && same && n >= 2'd1;",
+        "d != 16'd0 && same;"),
+    "dpf_repeat_resets_step": (
+        'rv64_dpf.sv',
+        "else if (v1 && d != 16'd0) tab",
+        'else if (v1) tab'),
+    "dpf_big_step_wraps": (
+        'rv64_dpf.sv',
+        'assign same    = small_d && d[11:0] == step;',
+        'assign same    = d[11:0] == step;'),
+    "dpf_small_step_back_goes_forward": (
+        'rv64_dpf.sv',
+        "? -12'd32 : step;",
+        "? 12'd32 : step;"),
+    "dpf_newest_first": (
+        'rv64_dpf.sv',
+        'for (int i = 3; i >= 0; i--) if (q_v',
+        'for (int i = 0; i < 4; i++) if (q_v'),
+    "dpf_done_forgotten": (
+        'rv64_dpf.sv',
+        "      if (done) q_v[q_rd] <= 1'b0;\n",
+        ''),
+    "dpf_takes_last_mshr": (
+        'rv64_dcache.sv',
+        "for (int j = 0; j < i; j++) if (!m_v[i] && !m_v[j]) two_free = 1'b1;",
+        "for (int j = 0; j < i; j++) if (!m_v[i] || !m_v[j]) two_free = 1'b1;"),
+    "dpf_starves_behind_stores": (
+        'rv64_dcache.sv',
+        "(!st_req || hp_late == 3'd7)",
+        '!st_req'),
+    "dpf_store_done_by_prefetch": (
+        'rv64_dcache.sv',
+        '  assign pf_done  = pf_turn && !pf_hw && pf_req &&',
+        '  assign pf_done  = pf_turn && pf_req &&'),
+    "dpf_line_of_store_instead": (
+        'rv64_dcache.sv',
+        'pf_hw ? hp_line : pf_turn ?',
+        'pf_turn ?'),
+    "dpf_overtakes_cache_control": (
+        'rv64_dcache.sv',
+        'assign hp_go = hp_req && !pf_hw && !sp_req &&',
+        'assign hp_go = hp_req && !pf_hw &&'),
 }
 
 
@@ -3010,6 +3075,9 @@ def tests_for(name: str) -> list[str]:
     if name.startswith(("ooo_fp_", "ooo_fdiv_")):
         return sorted((t for t in TESTS if "tests/core/" in t),
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
+    if name.startswith("dpf_"):        # (mostly only a matter of cycles)
+        first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")
+        return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):
