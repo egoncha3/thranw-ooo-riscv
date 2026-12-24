@@ -70,6 +70,9 @@ int main(int argc, char** argv) {
     Vrv64_soc* top = new Vrv64_soc;
     const uint64_t imax = strtoull(arg("insts=", "0").c_str(), nullptr, 0);
     uint64_t step = 5000000;
+    // +from=user: +insts counts from the first instruction in user mode on (a positive address above 4 GiB)
+    bool counting = arg("from=", "") != "user";
+    uint64_t c0 = 0, i0 = 0, m0 = 0, user = 0;
     const uint64_t max = strtoull(arg("max=", "2000000000").c_str(), nullptr, 0);
     std::string type, raw = arg("type=", ""), after = arg("after=", "# "), seen;
     for (size_t i = 0; i < raw.size(); i++)
@@ -116,12 +119,16 @@ int main(int argc, char** argv) {
             seen += c; if (seen.size() > after.size()) seen.erase(0, 1);
             if (seen == after && typed < type.size()) { typing = true; rx_at = cyc + 20000; seen.clear(); }
         }
-        if (imax && insts >= step) {
+        if (top->retire_valid && top->retire_pc >> 32 && !(top->retire_pc >> 63)) {
+            user++;
+            if (!counting) { counting = true; c0 = cyc; i0 = insts; m0 = miss; step += i0; }
+        }
+        if (imax && counting && insts >= step) {
             fprintf(stderr, "%llu M instructions: %llu cycles, %llu mispredicts\n", (unsigned long long)step / 1000000,
                     (unsigned long long)cyc, (unsigned long long)miss);
             step += 5000000;
         }
-        if (imax && insts >= imax) { why = "instruction limit"; break; }
+        if (imax && counting && insts - i0 >= imax) { why = "instruction limit"; break; }
         if (top->tohost_valid) { why = top->tohost_data == 1 ? "TOHOST: 1" : "TOHOST: error"; break; }
         if (cyc - last > 200000 && !getenv("NOHANG")) { why = "HANG: nothing committed for 200000 cycles"; break; }
     }
@@ -129,6 +136,9 @@ int main(int argc, char** argv) {
     printf("\n--- %s after %llu cycles, %llu instructions (IPC %.2f), %llu traps, %llu mispredicts; %.0f s, %.0f kHz\n", why,
            (unsigned long long)cyc, (unsigned long long)insts, double(insts) / cyc, (unsigned long long)traps,
            (unsigned long long)miss, s, cyc / s / 1000);
+    if (i0) printf("--- from the first user instruction on: %llu cycles, %llu instructions (IPC %.2f), %llu mispredicts; %.0f%% of the cycles that commit are in user mode\n",
+                   (unsigned long long)(cyc - c0), (unsigned long long)(insts - i0), double(insts - i0) / (cyc - c0),
+                   (unsigned long long)(miss - m0), 100.0 * user / (insts - i0));
     if (strncmp(why, "TOHOST: 1", 9)) { printf("last pcs:"); for (int i = 0; i < 16; i++) printf(" %llx", (unsigned long long)hist[(h + i) & 15]); puts(""); }
     top->final(); delete top;
     return strcmp(why, "TOHOST: 1") != 0;
