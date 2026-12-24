@@ -49,6 +49,7 @@ async def monitor(dut, seen: Counter) -> None:
 async def icache(dut, f, seen: Counter) -> None:
     """The same for the I$ of the fetch unit `f`, on either core."""
     u = f.u_icache
+    jump = queued = renewed = False           # the prefetch candidate is a jump target; one was waiting last cycle
 
     def i(h):
         return int(h.value)
@@ -70,6 +71,13 @@ async def icache(dut, f, seen: Counter) -> None:
         seen["miss waits: set being refilled"] += want and not i(u.hit) and not i(u.m_hit) and i(u.m_same) != 0
         seen["miss waits: prefetch goes first"] += want and not i(u.hit) and not i(u.m_hit) and i(u.pf_go)
         seen["prefetch waits: set being refilled"] += i(u.pf_v) and not i(u.pf_there) and i(u.pf_same) != 0
+        jump = queued or (jump and i(u.pf_v) and not renewed)
+        seen["jump prefetch starts"] += jump and i(u.pf_go)
+        seen["jump target already there"] += jump and i(u.pf_v) and i(u.pf_there)
+        seen["jump target waits for a candidate"] += i(u.jp_v) and not i(u.pf_next)
+        seen["jump target waits for a new line"] += i(u.jp_v) and i(u.look)
+        seen["jump target in another page"] += jump and i(u.pf_go) and i(u.pf_line) >> 7 != i(u.pf_base) >> 7
+        queued, renewed = i(u.jp_v) and i(u.pf_next) and not i(u.look), i(u.look) or i(u.pf_next)
         seen["next line already there"] += i(u.pf_v) and i(u.pf_there)
         seen["last line of a page"] += want and i(u.line) & 127 == 127
         seen["fetch outside RAM"] += i(f.fpush) and i(f.f_fault) == 1 and not i(f.redirect)

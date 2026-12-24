@@ -2836,8 +2836,9 @@ def test_cache_icache_lru():
     """
     res = cycles_of("ic_lru", body)
     # C, D and E miss every call. (An unpredicted ret may fetch a cold line of the
-    # wrong path once.) If A were replaced, that would be 4 x 40 more
-    assert 3 * 40 <= res["imiss"] <= 3 * 40 + 4, res
+    # wrong path once.) If A were replaced, that would be 4 x 40 more. The jump prefetcher
+    # may be in time for a few
+    assert 3 * 40 - 8 <= res["imiss"] <= 3 * 40 + 4, res
 
 
 @default_caches
@@ -2866,11 +2867,30 @@ def test_cache_icache_prefetch():
     assert per_line < limit, per_line
 
 
+def test_cache_icache_jumps():
+    # 120 pieces of code, 512 bytes apart (they share 8 sets, so none is still there when it comes round
+    # again), visited in a fixed order that no next-line prefetch knows. From the second round
+    # on, each is asked for when the one 4 jumps earlier is fetched
+    n = 120
+    piece = lambda k: f"{100 + k}:    addi x7, x7, {k}\n    j    {100 + (k + 49) % n}f\n    .balign 512\n"  # noqa: E731
+    # (numeric labels go one way only: names instead)
+    code = "".join(piece(k).replace(f"{100 + k}:", f"piece{k}:").replace(f"{100 + (k + 49) % n}f", f"piece{(k + 49) % n}")
+                   if k != 71 else "piece71:    addi x7, x7, 71\n    addi x6, x6, -1\n    bnez x6, piece0\n    j    29f\n    .balign 512\n"
+                   for k in range(n))
+    body = f"    li   x6, 10\n    j    piece0\n    .balign 512\n    .option push\n    .option norvc\n{code}    .option pop\n29:  nop\n"
+    res = check_vs_iss("ic_jumps", programs.wrap(timed(body, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30)
+    per_jump = res["signature"][SIG_X24] / (10 * n)
+    print("cycles per jump:", per_jump)
+    assert per_jump < 32, per_jump                  # (without jump prefetch: 35)
+
+
 ICACHE_EVENTS = [
     "miss", "prefetch starts", "fetch from a line being refilled", "fetch waits for a line on its way",
     "miss waits: no free MSHR", "miss waits: set being refilled", "miss waits: prefetch goes first",
     "prefetch waits: set being refilled", "next line already there", "last line of a page",
     "invalidation waits for a refill", "hit in the victim's way before it is overwritten",
+    "jump prefetch starts", "jump target already there", "jump target waits for a candidate",
+    "jump target waits for a new line", "jump target in another page",
 ]
 
 
