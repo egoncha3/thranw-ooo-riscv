@@ -15,6 +15,9 @@
 #include <string>
 #include "Vrv64_soc.h"
 #include "verilated.h"
+#ifdef ITRACE                                  // scripts/widthmodel/trace.sh
+#include "itrace.h"
+#endif
 
 static std::string arg(const char* name, const char* dflt) {
     const char* m = Verilated::commandArgsPlusMatch(name);
@@ -78,6 +81,9 @@ int main(int argc, char** argv) {
     const char* why = "cycle limit";
 
     Trace trace; trace.start(arg("trace=", ""));
+#ifdef ITRACE
+    ITrace itrace;
+#endif
     signal(SIGUSR1, [](int) { poke = 1; });
     top->clk = 0; top->rst_n = 0; top->ext_irq = 0; top->uart_rx_valid = 0;
     for (int i = 0; i < 10; i++) { top->clk ^= 1; top->eval(); }
@@ -94,6 +100,9 @@ int main(int argc, char** argv) {
         if (top->retire_valid) { insts++; last = cyc; hist[h++ & 15] = top->retire_pc; trace.commit(top->retire_pc, top->retire_inst); }
         if (top->retire_valid1) { insts++; trace.commit(top->retire_pc1, top->retire_inst1); }
         if (top->trap_valid) trace.trap(top->trap_pc);
+#ifdef ITRACE
+        itrace.cycle(top, cyc);
+#endif
         traps += top->trap_valid; miss += top->bp_mispredict;
         if (poke) {
             poke = 0; fprintf(stderr, "\n[cycle %llu, %llu instructions, time %llu]", (unsigned long long)cyc, (unsigned long long)insts, (unsigned long long)(cyc - last));
