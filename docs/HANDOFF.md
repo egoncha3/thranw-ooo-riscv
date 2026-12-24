@@ -33,7 +33,7 @@ make && CORE=ooo make                 # the baseline
 |---|---:|---:|
 | In-order | 1195 | 83 |
 | Out-of-order | 1206 | 72 |
-| In-order, `L2_KB=4` | 1187 | 91 |
+| In-order, `L2_KB=4` | 1188 | 90 |
 | Out-of-order, `L2_KB=4` | 1198 | 80 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
