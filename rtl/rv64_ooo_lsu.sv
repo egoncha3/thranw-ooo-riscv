@@ -132,9 +132,11 @@ module rv64_ooo_lsu
   input  logic          s_op_ld,                 // comes from the align stage
 
   // The load in the lookup stage, for early wakeup
-  output logic          lk_v,
   output logic [PW-1:0]    lk_tag,
   output logic          lk_hit,
+  output logic          ln_go,                   // and in the next cycle: a new one with
+  output logic [PW-1:0] ln_tag,                  // destination ln_tag, or the same again
+  output logic          ln_hold,
   output logic [63:0]   ld_val,                  // align stage
 
   // Results
@@ -142,8 +144,8 @@ module rv64_ooo_lsu
   output logic [RW-1:0]    wb_rob,
   output logic [PW-1:0]    wb_d,
   output logic [63:0]   wb_data,
-  output logic [1:0]      wk_v,                  // wakeups
-  output logic [1:0][PW-1:0] wk_tag,
+  output logic [2:0]      wk_v,                  // wakeups: hit, late load, special access
+  output logic [2:0][PW-1:0] wk_tag,
   output logic          ag_done,                 // finished in the AGU (stores, exceptions)
   output logic [RW-1:0]    ag_rob,
   output logic          sd_done,                 // a store has got its data (and address)
@@ -513,7 +515,7 @@ module rv64_ooo_lsu
     end else begin
       // (here and below, loops: an index into elements of 29, 7, 5 or 3 bits would be a multiplication)
       for (int i = 0; i < SQ; i++)
-        if ((a_go_st || (sp_busy && sp_done && a_we && !a_amo)) && ax == SW'(i)) begin
+        if (sq_wr[i]) begin
           sq_addr[i] <= pa[31:3];
           sq_be[i]   <= a_be;
           sq_nop[i]  <= !a_go_st;
@@ -568,10 +570,22 @@ module rv64_ooo_lsu
   logic [8*SQ-1:0]  ag_be;
   logic [64*SQ-1:0] ag_data;
   logic [SW:0]      older;                       // entries older than the load
-  logic [SQ-1:0]    sq_same;                     // entry has the load's doubleword
   assign older = (m1_ptw ? sq_cmt : m1_sq) - sq_head;
+  // sq_same: the entry has the load's doubleword (sq_addr == m1_addr). Found a cycle
+  // ahead, as either address arrives
+  logic [SQ-1:0]    sq_same, sq_wr;              // sq_wr: gets its address now
+  logic             nx_in, wr_same;
+  logic [28:0]      nx_dw;                       // what is looked up next
+  assign nx_in   = pt_ack || a_go_ld;
+  assign nx_dw   = pt_req ? pt_addr[31:3] : pa[31:3];
+  assign wr_same = !nx_in ? (pa[31:3] == m1_addr[31:3]) : (!pt_req || pa[31:3] == pt_addr[31:3]);
   for (genvar g = 0; g < SQ; g++) begin : g_same
-    assign sq_same[g] = (sq_addr[g] == m1_addr[31:3]);
+    assign sq_wr[g] = (a_go_st || (sp_busy && sp_done && a_we && !a_amo)) && (ax == SW'(g));
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n)        sq_same[g] <= 1'b1;     // (both addresses are 0)
+      else if (sq_wr[g]) sq_same[g] <= wr_same;
+      else if (nx_in)    sq_same[g] <= (sq_addr[g] == nx_dw);
+    end
   end
   for (genvar g = 0; g < SQ; g++) begin : g_age
     logic [SW-1:0] ix;
@@ -594,9 +608,13 @@ module rv64_ooo_lsu
   assign fw_block = (ag_nd != '0);
   assign covered  = ((m1_be & ~fw_mask) == 8'b0) && !fw_block;
 
+  logic lk_v;
   assign lk_v   = m1_v && !m1_ptw && (m1_d != '0);
   assign lk_tag = m1_d;
   assign lk_hit = dc_hit || covered;
+  assign ln_go   = a_go_ld && (a_d != '0);
+  assign ln_tag  = a_d;
+  assign ln_hold = lk_v && !(m1_acc || m1_kill || m1_retry);
 
   // =========================================================== load table
   // What each load in flight read, and which of them the store in the AGU
@@ -752,8 +770,10 @@ module rv64_ooo_lsu
 
   // Dependents of a hit (or special access) may read the register next cycle,
   // when it is in the align stage; those of a late load after its write
-  assign wk_v[0]   = (lk_v && lk_hit) || (sp_ld && a_d != '0);
-  assign wk_tag[0] = sp_ld ? a_d : m1_d;
+  assign wk_v[0]   = lk_v && lk_hit;
+  assign wk_tag[0] = m1_d;
+  assign wk_v[2]   = sp_ld && (a_d != '0);
+  assign wk_tag[2] = a_d;
   assign wk_v[1]   = late_v && !late_ptw && !m2_reg && (late_d != '0);
   assign wk_tag[1] = late_d;
 

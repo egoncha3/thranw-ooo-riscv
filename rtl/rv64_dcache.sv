@@ -370,9 +370,10 @@ module rv64_dcache #(
   // =============================================================== stores
   logic st_hit, st_clash;
   assign st_hit   = st_req && !pf_turn && (state == S_IDLE) && p1_h != '0;
-  // the bank is taking a refill beat, or a load miss is evicting this line
+  // the bank is taking a refill beat, or a load that misses would evict this line
+  // (whether its refill starts now isn't waited for: that is known late)
   assign st_clash = (fill_valid && fill_beat == st_addr[4:3]) ||
-                    (go0 && go_idx == p1_idx && (go_way & p1_h) != '0);
+                    (ld_req && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);
   assign st_ack   = st_hit && !st_clash;
   assign hp_done  = pf_hw;
   assign pf_done  = pf_turn && !pf_hw && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
