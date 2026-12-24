@@ -492,12 +492,14 @@ module rv64_ooo_lsu
       sq_addr <= '0;  sq_data <= '0;  sq_be <= '0;  sq_nop <= '0;  sq_av <= '0;  sq_dv <= '0;
       sq_head <= '0;  sq_cmt  <= '0;  sq_tail <= '0;
     end else begin
-      if (a_go_st || (sp_busy && sp_done && a_we && !a_amo)) begin
-        sq_addr[ax] <= pa[31:3];
-        sq_be[ax]   <= a_be;
-        sq_nop[ax]  <= !a_go_st;
-        sq_av[ax]   <= 1'b1;
-      end
+      // (here and below, loops: an index into elements of 29, 7, 5 or 3 bits would be a multiplication)
+      for (int i = 0; i < SQ; i++)
+        if ((a_go_st || (sp_busy && sp_done && a_we && !a_amo)) && ax == SW'(i)) begin
+          sq_addr[i] <= pa[31:3];
+          sq_be[i]   <= a_be;
+          sq_nop[i]  <= !a_go_st;
+          sq_av[i]   <= 1'b1;
+        end
       if (sd_v) begin
         sq_data[sd_ix] <= sd_data;
         sq_dv[sd_ix]   <= 1'b1;
@@ -547,11 +549,15 @@ module rv64_ooo_lsu
   logic [8*SQ-1:0]  ag_be;
   logic [64*SQ-1:0] ag_data;
   logic [SW:0]      older;                       // entries older than the load
+  logic [SQ-1:0]    sq_same;                     // entry has the load's doubleword
   assign older = (m1_ptw ? sq_cmt : m1_sq) - sq_head;
+  for (genvar g = 0; g < SQ; g++) begin : g_same
+    assign sq_same[g] = (sq_addr[g] == m1_addr[31:3]);
+  end
   for (genvar g = 0; g < SQ; g++) begin : g_age
     logic [SW-1:0] ix;
     assign ix = hx + SW'(g);
-    assign ag_hit[g]           = ((SW+1)'(g) < older) && sq_av[ix] && (sq_addr[ix] == m1_addr[31:3]) && !sq_nop[ix];
+    assign ag_hit[g]           = ((SW+1)'(g) < older) && sq_av[ix] && sq_same[ix] && !sq_nop[ix];
     assign ag_nd[g]            = ag_hit[g] && !sq_dv[ix] && ((sq_be[ix] & m1_be) != 8'b0);
     assign ag_be[8*g +: 8]     = sq_be[ix];
     assign ag_data[64*g +: 64] = sq_data[ix];
@@ -594,11 +600,12 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       lt_v <= '0;  lt_addr <= '0;  lt_be <= '0;
     end else begin
-      if (iq_lk_done) begin
-        lt_v[m1_rob]    <= 1'b1;
-        lt_addr[m1_rob] <= m1_addr[31:3];
-        lt_be[m1_rob]   <= m1_be;
-      end
+      for (int i = 0; i < ROB; i++)
+        if (iq_lk_done && m1_rob == RW'(i)) begin
+          lt_v[i]    <= 1'b1;
+          lt_addr[i] <= m1_addr[31:3];
+          lt_be[i]   <= m1_be;
+        end
       for (int k = 0; k < 2; k++) if (d_fire[k]) lt_v[d_rob[k]] <= 1'b0;
     end
   end
@@ -617,6 +624,9 @@ module rv64_ooo_lsu
   logic [1:0]               fl_beat;
   logic [63:0]              fl_data, late_val;
   logic [LW-1:0]            q_free, late;
+  logic [RW-1:0]            late_rob;            // fields of entry `late`
+  logic [PW-1:0]            late_d;
+  logic [2:0]               late_f3, late_lo;
   for (genvar g = 0; g < LMQ; g++) begin : g_young
     logic [RW-1:0] age;
     assign age        = q_rob[g] - rob_head;
@@ -629,6 +639,13 @@ module rv64_ooo_lsu
       if (!q_v[i])            begin lq_room = 1'b1; q_free = LW'(i); end
       if (q_v[i] && q_got[i]) begin late_v  = 1'b1; late   = LW'(i); end
     end
+  end
+  always_comb begin
+    late_rob = '0;  late_d = '0;  late_f3 = '0;  late_lo = '0;
+    for (int i = 0; i < LMQ; i++)
+      if (late == LW'(i)) begin
+        late_rob = q_rob[i];  late_d = q_d[i];  late_f3 = q_f3[i];  late_lo = q_lo[i];
+      end
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -645,20 +662,21 @@ module rv64_ooo_lsu
         if (q_young[i]) q_v[i] <= 1'b0;
       end
       if (late_v && late_ok) q_v[late] <= 1'b0;
-      if (m1_v && !m1_kill && dc_wait) begin
-        q_v[q_free]    <= 1'b1;
-        q_got[q_free]  <= 1'b0;
-        q_ptw[q_free]  <= m1_ptw;
-        q_mshr[q_free] <= dc_mshr;
-        q_beat[q_free] <= m1_addr[4:3];
-        q_mask[q_free] <= fw_mask;
-        q_data[q_free] <= fw_data;
-        q_rob[q_free]  <= m1_rob;
-        q_d[q_free]    <= m1_d;
-        q_f3[q_free]   <= m1_f3;
-        q_box[q_free]  <= m1_box;
-        q_lo[q_free]   <= m1_addr[2:0];
-      end
+      for (int i = 0; i < LMQ; i++)
+        if (m1_v && !m1_kill && dc_wait && q_free == LW'(i)) begin
+          q_v[i]    <= 1'b1;
+          q_got[i]  <= 1'b0;
+          q_ptw[i]  <= m1_ptw;
+          q_mshr[i] <= dc_mshr;
+          q_beat[i] <= m1_addr[4:3];
+          q_mask[i] <= fw_mask;
+          q_data[i] <= fw_data;
+          q_rob[i]  <= m1_rob;
+          q_d[i]    <= m1_d;
+          q_f3[i]   <= m1_f3;
+          q_box[i]  <= m1_box;
+          q_lo[i]   <= m1_addr[2:0];
+        end
     end
   end
 
@@ -696,7 +714,7 @@ module rv64_ooo_lsu
   /* verilator lint_on UNUSEDSIGNAL */
   rv64_lsu u_align (.funct3 (m2_f3), .addr_lo (m2_lo), .store_data (64'b0), .wdata (al_u0),
                     .be (al_u2), .rdata (m2_dw), .load_data (al_hit));
-  rv64_lsu u_align_late (.funct3 (q_f3[late]), .addr_lo (q_lo[late]), .store_data (64'b0),
+  rv64_lsu u_align_late (.funct3 (late_f3), .addr_lo (late_lo), .store_data (64'b0),
                          .wdata (al_u1), .be (al_u3), .rdata (q_data[late]), .load_data (al_late));
   assign ld_val   = {m2_box      ? 32'hFFFF_FFFF : al_hit[63:32],  al_hit[31:0]};
   assign late_val = {q_box[late] ? 32'hFFFF_FFFF : al_late[63:32], al_late[31:0]};
@@ -707,8 +725,8 @@ module rv64_ooo_lsu
   assign late_ptw  = late_v && q_ptw[late];
   assign late_ok   = late_ptw || !m2_reg;
   assign wb_v      = m2_reg || (late_v && !late_ptw);
-  assign wb_rob    = m2_reg ? m2_rob : q_rob[late];
-  assign wb_d      = m2_reg ? m2_d   : q_d[late];
+  assign wb_rob    = m2_reg ? m2_rob : late_rob;
+  assign wb_d      = m2_reg ? m2_d   : late_d;
   assign wb_data   = m2_reg ? ld_val : late_val;
   assign pt_rvalid = (m2_v && m2_ptw) || late_ptw;
   assign pt_rdata  = late_ptw ? q_data[late] : m2_dw;
@@ -717,8 +735,8 @@ module rv64_ooo_lsu
   // when it is in the align stage; those of a late load after its write
   assign wk_v[0]   = (lk_v && lk_hit) || (sp_ld && a_d != '0);
   assign wk_tag[0] = sp_ld ? a_d : m1_d;
-  assign wk_v[1]   = late_v && !late_ptw && !m2_reg && (q_d[late] != '0);
-  assign wk_tag[1] = q_d[late];
+  assign wk_v[1]   = late_v && !late_ptw && !m2_reg && (late_d != '0);
+  assign wk_tag[1] = late_d;
 
   // ===================================================== special accesses
   logic drained, sp_wrote, fl_busy;
@@ -752,9 +770,29 @@ module rv64_ooo_lsu
     end
   end
 
-  assign ur_addr = pa;
-  assign ur_be   = a_be;
-  assign tr_addr = {{sq_addr[cx1], 3'b000}, {sq_addr[cx0], 3'b000}};
+  // A special access uses its address from a register: straight from the AGU it would be a
+  // path through the TLB, the D$ and the whole bus. (It starts the cycle after a_go_sp anyway.)
+  logic [31:0] sp_pa;
+  logic [7:0]  sp_be;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      sp_pa <= 32'b0;  sp_be <= 8'b0;
+    end else if (a_go_sp) begin
+      sp_pa <= pa;     sp_be <= a_be;
+    end
+  end
+  assign ur_addr = sp_pa;
+  assign ur_be   = sp_be;
+  logic [31:0] hd_addr;                          // address of the entry at the head
+  always_comb begin
+    hd_addr = '0;
+    tr_addr = '0;
+    for (int i = 0; i < SQ; i++) begin
+      if (hx  == SW'(i)) hd_addr    = {sq_addr[i], 3'b000};
+      if (cx0 == SW'(i)) tr_addr[0] = {sq_addr[i], 3'b000};
+      if (cx1 == SW'(i)) tr_addr[1] = {sq_addr[i], 3'b000};
+    end
+  end
   assign tr_be   = {sq_be[cx1],   sq_be[cx0]};
   assign tr_data = {sq_data[cx1], sq_data[cx0]};
 
@@ -770,7 +808,7 @@ module rv64_ooo_lsu
     .ld_wait    (dc_wait),
     .ld_mshr    (dc_mshr),
     .st_req     (st_req),
-    .st_addr    ({sq_addr[hx], 3'b000}),
+    .st_addr    (hd_addr),
     .st_data    (sq_data[hx]),
     .st_be      (sq_be[hx]),
     .st_ack     (st_ack),
@@ -786,9 +824,9 @@ module rv64_ooo_lsu
     .sp_amo     (a_amo),
     .sp_cbo     (a_cbo),                         // (sp_flush goes first)
     .sp_we      (a_we),
-    .sp_addr    (pa),
+    .sp_addr    (sp_pa),
     .sp_wdata   (a_amo ? st_wdata : sq_data[ax]),
-    .sp_be      (a_be),
+    .sp_be      (sp_be),
     .sp_amo_op  (a_amo_op),
     .sp_amo_d   (a_f3[0]),
     .sp_done    (sp_done),

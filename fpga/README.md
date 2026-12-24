@@ -41,8 +41,8 @@ router2`), seeds 2, 3 and 4.
 
 | | In-order | In-order, F and D | Out-of-order | Out-of-order, F and D |
 |---|---:|---:|---:|---:|
-| Xilinx LUT | 36,045 | 43,058 | 72,800 | 86,000 |
-| of a ZU48DR's 425,000 | 8% | 10% | 17% | 20% |
+| Xilinx LUT | 36,045 | 43,058 | 68,500 | 83,100 |
+| of a ZU48DR's 425,000 | 8% | 10% | 16% | 20% |
 | LUT-RAM cells (4 LUTs each, mostly) | 2,109 | 2,185 | 2,833 | 3,430 |
 | FF | 9,414 | 11,178 | 21,600 | 24,500 |
 | DSP48E1 / BRAM | 16 / 16 | 28 / 16 | 16 / 16 | 28 / 16 |
@@ -51,7 +51,8 @@ router2`), seeds 2, 3 and 4.
 
 The in-order columns are the whole SoC, flattened. The out-of-order ones are the sum of
 `--jobs breakdown`, which counts each module once (a second ALU and a few small ones are missing:
-about 4,000 LUTs more).
+about 4,000 LUTs more). Their 4 KiB row is older: 4,400 and 2,900 LUTs of it have gone since, with the
+accidental multipliers (below).
 
 The faster memory writes (write-back queue, early refills, 4 misses in flight, 8-entry store buffer)
 came after this table: about 2,000 LUTs and 340 flip-flops more in the in-order core (38,007 and 9,752
@@ -68,7 +69,7 @@ of its logic cells), and a version with 8 KiB caches fills 91% of it, which next
 not route. What can be said: the longest logic path before placement did not grow (27.8 ns
 estimated, 28.0 before), so the caches are not on it. The version before, with 4 KiB caches, the new
 predictor and without F and D, routed at 21.5 MHz (seed 2, 63,663 of 83,640 cells); before
-the predictor it was 22.2 / 20.7 / 21.6 MHz. The out-of-order core's clock was never measured.
+the predictor it was 22.2 / 20.7 / 21.6 MHz. For the out-of-order core, see its longest paths below.
 
 `rv64_fetch` used to be the third entry below. Its parcel buffer kept a PC and a
 target for every 2-byte slot; now there is one of each per fetch group, in LUT-RAM:
@@ -101,15 +102,48 @@ out-of-order core's logic goes (LUTs, Xilinx, by module):
 
 | Module | LUT | Why, and what would help |
 |---|---:|---|
-| `rv64_ooo_core` | 23,800 | mostly the per-instruction arrays (PC, immediate, target, control) with 2 write ports, which don't fit LUT-RAM. Two banks, odd and even ROB entries, would |
-| `rv64_ooo_lsu` | 9,400 | store-to-load forwarding, load table |
-| `rv64_ooo_iq` | 7,500 | age comparisons for four ports |
+| `rv64_ooo_core` | 23,900 | mostly the per-instruction arrays (PC, immediate, target, control) with 2 write ports, which don't fit LUT-RAM. Two banks, odd and even ROB entries, would |
+| `rv64_ooo_lsu` | 6,900 | store-to-load forwarding, load table. It was 9,400 with a multiplexer for the address of every store-queue entry by age; now each entry is compared where it stands |
+| `rv64_ooo_iq` | 6,800 | age comparisons for four ports, now one for every pair of entries, used by all ports. It was 7,400 |
 | `rv64_ooo_prf` | 7,100 + 1,320 LUT-RAM cells | 96 x 64, 10 read and 4 write ports: a bank per write port and a live-value table. It was 33,900 in flip-flops (64 x 64). Without F and D: 3,700 + 768 cells |
-| `rv64_ooo_rename` | 5,400 | two maps of 64 registers, 8 checkpoints. 3,400 without F and D |
+| `rv64_ooo_rename` | 5,600 | two maps of 64 registers, 8 checkpoints. 2,700 without F and D (it was 5,400 and 3,400) |
 | `rv64_dcache` + its `rv64_plru` | 8,700 + 880 LUT-RAM cells, 2,000 | 16 KiB. 4 KiB took 4,600 in all. Block RAM would need another pipeline stage |
-| `rv64_icache` + its `rv64_plru` | 2,800 + 816 LUT-RAM cells, 1,500 | |
+| `rv64_icache` + its `rv64_plru` | 2,700 + 816 LUT-RAM cells, 1,500 | |
 | `rv64_fpu`, `rv64_fdivsqrt` | 4,400 and 1,400 | |
 | `rv64_alu` (each of 2) | 3,500 | |
+
+The 115 accidental multipliers of the `rv64_ooo_*` files (an index into elements of 3, 5, 6, 7 or 29
+bits) are gone, with the same cycles. Yosys had removed most of them itself; what they cost was the code
+around them. The largest gain is in the issue queue's logic depth: 99 ns -> 44 ns for the module alone.
+
+### The out-of-order core's longest paths
+
+A first look, without F and D. The design is too big for the ECP5-85F, so this is the logic depth
+before placement: a LUT with an average wire counts 1 ns, a wide multiplexer 0.4, a LUT-RAM read 1.2.
+Good for comparing, not for MHz. By the same method the in-order core has 26.6 ns.
+
+**It was 50 ns.** Two paths were far longer than the rest, and needed no pipeline stage:
+
+| | Path | ns | Cut |
+|---|---|---:|---|
+| 1 | queue entry's ROB number -> age -> oldest memory instruction, atomic and store without address, each found by 16 comparisons in a row (31 ns) -> who may go -> select -> register read -> AGU operand | 50 | decided by pairs now, like the select. No cycles. The module alone: 44 -> 18 ns |
+| 2 | load data -> address -> D-TLB -> address of a device access or atomic -> bus unit -> crossbar -> CLINT -> read beat valid -> D$ hit on that beat -> load hit -> AGU free, wakeup | 45 | these accesses start a cycle after the address is known: taken from a register now. No cycles |
+
+**With both cut: 28 ns**, close to the in-order core. Many paths are now
+nearly equal (the in-order core: 24 ns in this run, which left out Yosys's `share` pass, see below):
+
+| | Path | ns | Cut (costs are estimates) |
+|---|---|---:|---|
+| 3 | parcel buffer -> align, RVC expand (10) -> decode (16) -> rename map (22) -> ready table and six wakeup tags -> ready bit in the queue | 28 | a register between decode and rename. One more cycle per mispredict: about 2% on the C kernels, 8% on qsort, going by what the third bubble cost the in-order core |
+| 4 | parcel buffer -> decode -> what the instruction needs (18) -> is there room: `fire` (21) -> buffer count, ROB flags, queue entry, rename map | 27 | the same register |
+| 5 | queue entry -> ready -> oldest of its group (12) -> its tags (16) -> register read -> EX operand | 25 | a register-read stage: another cycle per mispredict, and a second set of bypasses |
+| 6 | the same select -> destination tag -> wakeup (21) -> ready table | 27 | write the table a cycle later and compare with the tags of the last cycle too. No cycles |
+| 7 | store-queue addresses -> match by age (11) -> all bytes covered (16) -> load leaves the lookup stage (20) -> AGU free -> memory port issues | 26 | a place to wait in front of the AGU, so that the issue needn't know what the lookup does in this cycle. Cycles only behind a load that waits |
+| 8 | load data -> ALU, or branch compare -> mispredict -> redirect -> I$; result -> through the register file -> operand | 24 | redirect from a register (as in the in-order core: one bubble) |
+| 9 | fetch PC -> I-TLB -> I$ tags -> hit -> next PC, predictor | 24 | shared with the in-order core |
+
+Yosys's `share` pass lets unrelated logic use one shifter when it can prove that both never need it at
+once. The in-order core has 23.8 instead of 26.6 ns without it. `synth_ecp5` has no option to leave it out.
 
 ## v4 numbers
 
