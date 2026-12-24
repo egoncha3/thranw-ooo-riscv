@@ -15,7 +15,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 import programs  # noqa: E402
 import sim  # noqa: E402
 from ooo_monitor import EVENTS  # noqa: E402
-from test_core import (DIRECTED, SIG_X24, UNMODELLED, check_vs_iss, cycles_of,  # noqa: E402
+from test_core import (DIRECTED, INTERPRETER, SIG_X24, UNMODELLED, check_vs_iss, cycles_of,  # noqa: E402
                        slope, squashed_walk, timed)
 
 pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only (CORE=ooo)")
@@ -408,5 +408,7 @@ def test_ooo_corner_cases():
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
     run("selfmod", programs.wrap((start + DIRECTED["fence_i_selfmod_lane1"]) * 4))
+    # jumps whose target depends on the path
+    run("interpreter", programs.wrap(INTERPRETER))
     missing = {what: seen[what] for what in EVENTS if seen[what] < 3}
     assert not missing, (missing, seen)

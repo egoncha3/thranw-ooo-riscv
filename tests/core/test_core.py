@@ -2280,10 +2280,8 @@ def test_timing_predictor_btb_reach(kind):
     assert res["mispredicts"] <= calm, res
 
 
-def test_predictor_tagged_tables():
-    """A little interpreter: its dispatch jump and a branch depend on the path. The
-    checkpoint monitor watches, and must see the tagged tables decide."""
-    body = """
+# A little interpreter: its dispatch jump and a branch depend on the path
+INTERPRETER = """
         .option push
         .option norvc
         li   x8, 60
@@ -2321,8 +2319,12 @@ def test_predictor_tagged_tables():
         .balign 8
 8:      nop
         .option pop
-    """
-    res = check_vs_iss("bp_tagged", programs.wrap(body), bp_check=True)
+"""
+
+
+def test_predictor_tagged_tables():
+    """The checkpoint monitor watches an interpreter, and must see the tagged tables decide."""
+    res = check_vs_iss("bp_tagged", programs.wrap(INTERPRETER), bp_check=True)
     seen = res["ooo_seen" if sim.OOO else "bp_seen"]
     for what in ("history overrules bimodal counter", "indirect target by history", "straddler's target looked up"):
         assert seen.get(what, 0) >= 100, (what, seen)
