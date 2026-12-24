@@ -36,6 +36,13 @@ def test_unit(toplevel, module, flt):
     sim.run_test(toplevel, module, sim.BUILD / "unit" / toplevel, test_filter=flt)
 
 
+def test_bpu_small_tables():
+    """The same comparison with the predictor's smallest tables: nearly everything collides."""
+    sim.run_test("rv64_bpu", "tb_bpu", sim.BUILD / "unit" / "rv64_bpu_small",
+                 params=(("BTB_SETS", 16), ("STAMP_UNIT", 3), ("BIM_ENTRIES", 16), ("TAGE_ENTRIES", 16),
+                         ("ITT_ENTRIES", 8), ("RAS_DEPTH", 4), ("CKPTS", 8)))
+
+
 def test_rvc_expand_with_fp():
     """The same exhaustive check with the compressed FP loads and stores."""
     sim.run_test("rv64_rvc_expand", "tb_rvc", sim.BUILD / "unit" / "rv64_rvc_expand_fp",

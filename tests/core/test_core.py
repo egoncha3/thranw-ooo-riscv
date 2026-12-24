@@ -2253,14 +2253,15 @@ def test_timing_predictor_call_recovery():
     # call's return address.
     body = """
         li   x8, 200
-        li   x9, 0xACE1
+        li   x9, 0x2F6E2B1
         la   x15, 5f
-1:      srli x10, x9, 1
+1:      slli x10, x9, 13            # (xorshift: a simple LFSR's bits can be learned)
+        xor  x9, x9, x10
+        srli x10, x9, 7
+        xor  x9, x9, x10
+        slli x10, x9, 17
+        xor  x9, x9, x10
         andi x11, x9, 1
-        neg  x12, x11
-        li   x13, 0xB400
-        and  x12, x12, x13
-        xor  x9, x10, x12
         slli x11, x11, 4
         add  x14, x15, x11
         jalr x1, 0(x14)             # site A
@@ -2359,7 +2360,7 @@ def test_predictor_checkpoints(kind):
         c.nop
 3:      addi x8, x8, -1
         bnez x8, 1b
-        """), bp_check=True)
+        """ + RANDOM_BRANCHES), bp_check=True)
         assert res["bp_seen"]["straddle"] > 200, res["bp_seen"]
     elif kind == "lane1":                 # stale BTB entry on a lane-1 instruction
         res = check_vs_iss(name, programs.wrap(DIRECTED["fence_i_selfmod_lane1"] + RANDOM_BRANCHES), bp_check=True)

@@ -4,11 +4,13 @@ A wrong checkpoint index or recovery only costs cycles, so no program result
 shows it. This monitor records every fetch group as it is checkpointed and
 then checks, each cycle:
   * every instruction in EX (both lanes) carries the checkpoint of the group
-    its first parcel came from, and the right "after" bit
+    its first parcel came from
   * after a redirect, history and RAS top / count are those of the
-    redirecting instruction, plus its real outcome if it mispredicted
+    redirecting instruction, plus its real outcome if it mispredicted, and the
+    tagged tables were looked up with the index that its group makes
   * a fetch group advances them by its prediction, and not at all for a fault
-    parcel or the second half of a straddling instruction
+    parcel or the second half of a straddling instruction. The latter leaves the
+    lookup alone, too: the target's was made by the group before
 """
 
 from __future__ import annotations
@@ -17,54 +19,49 @@ from collections import Counter
 
 from cocotb.triggers import ReadOnly, RisingEdge
 
-RAS_DEPTH = 4
-GHR, PATH = 0xFFF, 3                                     # history: 12 bits, 3 per indirect jump
+PHR = (1 << 200) - 1                                     # path history: two bits per taken branch or jump
+
+
+def path_bits(pc: int, target: int) -> int:
+    return (pc >> 1 ^ target >> 1 ^ target >> 4) & 3
 
 
 class Groups:
-    """Every fetch group as it was checkpointed: (block, offset of a branch
-    predicted not taken, predictor state before it)."""
+    """Every fetch group as it was checkpointed: (block, predictor state before
+    it, the lookup that it makes for the next one)."""
 
     def __init__(self, fetch) -> None:
         self.f, self.b = fetch, fetch.u_bpu
+        self.depth = 1 << len(self.b.top)                # return stack entries
         self.groups: dict[int, tuple] = {}
 
-    def state(self) -> tuple[int, int, int]:
-        return int(self.b.ghr.value), int(self.b.top.value), int(self.b.cnt.value)
+    def state(self) -> tuple[int, int, int, int]:
+        return int(self.b.phr.value), int(self.b.top.value), int(self.b.cnt.value), int(self.b.lk.value)
 
-    def check(self, pc: int, ck: int, after: int, who: str) -> bool:
-        """The instruction at pc carries the checkpoint of its group and the
-        right "after" bit; returns that bit."""
-        g = self.groups[ck]
-        want = g[1] is not None and (pc >> 1) & 3 > g[1]
-        assert g[0] == pc >> 3 and after == want, \
-            f"{who} pc={pc:#x}: checkpoint {ck} is of block {g[0] << 3:#x}, after={after}"
-        return want
+    def check(self, pc: int, ck: int, who: str) -> None:
+        """The instruction at pc carries the checkpoint of its group."""
+        block = self.groups[ck][0]
+        assert block == pc >> 3, f"{who} pc={pc:#x}: checkpoint {ck} is of block {block << 3:#x}"
 
-    def recovered(self, ck: int, after: int, jump=None, seen: Counter | None = None) -> tuple[int, int, int]:
-        """Predictor state after a redirect by an instruction of group ck; jump
+    def recovered(self, ck: int, pc: int, jump=None, seen: Counter | None = None) -> tuple[int, int, int, int]:
+        """Predictor state after a redirect by the instruction at pc, of group ck; jump
         = (kind, taken, rd, rs1, target) if it was a mispredicted jump or branch."""
         seen = Counter() if seen is None else seen
-        ghr, top, cnt = self.groups[ck][2]
-        kind, taken, rd, rs1, target = jump or (None,) * 5
-        indirect = kind == "jalr" and rs1 != rd if rd in (1, 5) else kind == "jalr" and rs1 not in (1, 5)
-        if kind == "branch":                             # (one bit per group: replaces "after")
-            ghr = (ghr << 1 | taken) & GHR
-        elif indirect:
-            ghr = (ghr << PATH | (target >> 2) % (1 << PATH)) & GHR
-            seen["indirect"] += 1
-        elif after:
-            ghr = (ghr << 1) & GHR
+        _, (phr, top, cnt, _), lk = self.groups[ck]
         if jump:
+            kind, taken, rd, rs1, target = jump
+            if taken:
+                phr = (phr << 2 | path_bits(pc, target)) & PHR
             if kind == "branch":
                 seen["branch outcome"] += 1
+                seen["branch not taken"] += not taken
             elif rd in (1, 5):
-                top, cnt = (top + 1) % RAS_DEPTH, min(cnt + 1, RAS_DEPTH)
+                top, cnt = (top + 1) % self.depth, min(cnt + 1, self.depth)
                 seen["call"] += 1
             elif kind == "jalr" and rs1 in (1, 5) and cnt:
-                top, cnt = (top - 1) % RAS_DEPTH, cnt - 1
+                top, cnt = (top - 1) % self.depth, cnt - 1
                 seen["return"] += 1
-        return ghr, top, cnt
+        return phr, top, cnt, lk
 
     def push(self, seen: Counter | None = None):
         """Record the group fetched this cycle, if any; returns the predictor
@@ -73,28 +70,21 @@ class Groups:
         i = lambda h: int(h.value)  # noqa: E731
         if not i(f.push) or i(f.redirect):
             return None
-        ghr, top, cnt = state = self.state()
-        taken = i(b.pred_taken)
-        follows = (taken or i(b.pred_nt)) and not i(f.pend) and i(f.f_fault) == 0
-        nt = i(b.pred_off) if follows and not taken else None
-        self.groups[i(f.ck_id)] = (i(f.pc) >> 3, nt, state)
+        phr, top, cnt, lk = state = self.state()
+        fault, pc = i(f.f_fault) != 0, i(f.pc)
+        self.groups[i(f.ck_id)] = (pc >> 3, state, i(b.lk_nx))
         if seen is not None:
             seen["straddle"] += i(f.pend)
-        if follows:
-            kind = i(b.k)                                # branch, jump, return, call
-            if kind == 0:
-                ghr = (ghr << 1 | taken) & GHR
-            elif i(b.ind):
-                ghr = (ghr << PATH | (i(b.pred_target) >> 2) % (1 << PATH)) & GHR
-            elif i(b.nt_before):                         # the other way's branch, before this jump
-                ghr = (ghr << 1) & GHR
-            if kind == 0:
-                pass
-            elif kind == 2 and cnt:
-                top, cnt = (top - 1) % RAS_DEPTH, cnt - 1
-            elif kind == 3:
-                top, cnt = (top + 1) % RAS_DEPTH, min(cnt + 1, RAS_DEPTH)
-        return (ghr, top, cnt), f"fetch at pc={i(f.pc):#x}"
+        if not fault and not i(f.pend):
+            lk = i(b.lk_nx)
+            if i(b.pred_taken):
+                kind = i(b.k)                            # branch, jump, return, call
+                phr = (phr << 2 | path_bits(i(b.pred_off) << 1, i(b.pred_target))) & PHR
+                if kind == 2 and cnt:
+                    top, cnt = (top - 1) % self.depth, cnt - 1
+                elif kind == 3:
+                    top, cnt = (top + 1) % self.depth, min(cnt + 1, self.depth)
+        return (phr, top, cnt, lk), f"fetch at pc={pc:#x}"
 
 
 async def monitor(dut, seen: Counter) -> None:
@@ -116,11 +106,11 @@ async def monitor(dut, seen: Counter) -> None:
             assert got == expect[0], f"{expect[1]}: predictor state {got}, expected {expect[0]}"
             expect = None
         expect, recovery = recovery, None
-        for lane, valid, pc, ck, after in (
-                (0, core.ex0_valid, core.ex0_pc, core.ex0_ck, core.ex0_after),
-                (1, core.ex1_valid, core.ex1_pc, core.ex1_ck, core.ex1_after)):
+        for lane, valid, pc, ck in (
+                (0, core.ex0_valid, core.ex0_pc, core.ex0_ck),
+                (1, core.ex1_valid, core.ex1_pc, core.ex1_ck)):
             if i(valid):
-                seen["after"] += g.check(i(pc), i(ck), i(after), f"lane {lane}")
+                g.check(i(pc), i(ck), f"lane {lane}")
                 seen["instructions"] += 1
         seen["illegal, predicted to jump"] += i(core.x_exc) and i(core.ex0_illegal) and i(core.ex0_pt)
         if i(core.ex_redirect):
@@ -128,19 +118,18 @@ async def monitor(dut, seen: Counter) -> None:
             # unless only lane 1 redirects
             x = not i(core.ex0_valid)
             one = not x and not i(core.lane0_redirect) and not i(core.x_fail)
-            pc, ck, after = (core.x_pc, core.x_ck, core.x_after) if x else \
-                (core.ex1_pc, core.ex1_ck, core.ex1_after) if one else \
-                (core.ex0_pc, core.ex0_ck, core.ex0_after)
+            pc, ck = (core.x_pc, core.x_ck) if x else (core.ex1_pc, core.ex1_ck) if one else \
+                (core.ex0_pc, core.ex0_ck)
             ck = i(ck)
             seen["redirect lane 1" if one else "redirect lane 0"] += 1
-            if one and g.groups[ck][2] != g.groups[i(core.ex0_ck)][2]:
+            if one and g.groups[ck][1] != g.groups[i(core.ex0_ck)][1]:
                 seen["lane 1 in another group"] += 1
             jump = None
             if not one and i(core.mispredict0):
                 kind = "branch" if i(core.ex0_branch) else "jalr" if i(core.ex0_jalr) else \
                     "jal" if i(core.ex0_jal) else None
                 jump = kind and (kind, i(core.jump_taken), i(core.ex0_rd), i(core.ex0_rs1), i(core.jump_target))
-            recovery = (g.recovered(ck, i(after), jump, seen),
+            recovery = (g.recovered(ck, i(pc), jump, seen),
                         f"recovery at pc={i(pc):#x}")
         pushed = g.push(seen)
         if expect is None:                               # (push never coincides with a redirect)

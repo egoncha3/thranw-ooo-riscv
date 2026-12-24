@@ -19,16 +19,16 @@
 // Prediction: the first entry of the block, at or after the fetch offset, that
 // is a jump or a branch predicted taken -> taken at parcel `pred_off`.
 //
-// All tables are read through registers (one read and one write port each: block
-// RAM or distributed RAM), so a prediction starts from registers and has no RAM in it:
+// All tables are read through registers and have one read and one write port:
 //   * BTB and bimodal counters are read with the address of the next fetch (nx_pc), while
-//     it is written into the PC.
+//     it is written into the PC: that is what block RAM does.
 //   * TAGE and ITT are looked up one group ahead: their index is made of the PC of
 //     the group *before* and the history before that one, both known at the start of its
 //     cycle. The PC of the group itself is in the tag, compared when it is known. (The
 //     group before and this PC together say how the last branch went, so nothing is lost.)
-//     After a redirect the group before is the one the redirect comes from; its
-//     index waits in its checkpoint.
+//     Distributed RAM: read within that cycle, so that the tag check starts from flip-flops.
+//     The first group after a redirect has no group before it: it does without (3% more
+//     mispredicts than with an index saved for it, but no late signal on the way to a RAM).
 //
 // Speculative state and checkpoints. The path history and the RAS only
 // exist as speculative state, advanced as groups are fetched. The history
@@ -166,14 +166,13 @@ module rv64_bpu #(
   logic [RAS_PW:0]            cnt;
 
   // Checkpoints: a circular buffer, one entry per fetch group.
-  // To recover: state before the group, and the lookup of the group behind it
+  // To recover: the state before the group
   localparam int LKW = NT * (TIW + TT) + IIW + TT;   // one lookup: indices and history parts of the tags
-  localparam int RDW = 2 * 3 + 1 + 8 + NT * 2 * 6 + 3; // what a group read, for training (rd_now)
+  localparam int RDW = 2 * 3 + 1 + 8 + NT * 2 * 6 + 4; // what a group read, for training (rd_now)
   logic [PHR-1:0]      ck_phr [CKPTS];
   logic [RAS_PW-1:0]   ck_top [CKPTS];
   logic [RAS_PW:0]     ck_cnt [CKPTS];
   logic [37:0]         ck_tos [CKPTS];
-  logic [LKW-1:0]      ck_nx  [CKPTS];
   // To train: the group's own lookup and what it read
   logic [LKW-1:0]      ck_lk  [CKPTS];
   logic [RDW-1:0]      ck_rd  [CKPTS];
@@ -263,9 +262,10 @@ module rv64_bpu #(
     logic [BTB_IW-1:0] ra, wa, sa;
     logic              v;
     logic [TAG_W-1:0]  tg;
-    initial for (int i = 0; i < BTB_SETS; i++) begin
-      btb[i]   = '0;
-      stamp[i] = '0;
+    // (two loops: Yosys refuses loop variables above 4000)
+    initial for (int i = 0; i < BTB_SETS / 16; i++) for (int j = 0; j < 16; j++) begin
+      btb[16*i+j]   = '0;
+      stamp[16*i+j] = '0;
     end
     assign ra = (w == 0) ? nx_i : nx_i ^ nx_hi;
     assign sa = (w == 0) ? u_i  : u_i ^ u_hi;
@@ -299,11 +299,11 @@ module rv64_bpu #(
   // ------------------------------------------------------- tagged tables
   // The lookup for the next group: index = the start of this one ^ folded history before it, and
   // the history's part of the tag
-  logic [LKW-1:0] lk_nx, lk_rd, lk;                  // from this group; the one to read; the one read
+  logic [LKW-1:0] lk_nx, lk;                         // from this group; for this group
+  logic           lk_v;                              // there was one
   logic           lk_en;
-  assign lk_rd = rec_valid ? ck_nx[rec_ck] : lk_nx;
-  assign lk_en = rec_valid || (nx_valid && nx_group);
-  always_ff @(posedge clk) if (lk_en) lk <= lk_rd;
+  assign lk_en = nx_valid && nx_group;               // (what a redirect reads isn't used: lk_v)
+  always_ff @(posedge clk) if (lk_en) lk <= lk_nx;
 
   logic [TT-1:0]  pc_t, u_pc_t;                      // the PC's part of the tag
   assign pc_t   = if_pc[3 +: TT] ^ if_pc[3+TT +: TT] ^ if_pc[3+2*TT +: TT];
@@ -335,8 +335,8 @@ module rv64_bpu #(
     assign tg_want = pc_t   ^ lk  [AT + TIW +: TT];
     assign u_tg    = u_pc_t ^ u_lk[AT + TIW +: TT];
     for (genvar h = 0; h < 2; h++) begin : g_bank    // half of the block
-      (* no_rw_check *) logic [TT+3:0] tab [TAGE_ENTRIES];   // {tag, parcel, counter}
-      (* no_rw_check *) logic          use_ [TAGE_ENTRIES];
+      (* no_rw_check, ram_style = "distributed" *) logic [TT+3:0] tab  [TAGE_ENTRIES];   // {tag, parcel, counter}
+      (* no_rw_check, ram_style = "distributed" *) logic          use_ [TAGE_ENTRIES];
       logic [TT+3:0] e;
       logic          u;
       initial for (int i = 0; i < TAGE_ENTRIES; i++) begin
@@ -345,13 +345,13 @@ module rv64_bpu #(
       end
       always_ff @(posedge clk) begin
         if (lk_en) begin
-          e <= tab [lk_rd[AT +: TIW]];
-          u <= use_[lk_rd[AT +: TIW]];
+          e <= tab [lk_nx[AT +: TIW]];
+          u <= use_[lk_nx[AT +: TIW]];
         end
         if (tw_en[t] && u_pc[2] == 1'(h)) tab [u_lk[AT +: TIW]] <= {u_tg, u_pc[1], tw_c[t]};
         if (tw_u[t]  && u_pc[2] == 1'(h)) use_[u_lk[AT +: TIW]] <= tw_uv;
       end
-      assign t_m [2*t+h]      = (e[TT+3:4] == tg_want);
+      assign t_m [2*t+h]      = lk_v && (e[TT+3:4] == tg_want);
       assign t_lo[2*t+h]      = e[3];
       assign t_c [3*(2*t+h) +: 3] = e[2:0];
       assign t_u [2*t+h]      = u;
@@ -366,30 +366,35 @@ module rv64_bpu #(
       assign h[t] = t_m[2*t+o/2] && (t_lo[2*t+o/2] == 1'(o%2));
       assign d[t] = t_c[3*(2*t+o/2)+2];
     end
-    assign dir[o] = h[4] ? d[4] : h[3] ? d[3] : h[2] ? d[2] : h[1] ? d[1] : h[0] ? d[0] : bc[o][1];
+    assign dir[o] = (h == '0) ? bc[o][1] : h[4] ? d[4] : h[3] ? d[3] : h[2] ? d[2] : h[1] ? d[1] : d[0];
   end
 
   // Indirect jumps: the target that followed this path before
   localparam int AI = NT * (TIW + TT);
-  (* no_rw_check *) logic [TT+38:0] itt   [ITT_ENTRIES];     // {valid, tag, target}
-  (* no_rw_check *) logic [1:0]     itt_c [ITT_ENTRIES];     // confidence
-  logic [TT+38:0] ie;
+  (* no_rw_check, ram_style = "distributed" *) logic [TT:0] itt_g [ITT_ENTRIES];     // {valid, tag}
+  (* no_rw_check *) logic [37:0] itt   [ITT_ENTRIES];        // target
+  (* no_rw_check *) logic [1:0]  itt_c [ITT_ENTRIES];        // confidence
+  logic [TT:0]    ig;
+  logic [37:0]    ie;
   logic [1:0]     ic;
   logic           itt_hit, iw_en, iw_c;
   logic [1:0]     iw_cv;
   initial for (int i = 0; i < ITT_ENTRIES; i++) begin
+    itt_g[i] = '0;
     itt[i]   = '0;
     itt_c[i] = '0;
   end
   always_ff @(posedge clk) begin
     if (lk_en) begin
-      ie <= itt  [lk_rd[AI +: IIW]];
-      ic <= itt_c[lk_rd[AI +: IIW]];
+      ig <= itt_g[lk_nx[AI +: IIW]];
+      ie <= itt  [lk_nx[AI +: IIW]];
+      ic <= itt_c[lk_nx[AI +: IIW]];
     end
-    if (iw_en) itt  [u_lk[AI +: IIW]] <= {1'b1, u_pc_t ^ u_lk[AI + IIW +: TT], u_tgt};
+    if (iw_en) itt_g[u_lk[AI +: IIW]] <= {1'b1, u_pc_t ^ u_lk[AI + IIW +: TT]};
+    if (iw_en) itt  [u_lk[AI +: IIW]] <= u_tgt;
     if (iw_c)  itt_c[u_lk[AI +: IIW]] <= iw_cv;
   end
-  assign itt_hit = ie[TT+38] && (ie[38 +: TT] == (pc_t ^ lk[AI + IIW +: TT]));
+  assign itt_hit = lk_v && ig[TT] && (ig[TT-1:0] == (pc_t ^ lk[AI + IIW +: TT]));
 
   // ------------------------------------------------ prediction, for each way
   logic [1:0]       w_t;                             // predicts taken
@@ -423,7 +428,7 @@ module rv64_bpu #(
   logic [1:0][1:0]  t_ph;
   for (genvar w = 0; w < 2; w++) begin : g_tgt
     assign t_tgt[w] = (w_k[w] == K_RET && ras_ok) ? tos :
-                      (w_ind[w] && itt_hit)       ? ie[37:0] : w_tgt[w];
+                      (w_ind[w] && itt_hit)       ? ie : w_tgt[w];
     assign t_ph[w]  = t_tgt[w][1:0] ^ t_tgt[w][4:3] ^ w_off[w];
   end
   logic [37:0] tsel;
@@ -475,8 +480,11 @@ module rv64_bpu #(
       top   <= '0;
       cnt   <= '0;
       rd_ok <= 1'b0;
+      lk_v  <= 1'b0;
     end else begin
-      if (nx_valid) rd_ok <= 1'b1;
+      if (nx_valid)       rd_ok <= 1'b1;
+      if (rec_valid)      lk_v  <= 1'b0;
+      else if (lk_en)     lk_v  <= 1'b1;
       if (rec_valid) begin
         phr        <= (rec_apply && upd_taken) ? {r_phr[PHR-3:0], u_ph} : r_phr;
         top        <= r_top;
@@ -521,7 +529,7 @@ module rv64_bpu #(
 
   // What the lookup read, as training needs it. The way to replace: the one trained longer ago
   logic [RDW-1:0] rd_now;
-  assign rd_now = {itt_hit, ic, t_m, t_lo, t_u, t_c, bc, w_age[0] < w_age[1], w_m, w_off};
+  assign rd_now = {lk_v, itt_hit, ic, t_m, t_lo, t_u, t_c, bc, w_age[0] < w_age[1], w_m, w_off};
 
   // Contents need no reset (guarded by the pointers): LUT-RAM friendly
   // (with a redirect in the same cycle the entry written is a free one)
@@ -531,20 +539,19 @@ module rv64_bpu #(
       ck_top[ck_id] <= top;
       ck_cnt[ck_id] <= cnt;
       ck_tos[ck_id] <= tos;
-      ck_nx[ck_id]  <= lk_nx;
       ck_lk[ck_id]  <= lk;
       ck_rd[ck_id]  <= rd_now;
     end
   end
 
   // ------------------------------------------ training, second cycle: write
-  logic                r_ih, r_vic;
+  logic                r_lk, r_ih, r_vic;
   logic [1:0]          r_ic, r_m, u_match;
   logic [1:0][1:0]     r_off;
   logic [2*NT-1:0]     r_tm, r_tlo, r_tu;
   logic [2*NT*3-1:0]   r_tc;
   logic [3:0][1:0]     r_bc;
-  assign {r_ih, r_ic, r_tm, r_tlo, r_tu, r_tc, r_bc, r_vic, r_m, r_off} = u_rd;
+  assign {r_lk, r_ih, r_ic, r_tm, r_tlo, r_tu, r_tc, r_bc, r_vic, r_m, r_off} = u_rd;
 
   assign u_match = {r_m[1] && r_off[1] == u_pc[2:1], r_m[0] && r_off[0] == u_pc[2:1]};
   assign u_way   = u_match[1] || (!u_match[0] && r_vic);
@@ -590,7 +597,7 @@ module rv64_bpu #(
   logic [NT-1:0] free, pick;
   logic [7:0]    rnd;
   assign u_dir = u_know && u_br;
-  assign want  = u_dir && u_match != 2'b00 && pd != u_tk;
+  assign want  = u_dir && r_lk && u_match != 2'b00 && pd != u_tk;
   assign skip  = (rnd[1:0] == 2'b00);
   always_comb begin
     free = longer & ~uu;
@@ -621,7 +628,7 @@ module rv64_bpu #(
 
   // Indirect targets: a wrong one goes once its confidence is used up
   logic i_v, i_good;
-  assign i_v    = u_v && u_ind;
+  assign i_v    = u_v && u_ind && r_lk;
   assign i_good = r_ih && !u_miss;
   assign iw_en  = i_v && !i_good && r_ic == 2'd0;
   assign iw_c   = i_v;

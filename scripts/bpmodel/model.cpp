@@ -66,6 +66,7 @@ struct Look {                                                    // what a group
     u64 pc; Hist h;                                              // before the group
     u64 ppc; Hist ph;                                            // the group before it, and its history
     u32 ix[MAXT], tg[MAXT], iix[MAXT], itg[MAXT];
+    bool none;                                               // (norec)
     signed char bim[4]; Ent e[MAXT][4]; int way[4];          // (snap=1)
 };
 struct Train { long at; Look l; Rec r; int kind; bool ind, taken; };
@@ -82,6 +83,8 @@ struct Model {
     int hl[MAXT], ubits = p("ubits", 1), uperiod = p("uperiod", 18), nalloc = p("nalloc", 1), usealt = p("usealt", 1);
     int tagh = p("tagh", 0);         // history in the tags: 0: up to this group, 1: only up to the one before, one fold
     int snap = p("snap", 0);         // 1: training works from what the prediction read (no second read port)
+    int norec = p("norec", 0);       // 1: no tagged lookup (and no training of those tables) for the first group after a redirect
+                                     // 2: only TAGE
     int cbits = p("cbits", 3);
     int NI = p("ittage", 0), itb = p("ittb", 7), ittt = p("ittt", 9), ihl[MAXT];
     int l2 = p("l2sets", 0), l2ways = p("l2ways", 2);
@@ -140,7 +143,7 @@ struct Model {
     // Direction of the branch in way w; provider table or -1
     bool direction(const Look& l, int w, int off, int* pt = nullptr, bool* altp = nullptr, bool* weak = nullptr) const {
         bool d = simple(l, w, off), a = d; int pr = -1; bool wk = false; int s = slot(w, off);
-        for (int t = 0; t < NT; t++) {
+        if (!l.none) for (int t = 0; t < NT; t++) {
             const Ent& e = T[t][s][l.ix[t]];
             if (e.tag == tagof(l, t, off)) { a = d; d = e.c >= 0; pr = t; wk = e.c == 0 || e.c == -1; wk = wk && !e.u; }
         }
@@ -178,7 +181,7 @@ struct Model {
         const Rec& r = u.r; int off = r.pc >> 1 & 3, w = snap ? u.l.way[off] : find(r.pc, off); bool fresh = false;
         if (snap && u.kind == BRANCH) {
             bim[off][(r.pc >> 3) & ((1 << bb) - 1)] = u.l.bim[off];
-            for (int t = 0; t < NT; t++) T[t][off >> 1][u.l.ix[t]] = u.l.e[t][off >> 1];
+            if (!u.l.none) for (int t = 0; t < NT; t++) T[t][off >> 1][u.l.ix[t]] = u.l.e[t][off >> 1];
         }
         now++; upd++;
         if (w < 0) {
@@ -206,7 +209,7 @@ struct Model {
                 if (pb != pg) bump(cc, pg == u.taken, 0, 3);
                 bump(cb, u.taken, 0, 3); bump(cg, u.taken, 0, 3);
             }
-            if (NT) {
+            if (NT && !u.l.none) {
                 int hi = (1 << (cbits - 1)) - 1, lo = -hi - 1, umax = (1 << ubits) - 1; bool pd = false;
                 if (pr >= 0) {
                     Ent& e = T[pr][s][u.l.ix[pr]]; pd = e.c >= 0;
@@ -228,7 +231,8 @@ struct Model {
                 if (uperiod && upd % (1l << uperiod) == 0) for (int t = 0; t < NT; t++) for (int k = 0; k < 4; k++) for (Ent& e : T[t][k]) e.u >>= 1;
             }
         }
-        if (u.ind && ittlast == 2) for (int t = 0; t < NI; t++) {
+        if (u.ind && u.l.none && norec == 1) {}
+        else if (u.ind && ittlast == 2) for (int t = 0; t < NI; t++) {
             IEnt& e = I[t][u.l.iix[t]]; bool hit = e.tag == u.l.itg[t], good = hit && e.tgt == r.next;
             if (good) { if (e.c < 3) e.c++; } else if (e.c) e.c--; else e = {u.l.itg[t], r.next, 0, 0};
         } else if (u.ind && ittlast) { for (int t = 0; t < NI; t++) I[t][u.l.iix[t]] = {u.l.itg[t], r.next, 1, 0}; }
@@ -254,18 +258,18 @@ struct Model {
     u64 indirect(const Look& l, u64 dflt) const {
         u64 t = dflt;
         if (itmode) { auto x = ittx(l); if (itt[x.first].first == x.second) t = itt[x.first].second; }
-        for (int i = 0; i < NI; i++) { const IEnt& e = I[i][l.iix[i]]; if (e.tag == l.itg[i]) t = e.tgt; }
+        if (!l.none || norec > 1) for (int i = 0; i < NI; i++) { const IEnt& e = I[i][l.iix[i]]; if (e.tag == l.itg[i]) t = e.tgt; }
         return t;
     }
 
     void run(const vector<Rec>& R) {
-        size_t i = 0, N = R.size(); u64 pc = 0x80000000; vector<long> marks;
+        size_t i = 0, N = R.size(); u64 pc = 0x80000000; vector<long> marks; bool after_redirect = false;
         while (i < N) {
             if (R[i].kind == 9) { marks.push_back(mp); i++; continue; }
             grp++;
             while (!q.empty() && q.front().at + delay <= grp) { train(q.front()); q.pop_front(); }
             u64 blk = pc >> 3; int o0 = pc >> 1 & 3;
-            Look l; l.pc = pc; l.h = h; l.ppc = ppc; l.ph = ph; index(l);
+            Look l; l.pc = pc; l.h = h; l.ppc = ppc; l.ph = ph; index(l); l.none = norec && after_redirect; after_redirect = false;
             if (snap) for (int o = 0; o < 4; o++) {
                 l.bim[o] = bim[o][blk & ((1 << bb) - 1)]; l.way[o] = find(pc, o);
                 for (int t = 0; t < NT; t++) l.e[t][o] = T[t][o & 1][l.ix[t]];
@@ -299,7 +303,7 @@ struct Model {
                 int off = r.pc >> 1 & 3; if (off > st) break;                    // (false hit, below)
                 if (r.kind == 8) {                                               // fetch starts again behind this one
                     if (nt < off) hn.push(0, 1);
-                    i++; ended = true; pc = r.next; break;
+                    i++; ended = true; after_redirect = true; pc = r.next; break;
                 }
                 bool taken = r.kind != 0 || r.next != r.pc + r.len, link = r.kind && (r.rd == 1 || r.rd == 5), l1 = r.rs1 == 1 || r.rs1 == 5;
                 int kind = r.kind == 0 ? BRANCH : link ? CALL : r.kind == 2 && l1 ? RET : JUMP;
@@ -307,7 +311,7 @@ struct Model {
                 int w = find(r.pc, off); u64 pn = off == st ? pt : r.pc + r.len; bool ok = pn == r.next;
                 if (jal && !ok && r.kind == 1) { jalfix++; ok = true; }
                 if (!ok) {
-                    miss = true; mp++;
+                    miss = after_redirect = true; mp++;
                     cls[w < 0 ? (kind == BRANCH ? 0 : r.kind == 1 ? 1 : kind == RET ? 6 : 2) : kind == BRANCH ? ((off == st) != taken ? 3 : 4) : kind == RET ? 6 : ind ? 5 : 4]++;
                 }
                 // speculative state behind it (known, or corrected after the mispredict)
@@ -328,7 +332,7 @@ struct Model {
             }
             if (!ended) {
                 if (st < 4 && i < N) {
-                    mp++; cls[7]++; miss = true;                                 // nothing jumps there
+                    mp++; cls[7]++; miss = after_redirect = true;                                 // nothing jumps there
                     for (int w = 0; w < ways; w++) btb[ent(pc, w)].v = false;
                     if (nt < st && hmode == 0) hn.push(0, 1);
                     while (!q.empty()) { train(q.front()); q.pop_front(); }
