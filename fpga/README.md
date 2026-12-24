@@ -34,6 +34,13 @@ stand-ins for Vivado's commands.) The ZU48DR needs a Vivado Enterprise licence, 
 Program gives to academics on request. Without one the script takes a ZU7EV: the same kind of logic at the same
 speed grade, and free. A project for the board itself doesn't exist yet.
 
+First results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the branch `vivado-results`):
+
+| | Clock | LUTs | FF | Slowest path |
+|---|---:|---:|---:|---|
+| In-order | 107.9 MHz (100 asked for) | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register: 9.3 ns, 80% of it wires |
+| Out-of-order, before its two long paths were cut | 38.5 MHz (60 asked for) | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels of logic |
+
 ## v7, first look
 
 Whole SoC, Yosys 0.72. The clock is nextpnr-ecp5 0.6's after routing (`--router
