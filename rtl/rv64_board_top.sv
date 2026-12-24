@@ -104,7 +104,7 @@ module rv64_board_top #(
   localparam int DEVS = 4;
 
   // mem_ok: synchronised, and stays
-  logic [1:0] ok_sync;
+  (* ASYNC_REG = "TRUE" *) logic [1:0] ok_sync;
   logic       ok, ready, mem_rst_n, core_rst_n, stop, idle;      // ready: as mem_rst_n, for logic
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

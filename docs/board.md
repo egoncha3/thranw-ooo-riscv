@@ -76,7 +76,7 @@ window as device memory: it waits for each write's response, so data is in the L
 ## Devices
 
 virtio-mmio (version 2): Linux has the drivers, the device side is software on the ARM (`rv64host`), and the registers are hardware, so the
-processor never waits for software to read one. `rv64_board_ctl` holds the registers of four devices (disk, network, random numbers, console), seen from
+processor never waits for software to read one. `rv64_board_ctl` holds the registers of four devices (disk, network, random numbers, one spare), seen from
 both sides. Writing QueueNotify sets a bit that the ARM polls; the ARM sets the interrupt status, which goes to the PLIC until Linux acknowledges it.
 What the devices are, their features and configuration space, is up to the ARM.
 - The device offers `ACCESS_PLATFORM` and `ORDER_PLATFORM`: that is what makes Linux clean caches and use real fences.
@@ -95,4 +95,4 @@ it is full, otherwise new bytes are lost (and counted): firmware must not hang b
 
 - A Vivado licence for the ZU48DR (Enterprise; AMD's University Program), or the 30-day trial. Without it only `check` on the free ZU7EV works: the processor
   with everything of ours around it, but no DDR4 or pins, so no bitstream.
-- RealDigital's board files are not needed: the scripts hold the PS settings' source as an option and take pins from published constraints.
+- RealDigital's board files are not needed. The pins are in `fpga/rfsoc4x2/rfsoc4x2.xdc`, and the PS is configured by the SD card's boot loader before our bitstream comes.

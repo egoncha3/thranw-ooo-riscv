@@ -2820,6 +2820,143 @@ MUTATIONS = {
         'rv64_axi_copy.sv',
         'assign at   = (from[1:0] > to[1:0]) ? from[1:0] : to[1:0];',
         'assign at   = from[1:0];'),
+    # ---------------------------------------- the board: ARM's window, control registers, virtio (docs/board.md)
+    "board_split_line_too_long": (
+        'rv64_axi_split.sv',
+        '~ad[4:3];',
+        "2'd3;"),
+    "board_split_wrap2_not_cut": (
+        'rv64_axi_split.sv',
+        "(burst[g] == 2'b10 && len[g] == 8'd1)",
+        "1'b0"),
+    "board_split_wrap_forgets_mask": (
+        'rv64_axi_split.sv',
+        "(burst[g] == 2'b10) ? (({24'd0, len[g]}",
+        "1'b0 ? (({24'd0, len[g]}"),
+    "board_split_fixed_moves_on": (
+        'rv64_axi_split.sv',
+        "assign step   = (burst[g] == 2'b00) ? 32'd0 :",
+        "assign step   = 1'b0 ? 32'd0 :"),
+    "board_split_answers_before_memory": (
+        'rv64_axi_split.sv',
+        "st[0] == RESP && owed == 9'd0;",
+        'st[0] == RESP;'),
+    "board_split_last_on_every_piece": (
+        'rv64_axi_split.sv',
+        'assign s_rlast   = r_end && r_last;',
+        'assign s_rlast   = r_end;'),
+    "board_split_hangs_without_memory": (
+        'rv64_axi_split.sv',
+        'assign sent[1]   = st[1] == ADDR && (m_arready || dead[1]);',
+        'assign sent[1]   = st[1] == ADDR && m_arready;'),
+    "board_split_narrow_as_wide": (
+        'rv64_axi_split.sv',
+        "size[g] != 3'd3 || burst[g] == 2'b00;",
+        "burst[g] == 2'b00;"),
+    "board_halt_takes_back_address": (
+        'rv64_axi_halt.sv',
+        'assign aw_open   = !stop || aw_held;',
+        'assign aw_open   = !stop;'),
+    "board_halt_takes_back_read": (
+        'rv64_axi_halt.sv',
+        'assign ar_open   = !stop || ar_held;',
+        'assign ar_open   = !stop;'),
+    "board_halt_ignores_reads": (
+        'rv64_axi_halt.sv',
+        "n_w == 5'd0 && n_r == 5'd0;",
+        "n_w == 5'd0;"),
+    "board_halt_ignores_writes": (
+        'rv64_axi_halt.sv',
+        "n_w == 5'd0 && n_r == 5'd0;",
+        "n_r == 5'd0;"),
+    "board_halt_lets_new_through": (
+        'rv64_axi_halt.sv',
+        'assign m_arvalid = s_arvalid && ar_open;',
+        'assign m_arvalid = s_arvalid;'),
+    "board_virtio_reset_keeps_queues": (
+        'rv64_virtio_regs.sv',
+        "if (clear) ready[d*QUEUES+q] <= 1'b0;\n",
+        "if (1'b0) ready[d*QUEUES+q] <= 1'b0;\n"),
+    "board_virtio_reset_keeps_doorbell": (
+        'rv64_virtio_regs.sv',
+        "if (clear) notify[d*QUEUES+q] <= 1'b0;\n",
+        "if (1'b0) notify[d*QUEUES+q] <= 1'b0;\n"),
+    "board_virtio_late_interrupt_after_reset": (
+        'rv64_virtio_regs.sv',
+        "h_waddr[7:2] == 6'h03 && !rst_pend[d])",
+        "h_waddr[7:2] == 6'h03)"),
+    "board_virtio_ack_clears_all": (
+        'rv64_virtio_regs.sv',
+        "~((me && hi && ga == 9'h00C) ? g_wdata[33:32] : 2'b00)",
+        "~((me && hi && ga == 9'h00C) ? 2'b11 : 2'b00)"),
+    "board_virtio_status_doesnt_wait": (
+        'rv64_virtio_regs.sv',
+        "assign g_wait = g_rsel && ga == 9'h00E && g_pend && timer != '0;",
+        "assign g_wait = 1'b0;"),
+    "board_virtio_waits_for_ever": (
+        'rv64_virtio_regs.sv',
+        "g_pend && timer != '0;",
+        'g_pend;'),
+    "board_virtio_third_queue_is_first": (
+        'rv64_virtio_regs.sv',
+        "q_none[d]         <= g_wdata[31:QW] != '0;",
+        "q_none[d]         <= 1'b0;"),
+    "board_virtio_feature_words_swapped": (
+        'rv64_virtio_regs.sv',
+        'df_mem[{gd, g_fsel}]};',
+        'df_mem[{gd, !g_fsel}]};'),
+    "board_virtio_more_features": (
+        'rv64_virtio_regs.sv',
+        "g_fnone ? 32'd0 : df_mem",
+        "1'b0 ? 32'd0 : df_mem"),
+    "board_ctl_reset_at_once": (
+        'rv64_board_ctl.sv',
+        "if (!run && idle) on <= 1'b0;",
+        "if (!run) on <= 1'b0;"),
+    "board_ctl_starts_without_memory": (
+        'rv64_board_ctl.sv',
+        "if (run && mem_ok && hold == 4'd0)",
+        "if (run && hold == 4'd0)"),
+    "board_ctl_console_overwrites": (
+        'rv64_board_ctl.sv',
+        'assign con_push  = con_valid && !con_full;',
+        'assign con_push  = con_valid;'),
+    "board_ctl_console_never_waits": (
+        'rv64_board_ctl.sv',
+        'assign con_ready = !con_full || !con_wait;',
+        "assign con_ready = 1'b1;"),
+    "board_ctl_console_reads_too_early": (
+        'rv64_board_ctl.sv',
+        'con_wq <= con_wp;\n',
+        "con_wq <= con_wp + (CON_LOG+1)'(con_push);\n"),
+    "board_ctl_input_overwrites": (
+        'rv64_board_ctl.sv',
+        "wa[7:2] == 6'h09 && !rx_n[6];",
+        "wa[7:2] == 6'h09;"),
+    "board_ctl_counts_one_of_two": (
+        'rv64_board_ctl.sv',
+        "{1'b0, ret_q[0]} + {1'b0, ret_q[1]}",
+        "{1'b0, ret_q[0]}"),
+    "board_ctl_upper_pc_moves": (
+        'rv64_board_ctl.sv',
+        "6'h0E:   rmux = pc_hi;",
+        "6'h0E:   rmux = pc[63:32];"),
+    "board_ctl_partial_write_counts": (
+        'rv64_board_ctl.sv',
+        "s_awready && s_wstrb == 4'hF;",
+        's_awready;'),
+    "board_ctl_irq_not_masked": (
+        'rv64_board_ctl.sv',
+        "irq_host <= (ev & ev_en) != '0;",
+        "irq_host <= ev != '0;"),
+    "board_top_memory_ok_ignored": (
+        'rv64_board_top.sv',
+        'ok        <= ok || ok_sync[1];',
+        "ok        <= 1'b1;"),
+    "l2_data_waits_for_address": (
+        'rv64_l2.sv',
+        'assign m_wvalid  = eq_w != eq_f;',
+        'assign m_wvalid  = eq_w != eq_f && !m_awvalid;'),
 }
 
 
@@ -2835,7 +2972,7 @@ _PRIORITY = ["::test_paged[", "::test_random[", "::test_random_paged[", "::test_
 def ordered_tests() -> list[str]:
     out = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q",
                           "-p", "no:cacheprovider", "tests/core", "tests/compliance",
-                          "tests/unit/test_units.py"],
+                          "tests/unit/test_units.py", "tests/unit/test_board.py"],
                          cwd=ROOT, capture_output=True, text=True).stdout
     ids = [ln.strip() for ln in out.splitlines() if "::" in ln]
 
@@ -2864,6 +3001,10 @@ def is_ooo(name: str) -> bool:
 
 
 def tests_for(name: str) -> list[str]:
+    if name.startswith("board_"):
+        first = {"rv64_axi_halt.sv": "test_halt", "rv64_virtio_regs.sv": "test_virtio", "rv64_axi_split.sv": "window_random",
+                 "rv64_board_ctl.sv": "registers"}.get(MUTATIONS[name][0], "registers")
+        return sorted((t for t in TESTS if "test_board.py" in t), key=lambda t: (first not in t, "slow" in t))
     if MUTATIONS[name][0].startswith(("rv64_fpu", "rv64_fdivsqrt")):   # nothing else uses these yet
         return [t for t in TESTS if any(p in t for p in _FPU)]
     if name.startswith(("ooo_fp_", "ooo_fdiv_")):

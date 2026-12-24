@@ -46,7 +46,7 @@ FPGA_RTL = $(filter-out rtl/rv64_axi_merge.sv rtl/rv64_axi_check.sv rtl/rv64_axi
            fpga/rv64_axi_bram.sv fpga/rv64_fpga_top.sv
 
 .PHONY: all test unit core compliance riscv-tests arch-test bench mutation lint synth suites clean \
-        linux linux-boot ubuntu ubuntu-boot print-rtl print-board
+        linux linux-boot ubuntu ubuntu-boot board-linux board-boot board-files print-rtl print-board
 
 all: test
 
@@ -116,6 +116,25 @@ ubuntu-boot:
 	$(LINUX_BUILD)/ubuntu/sim_$(CORE)/Vrv64_soc +hex=$(LINUX_BUILD)/ubuntu/image.hex \
 	    +type='cat /etc/os-release\ndpkg -l | grep -c ^ii\nperl -e "print 4*atan2(1,1), chr(10)"\n'\
 	'perl -e "syscall(142, 0xfee1dead, 672274793, 0x4321fedc, 0)"\n'
+
+# The RFSoC 4x2 (docs/board.md, fpga/rfsoc4x2/README.md): images, and a boot of them in simulation (half an hour or so)
+board-linux:
+	JOBS=$(JOBS) linux/board.sh
+
+board-boot:
+	test -e $(LINUX_BUILD)/board/Image || $(MAKE) board-linux
+	linux/board_sim.sh $(CORE) > $(LINUX_BUILD)/board_sim_$(CORE).log
+	cp $(LINUX_BUILD)/board/disk.img $(LINUX_BUILD)/board/scratch_$(CORE).img
+	$(LINUX_BUILD)/board_$(CORE)/Vrv64_board_sim boot --dir $(LINUX_BUILD)/board --disk $(LINUX_BUILD)/board/scratch_$(CORE).img \
+	    --mem 128 --net sim +mem_minlat=25 +type='ifconfig eth0 10.0.0.2 up; ping -c 1 10.0.0.1\nmd5sum /bin/busybox\npoweroff -f\n'
+
+# Everything the board needs besides the bitstream, in one file
+board-files:
+	test -e $(LINUX_BUILD)/board/Image || $(MAKE) board-linux
+	rm -rf build/rv64board && mkdir -p build/rv64board
+	cd $(LINUX_BUILD)/board && cp firmware.bin Image board.dtb disk.img $(CURDIR)/build/rv64board/
+	cd fpga/rfsoc4x2/host && cp Makefile rv64host.c platform_arm.c platform.h programs.h load.py net.sh $(CURDIR)/build/rv64board/
+	tar -C build -czf build/rv64board.tar.gz rv64board && ls -l build/rv64board.tar.gz
 
 print-rtl:
 	@echo $(RTL)

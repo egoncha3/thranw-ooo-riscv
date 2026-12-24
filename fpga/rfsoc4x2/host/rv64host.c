@@ -62,7 +62,7 @@ static int check_board(void) {
 }
 static int check_memory(void) {
     if (check_board()) return 1;
-    for (int i = 0; i < 1000; i++) {
+    for (int i = 0; i < 5000; i++) {
         if (reg_rd(STATUS) & MEM_OK) return 0;
         idle(0);
     }
