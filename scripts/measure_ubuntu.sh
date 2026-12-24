@@ -1,5 +1,6 @@
 #!/bin/bash
-# Cycles for the first 45 million instructions of an Ubuntu session, with 30 cycles before each read
+# Cycles for the first 45 million instructions of an Ubuntu session (all of them the kernel starting; FROM=user:
+# from the first program on, about an hour), with 30 cycles before each read
 # reaches the bus: the README's "real programs". scripts/measure_ubuntu.sh NAME [inorder|ooo] [verilator args]
 #
 # MEM=60: another latency. L2: scripts/measure_ubuntu.sh NAME ooo -GL2_KB=256
@@ -16,6 +17,6 @@ src=$(make -s --no-print-directory print-rtl); [ -z "${RTL:-}" ] || src=$(echo "
 verilator -cc --exe --build --build-jobs 2 -O3 --x-assign fast --x-initial fast -Wno-fatal -Wno-lint -Wno-style \
     -CFLAGS "-O3 -march=native" --top-module rv64_soc -GRAM_ADDR_WIDTH=26 -GOOO=$([ "$core" = ooo ] && echo 1 || echo 0) \
     -GBP_CKPTS=$([ "$core" = ooo ] && echo 32 || echo 16) "$@" -Mdir "$out/sim" $src "$PWD/linux/sim_main.cpp" > "$out/build.log" 2>&1
-"$out/sim/Vrv64_soc" "+hex=$image" +max=400000000 "+insts=${INSTS:-45000000}" ${TRACE:++trace=$TRACE} +mem_maxlat=0 "+mem_minlat=${MEM:-30}" \
+"$out/sim/Vrv64_soc" "+hex=$image" +max=400000000 "+insts=${INSTS:-45000000}" ${FROM:++from=$FROM} ${TRACE:++trace=$TRACE} +mem_maxlat=0 "+mem_minlat=${MEM:-30}" \
     "+type=ls /\nperl -e 'print 4*atan2(1,1), chr(10)'\ndpkg -l | grep -c ^ii; apt --version\n" > "$out/log" 2> "$out/progress" || true
 echo "$name: $(grep -a '^---' "$out/log")"
