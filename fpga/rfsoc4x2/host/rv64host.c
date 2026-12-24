@@ -490,6 +490,7 @@ int host_main(int argc, char **argv) {
 
     if (attach) {
         if (!(reg_rd(STATUS) & ON)) return fail("the processor isn't running");
+        memset(queues, 0, sizeof queues);
         reg_wr(CTRL, RUN | CON_WAIT);
         reg_wr(CON_RX, '\r');
         /* requests that nobody answered meanwhile */

@@ -95,7 +95,7 @@ module rv64_axi_split (
     assign n[g]   = single ? 2'd0 : (left[g] < {6'd0, room}) ? left[g][1:0] : room;
     assign last[g] = left[g] == {6'd0, n[g]};
     assign base   = ad & ~((32'd1 << size[g]) - 32'd1);
-    assign step   = (burst[g] == 2'b00) ? 32'd0 : ({30'd0, n[g]} + 32'd1) << size[g];
+    assign step   = ({30'd0, n[g]} + 32'd1) << size[g];
     assign mask   = (burst[g] == 2'b10) ? (({24'd0, len[g]} + 32'd1) << size[g]) - 32'd1 : 32'hFFFF_FFFF;
     assign addr_n[g] = (burst[g] == 2'b00) ? ad : (ad & ~mask) | ((base + step) & mask);
   end

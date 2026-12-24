@@ -2835,8 +2835,8 @@ MUTATIONS = {
         "1'b0 ? (({24'd0, len[g]}"),
     "board_split_fixed_moves_on": (
         'rv64_axi_split.sv',
-        "assign step   = (burst[g] == 2'b00) ? 32'd0 :",
-        "assign step   = 1'b0 ? 32'd0 :"),
+        "assign addr_n[g] = (burst[g] == 2'b00) ? ad :",
+        "assign addr_n[g] = 1'b0 ? ad :"),
     "board_split_answers_before_memory": (
         'rv64_axi_split.sv',
         "st[0] == RESP && owed == 9'd0;",

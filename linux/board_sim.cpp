@@ -1,12 +1,13 @@
 // board_sim.cpp - the RFSoC 4x2 without the board: rv64_board_sim, and the ARM's own program (fpga/rfsoc4x2/host/rv64host.c)
 // on its two AXI ports.
 //
-//   Vrv64_board_sim COMMAND ... [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+mem_minlat=...] [+boots=N]
+//   Vrv64_board_sim COMMAND ... [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+leave=CLOCKS] [+mem_minlat=...]
 //
 // Commands and options are rv64host's. Only what platform.h asks for is different: a register access is a
 // transaction on the simulated bus, and the clock runs only during accesses and pauses. So the ARM thinks in no
 // time, but every access takes what it takes. "--net sim" is a small network of its own: 10.0.0.1 answers ARP and ping.
 // +type is typed on the console (\n for enter), a line each time +after has been printed.
+// \] in it is Ctrl-]: rv64host leaves, and with +leave comes back so many clocks later, as "attach".
 
 #include <cstdio>
 #include <cstdlib>
@@ -159,6 +160,12 @@ int main(int argc, char** argv) {
     int r;
     mine.push_back(nullptr);
     r = host_main(mine.size() - 1, mine.data());
+    if (r == 0 && strlen(arg("leave=", "").c_str())) {          // left with Ctrl-] (\\] in +type): alone for so many clocks, then attached again
+        for (uint64_t n = strtoull(arg("leave=", "").c_str(), nullptr, 0); n; n--) clock_();
+        for (char*& a : mine) if (a && !strcmp(a, "boot")) a = (char*)"attach";
+        typing = false;
+        r = host_main(mine.size() - 1, mine.data());
+    }
     fflush(stdout);
     fprintf(stderr, "--- %llu clocks, %u pings answered\n", (unsigned long long)cyc, pings);
     top->final(); delete top;

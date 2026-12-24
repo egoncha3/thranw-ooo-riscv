@@ -679,5 +679,7 @@
  "merge_device_starves": "tests/unit/test_units.py::test_l2[both]",
  "copy_too_long_burst": "tests/core/test_device.py::test_copy_any_alignment",
  "copy_done_before_confirmed": "tests/core/test_device.py::test_random_device[2]",
- "copy_destination_line_ignored": "tests/core/test_device.py::test_copy_any_alignment"
+ "copy_destination_line_ignored": "tests/core/test_device.py::test_copy_any_alignment",
+ "board_split_fixed_moves_on": "tests/unit/test_board.py::test_board[window_random-fast]",
+ "board_split_answers_before_memory": "tests/unit/test_board.py::test_board[window_random-fast]"
 }

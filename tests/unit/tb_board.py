@@ -192,6 +192,18 @@ async def window_random(dut):
                             f"beat {k} of {n} at {a:#x} (size {size}, burst {burst}), byte {b}: {v:016x}"
             busy.pop(kind)
 
+    async def responses():
+        """The ARM hears that a write is over only when the memory's side has answered every piece of it."""
+        s, owed = dut.dut.u_split, 0
+        while True:
+            await FallingEdge(dut.clk)
+            if s.s_bvalid.value:
+                assert owed == 0, "a write was confirmed too early"
+            elif s.s_wready.value == 0 and owed and not s.m_awvalid.value:
+                seen["waits for the last response"] += 1
+            owed += int(bool(s.m_awvalid.value and s.m_awready.value)) - int(s.m_bvalid.value)
+
+    cocotb.start_soon(responses())
     w = cocotb.start_soon(user("write", 400))
     r = cocotb.start_soon(user("read", 400))
     await w
@@ -199,6 +211,7 @@ async def window_random(dut):
     for kind in ("read", "write"):
         for burst in range(3):
             assert all(seen[kind, burst, full, long] >= 3 for full in (0, 1) for long in (0, 1)), seen
+    assert seen["waits for the last response"] >= 10
     for a in range(0, 0x18000, 2048):
         for k, v in enumerate(await arm.read(BASE + a, 256)):
             assert v == sum(mem[BASE + a + 8 * k + b] << 8 * b for b in range(8)), hex(a + 8 * k)
