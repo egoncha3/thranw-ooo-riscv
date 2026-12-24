@@ -2749,7 +2749,8 @@ def test_cache_icache_lru():
     res = cycles_of("ic_lru", body)
     # C, D and E miss every call. (An unpredicted ret may fetch a cold line of the
     # wrong path once.) If A were replaced, that would be 4 x 40 more
-    assert 3 * 40 <= res["imiss"] <= 3 * 40 + 4, res
+    # Out of order the wrong path behind one ret in each round lasts long enough to do so every time
+    assert 3 * 40 <= res["imiss"] <= (4 if sim.OOO else 3) * 40 + 4, res
 
 
 @default_caches
@@ -2851,7 +2852,7 @@ def _wrong_path_return_program(use_ret: bool) -> str:
 def test_timing_ras_restored_after_wrong_path_returns():
     a = cycles_of("ras_wrongpath_ret", _wrong_path_return_program(True))
     b = cycles_of("ras_wrongpath_jr", _wrong_path_return_program(False))
-    # Both are dominated by the LFSR branch; returns must not add more. In the
-    # in-order core a few do: its wrong path is long enough to pop two entries and
+    # Both are dominated by the LFSR branch; returns must not add more. A few
+    # do: the wrong path is long enough to pop two entries and
     # reach the next call, whose push damages an entry that isn't repaired
-    assert a["mispredicts"] <= b["mispredicts"] + (4 if sim.OOO else 16), (a, b)
+    assert a["mispredicts"] <= b["mispredicts"] + 16, (a, b)

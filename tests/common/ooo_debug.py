@@ -19,7 +19,7 @@ def dump(dut) -> str:
     out = [f"head: pc={int(c.rb_pc[head].value):x} inst={int(c.rb_raw[head].value):08x} " +
            " ".join(f"{n[3:]}={_v(c, n) >> head & 1}" for n in ("rb_done", "rb_sys", "rb_st", "rb_amo", "rb_fa")),
            "core: " + show(c, "rob_head rob_tail rb_done sy_v sy_st sy_fault ck_v preg_free sq_free "
-                              "iq_space q_valid0 q_valid1 fire ex_v ex_rob irq_pending sp_lock dv_v "
+                              "iq_space q_valid fire ex_v ex_rob irq_pending sp_lock dv_v "
                               "fa_pend redirect rb_rp old_v old_rob icache_inv_busy"),
            "lsu:  " + show(lsu, "a_v a_rob a_we a_amo a_ready a_sp a_exc need_walk pt_busy m1_v m2_v q_v q_rob "
                                 "sq_head sq_cmt sq_tail st_req st_ack sp_busy sp_lock drained fl_req fl_busy"),

@@ -117,12 +117,12 @@ def test_ooo_many_missed_loads():
 
 def test_ooo_mispredict_penalty():
     # As in test_timing_cold_branches: 32 branches that are first taken in the
-    # measured pass. 4 bubbles each (one more than in order), minus the nop
+    # measured pass. 5 bubbles each (two more than in order), minus the nop
     # that a not-taken branch lets through
     taken, not_taken = (cycles_of(f"ooo_{op}", "    li x9, 1\n" + f"    {op} x18, {rs}, .+8\n    nop\n" * 32)
                         for op, rs in (("beq", "x9"), ("bne", "x18")))
     assert (taken["mispredicts"], not_taken["mispredicts"]) == (32, 0)
-    assert 3 * 32 < taken["cycles"] - not_taken["cycles"] <= 4 * 32, (taken, not_taken)
+    assert 4 * 32 < taken["cycles"] - not_taken["cycles"] <= 5 * 32, (taken, not_taken)
 
 
 # ----------------------------------------------------------- memory order
