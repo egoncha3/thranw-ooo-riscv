@@ -21,8 +21,8 @@ Both have:
 - CLINT timer, software and external interrupts; a PLIC and a 16550-compatible UART
 - **boots Linux** in simulation, on both cores, and runs Ubuntu 24.04's own programs
   ([linux/README.md](linux/README.md))
-- a branch predictor with a two-way block-based BTB, bimodal and gshare counters with
-  a chooser, a history-indexed table for indirect jumps, and a return stack
+- a TAGE branch predictor (five tagged tables, up to 200 bits of path history) with an
+  8192-entry block-based BTB, a history-indexed table for indirect jumps, and a return stack
 - 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next two
   lines, the D$ is non-blocking
 - a 64-bit AXI4 master port (32-bit physical addresses)
@@ -41,8 +41,9 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
+BP_SMALL=1 make        # tiny predictor tables: everything collides
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
-make mutation          # inject 600 realistic bugs, check every one is caught
+make mutation          # inject 630 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -76,7 +77,7 @@ instruction is compared with the reference ISS (see Verification).
 
 | Test group | Tests | Result (both cores) |
 |---|---:|---|
-| Unit (ALU incl. W/B forms, both register files, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive with and without FP, FPU, FP divide / square root, branch predictor, bus unit, UART and PLIC vs models) | 16 | pass |
+| Unit (ALU incl. W/B forms, both register files, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive with and without FP, FPU, FP divide / square root, branch predictor with full and with tiny tables, bus unit, UART and PLIC vs models) | 17 | pass |
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings with and without FP, expansion) | 3 | pass |
 | Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
 | Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
@@ -89,11 +90,11 @@ instruction is compared with the reference ISS (see Verification).
 | Memory stress: random loads, stores and atomics of every size to 12 lines of two cache sets, on fast and slow memories | 18 | pass |
 | Memory order: random loads, stores and atomics to overlapping locations, with late addresses and data | 18 | pass |
 | Memory corner cases (every one must occur), hit under miss, store misses | 4 | pass |
-| Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch, instruction page walks) | 22 | pass |
+| Timing checks (IPC, stalls, multiplier, divider, traps, predictor, its reach and its recovery, RVC fetch, instruction page walks) | 25 | pass |
 | Cache checks: capacity, replacement, prefetch | 5 | pass |
 | Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost | 29 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
-| Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
+| Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers, tagged tables at work) | 8 | pass |
 | Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
 | FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 35 | pass |
@@ -105,7 +106,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 600/600 bugs caught (152 in the out-of-order modules) | |
+| Mutation check | 630/630 bugs caught (152 in the out-of-order modules), each when its file last changed | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -535,7 +536,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_ooo_rename.sv`, `rv64_ooo_prf.sv`, `rv64_ooo_iq.sv` | rename tables + free list + checkpoints, physical registers, issue queue |
 | `rtl/rv64_ooo_lsu.sv` | out-of-order core's memory pipe: AGU, D-TLB, store queue, load-miss queue |
 | `rtl/rv64_biu.sv` | cache requests → AXI4 master, several reads in flight |
-| `rtl/rv64_bpu.sv` | branch predictor: BTB, direction tables, indirect targets, speculative history and return stack, checkpoints |
+| `rtl/rv64_bpu.sv` | branch predictor: BTB, TAGE, indirect targets, speculative history and return stack, checkpoints |
 | `rtl/rv64_regfile.sv` | 4R/2W LVT register file |
 | `rtl/rv64_forward_unit.sv` | one operand's 6-source forwarding mux |
 | `rtl/rv64_alu.sv` | RV64I + Zba/Zbb/Zbs ALU incl. `*W` / `.uw` forms (both lanes) |
@@ -627,11 +628,12 @@ raises a flag.
 
 **Predictor checkpoints.** A wrong recovery only costs cycles, so no program
 result shows it. Two checks look at the state itself:
-- a unit test against a cycle-accurate Python model, with redirects from any
-  in-flight instruction and phases where every checkpoint is in use
+- a unit test against a cycle-accurate Python model of all tables and their training, with
+  redirects from any in-flight instruction and phases where every checkpoint is in use. It runs
+  with the real sizes and with tiny tables
 - a monitor on the full core (`tests/common/bp_monitor.py`): every
-  instruction in EX must carry its own group's checkpoint, and history and
-  return stack must be right after every fetch and redirect. It runs in
+  instruction in EX must carry its own group's checkpoint, and history, return stack
+  and the tagged tables' lookup must be right after every fetch and redirect. It runs in
   `test_predictor_checkpoints`; `BP_CHECK=1` turns it on for every program.
 
 **Memory pipe.** `random_memory` programs hammer a few lines that keep
@@ -646,7 +648,7 @@ bookkeeping. It follows every dispatch, commit and squash, and checks each
 cycle that the rename table is the architectural one plus the instructions
 in flight, that each of the 64 physical registers is in exactly one place,
 that queue and checkpoint counts match, and that every redirect restores the
-right predictor state. It also counts 46 corner cases that the tests must
+right predictor state. It also counts 51 corner cases that the tests must
 reach. A hung program is stopped after 20000 cycles without a commit and the
 core's state is printed (`ooo_debug.py`).
 
@@ -707,7 +709,8 @@ check:
 - **branches:** a taken branch/jump on a cold BTB costs exactly 3 bubbles
 - **DIV:** `1 + ceil(bits/2)` for seven operand cases
 - **traps:** trap cost bound
-- **predictor:** loop and call/return mispredict bounds; return stack
+- **predictor:** loop and call/return mispredict bounds; a loop whose end only a long history
+  knows; 3000 jumps in the BTB at once, and five that share one set; return stack
   restored after wrong-path returns
 - **RVC:** 16-bit and mixed 16/32-bit code at 2 per cycle; a straddling loop
   branch predicted as well as an aligned one
@@ -728,11 +731,12 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 600 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 630 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
 some files, `--shard I/N` splits it over several machines. New in v7:
+- **predictor:** every table's index, tag, choice and training; what a redirect restores
 - **fetch:** from devices, with and without translation
 - **I$:** blocks used before they arrive, two refills in one set, an invalidation lost during a refill
 - **memory pipe:** forwarding order and bytes, queue overflows, atomics

@@ -215,8 +215,8 @@ Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
 ## Next steps, not in this version
 
 1. More than four D$ misses in flight, or some kept for loads.
-2. Redirect direct jumps at decode instead of EX, and a better direction
-   predictor: mispredicts are the largest loss on qsort.
+2. Redirect direct jumps at decode instead of EX: 9% of the mispredicts left on Ubuntu are direct
+   jumps that the BTB doesn't know. (Little to gain: there are only 2 mispredicts per 1000 instructions.)
 3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
 4. Splitting decode / rename and select / register read into separate stages
