@@ -706,6 +706,10 @@
  "board_ctl_console_never_waits": "tests/unit/test_board.py::test_board[hello-fast]",
  "board_ctl_console_reads_too_early": "tests/unit/test_board.py::test_board[hello-fast]",
  "board_ctl_input_overwrites": "tests/unit/test_board.py::test_board[registers-fast]",
+ "board_ctl_counts_one_of_two": "tests/unit/test_board.py::test_board[hello-fast]",
+ "board_ctl_upper_pc_moves": "tests/unit/test_board.py::test_board[hello-fast]",
  "board_ctl_partial_write_counts": "tests/unit/test_board.py::test_board[registers-fast]",
- "board_top_memory_ok_ignored": "tests/unit/test_board.py::test_board[window_random-fast]"
+ "board_ctl_irq_not_masked": "tests/unit/test_board.py::test_board[hello-fast]",
+ "board_top_memory_ok_ignored": "tests/unit/test_board.py::test_board[window_random-fast]",
+ "l2_data_waits_for_address": "tests/unit/test_units.py::test_l2[random]"
 }
