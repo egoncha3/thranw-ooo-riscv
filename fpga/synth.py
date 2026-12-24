@@ -18,6 +18,8 @@ Usage:  python3 fpga/synth.py [--core inorder|ooo|both] [--jobs breakdown,xilinx
                               [-j N] [--rob N] [--fpu] [--no-pnr] [--check]
 
   --fpu       the cores with F and D
+  --top M     instead: Yosys synth_ecp5 of the module M alone, with its parameters' defaults (a minute or two),
+              into fpga/build/ecp5_M_netlist.json for fpga/paths.py
   --check     only elaborate both designs (a minute): does Yosys accept them?
 
 Results are printed as they arrive and written to fpga/build/report.md.
@@ -209,12 +211,19 @@ def main() -> int:
     ap.add_argument("--fpu", action="store_true", help="with F and D")
     ap.add_argument("--no-pnr", action="store_true", help="skip nextpnr-ecp5")
     ap.add_argument("--check", action="store_true", help="only elaborate")
+    ap.add_argument("--top", help="only this module, by itself")
     args = ap.parse_args()
     kinds = ["check"] if args.check else args.jobs.split(",")
     if bad := set(kinds) - set(TITLES):
         ap.error(f"unknown jobs: {', '.join(sorted(bad))}")
     cores = ["inorder", "ooo"] if args.core == "both" else [args.core]
     run = Run(prepare_sources(), args.rob, not args.no_pnr, args.fpu)
+    if args.top:
+        netlist, out = BUILD / f"ecp5_{args.top}_netlist.json", BUILD / f"ecp5_{args.top}.json"
+        yosys(f"{run.read}synth_ecp5 -top {args.top} -json {netlist.relative_to(ROOT)}; "
+              f"tee -q -o {out.relative_to(ROOT)} stat -json", BUILD / f"ecp5_{args.top}.log")
+        print("\n".join(table(summarize_ecp5(by_type(json.loads(out.read_text())["design"])))))
+        return 0
     jobs = [(core, kind) for kind in kinds for core in cores]
     print(f"{len(jobs)} jobs, {min(args.j, len(jobs))} at a time", flush=True)
 

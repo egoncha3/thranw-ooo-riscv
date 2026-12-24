@@ -82,8 +82,11 @@ struct Model {
     int cbits = p("cbits", 3);
     int NI = p("ittage", 0), itb = p("ittb", 7), ittt = p("ittt", 9), ihl[MAXT];
     int l2 = p("l2sets", 0), l2ways = p("l2ways", 2);
+    int hash = p("hash", 0);         // BTB set: 1: way 1 hashed with the tag (skewed), 2: both
     int jal = p("jaldec", 0);
-    int way_off = p("wayoff", 0);    // tagged entries by the branch's place in the block, not by its BTB way
+    int place = p("place", 0);       // direction by the branch's place in the block, not by its BTB way: a bimodal counter
+                                     // per parcel, tagged tables with a bank per 1: odd / even parcel, 2: half of the block
+    int stale = p("stale", 0);       // the group fetched right after a mispredict doesn't see what that one taught yet
     // --- state
     vector<Btb> btb, btb2; vector<u32> age, age2; u32 now = 0;
     vector<signed char> bim[4], gsh[4], cho[4];
@@ -95,12 +98,12 @@ struct Model {
     Model() {
         btb.resize(sets * ways); age.assign(sets * ways, 0);
         if (l2) { btb2.resize(l2 * l2ways); age2.assign(l2 * l2ways, 0); }
-        for (int w = 0; w < ways; w++) { bim[w].assign(1 << bb, 1); gsh[w].assign(1 << gb, 1); cho[w].assign(1 << gb, 1); }
+        for (int w = 0; w < 4; w++) { bim[w].assign(1 << bb, 1); gsh[w].assign(1 << gb, 1); cho[w].assign(1 << gb, 1); }
         itt.assign(1 << ib, {-1, 0});
         static const int dh[5][MAXT] = {{8, 24, 64}, {5, 12, 27, 64}, {4, 9, 20, 44, 96}, {4, 8, 16, 32, 64, 128}, {4, 8, 14, 26, 48, 90, 160}};
         for (int t = 0; t < NT; t++) {
             hl[t] = p(("h" + to_string(t)).c_str(), NT >= 3 ? dh[NT - 3][t] : 8 << (2 * t));
-            for (int w = 0; w < ways; w++) T[t][w].resize(1 << tb);
+            for (int w = 0; w < (place ? 2 : ways); w++) T[t][w].resize(1 << tb);
         }
         static const int di[MAXT] = {6, 16, 40, 90};
         for (int t = 0; t < NI; t++) { ihl[t] = p(("ih" + to_string(t)).c_str(), di[t]); I[t].resize(1 << itb); }
@@ -118,17 +121,18 @@ struct Model {
         }
     }
     u32 gx(const Look& l) const { return (l.pc >> 3 ^ l.h.w[0]) & ((1 << gb) - 1); }
-    bool simple(const Look& l, int w) const {
+    bool simple(const Look& l, int w, int off) const {
+        if (place) w = off;
         u32 b = l.pc >> 3; bool pb = bim[w][b & ((1 << bb) - 1)] >= 2;
         if (base == 0) return pb;
         bool pg = gsh[w][gx(l)] >= 2;
         return base == 1 ? pg : cho[w][b & ((1 << gb) - 1)] >= 2 ? pg : pb;
     }
-    int slot(int w, int off) const { return way_off ? off & 1 : w; }
-    u32 tagof(const Look& l, int t, int off) const { return way_off ? l.tg[t] << 1 | off >> 1 : l.tg[t]; }
+    int slot(int w, int off) const { return place == 1 ? off & 1 : place == 2 ? off >> 1 : w; }
+    u32 tagof(const Look& l, int t, int off) const { return place ? l.tg[t] << 1 | (place == 1 ? off >> 1 : off & 1) : l.tg[t]; }
     // Direction of the branch in way w; provider table or -1
     bool direction(const Look& l, int w, int off, int* pt = nullptr, bool* altp = nullptr, bool* weak = nullptr) const {
-        bool d = simple(l, w), a = d; int pr = -1; bool wk = false; int s = slot(w, off);
+        bool d = simple(l, w, off), a = d; int pr = -1; bool wk = false; int s = slot(w, off);
         for (int t = 0; t < NT; t++) {
             const Ent& e = T[t][s][l.ix[t]];
             if (e.tag == tagof(l, t, off)) { a = d; d = e.c >= 0; pr = t; wk = e.c == 0 || e.c == -1; wk = wk && !e.u; }
@@ -139,9 +143,17 @@ struct Model {
         return usealt && wk && alt >= 0 ? a : d;
     }
     u64 btag(u64 pc, int n) const { return (pc >> 3) / n & ((1ull << tagw) - 1); }
+    int ent(u64 pc, int w) const {
+        u64 b = pc >> 3; if (hash > 1 || (hash && (w & 1))) b ^= b / sets ^ b / sets / sets * 5;
+        return int(b % sets) * ways + w;
+    }
     int find(u64 pc, int off) const {
-        for (int w = 0; w < ways; w++) { const Btb& e = btb[(pc >> 3) % sets * ways + w]; if (e.v && e.tag == btag(pc, sets) && e.off == off) return w; }
+        for (int w = 0; w < ways; w++) { const Btb& e = btb[ent(pc, w)]; if (e.v && e.tag == btag(pc, sets) && e.off == off) return w; }
         return -1;
+    }
+    int victim1(u64 pc) const {
+        int v = 0; for (int w = 0; w < ways; w++) { if (!btb[ent(pc, w)].v) return w; if (age[ent(pc, w)] < age[ent(pc, v)]) v = w; }
+        return v;
     }
     int victim(vector<Btb>& B, vector<u32>& A, int base_, int n) {
         int v = 0; for (int w = 0; w < n; w++) { if (!B[base_ + w].v) return w; if (A[base_ + w] < A[base_ + v]) v = w; }
@@ -150,15 +162,15 @@ struct Model {
     void bump(signed char& c, bool up, int lo, int hi) { if (up) { if (c < hi) c++; } else if (c > lo) c--; }
 
     void train(const Train& u) {
-        const Rec& r = u.r; int off = r.pc >> 1 & 3, set = (r.pc >> 3) % sets, w = find(r.pc, off); bool fresh = false;
+        const Rec& r = u.r; int off = r.pc >> 1 & 3, w = find(r.pc, off); bool fresh = false;
         now++; upd++;
         if (w < 0) {
             if (!u.taken) return;
-            w = victim(btb, age, set * ways, ways); fresh = true;
+            w = victim1(r.pc); fresh = true;
         }
-        age[set * ways + w] = now;
+        age[ent(r.pc, w)] = now;
         if (u.taken) {
-            btb[set * ways + w] = {true, btag(r.pc, sets), u8(off), u8(u.kind), r.len, u.ind, r.next};
+            btb[ent(r.pc, w)] = {true, btag(r.pc, sets), u8(off), u8(u.kind), r.len, u.ind, r.next};
             if (l2) {
                 int s2 = (r.pc >> 3) % l2, x = -1;
                 for (int i = 0; i < l2ways; i++) { Btb& e = btb2[s2 * l2ways + i]; if (e.v && e.tag == btag(r.pc, l2) && e.off == off) x = i; }
@@ -167,9 +179,9 @@ struct Model {
             }
         }
         if (u.kind == BRANCH) {
-            int pr; bool a, wk, d = direction(u.l, w, off, &pr, &a, &wk), sp = simple(u.l, w); int s = slot(w, off);
+            int pr; bool a, wk, d = direction(u.l, w, off, &pr, &a, &wk), sp = simple(u.l, w, off); int s = slot(w, off);
             if (!fresh) { prov[pr + 1]++; provbad[pr + 1] += d != u.taken; }
-            u32 b = r.pc >> 3; signed char &cb = bim[w][b & ((1 << bb) - 1)], &cg = gsh[w][gx(u.l)], &cc = cho[w][b & ((1 << gb) - 1)];
+            u32 b = r.pc >> 3; int y = place ? off : w; signed char &cb = bim[y][b & ((1 << bb) - 1)], &cg = gsh[y][gx(u.l)], &cc = cho[y][b & ((1 << gb) - 1)];
             bool pb = cb >= 2, pg = cg >= 2;
             if (fresh && p("initb", 0)) { cb = u.taken ? 2 : 1; }
             else if (pr < 0 || a == sp || !p("basesel", 0)) {
@@ -195,7 +207,7 @@ struct Model {
                     }
                     if (!got) for (int t = pr + 1; t < NT; t++) { Ent& e = T[t][s][u.l.ix[t]]; if (e.u) e.u--; }
                 }
-                if (uperiod && upd % (1l << uperiod) == 0) for (int t = 0; t < NT; t++) for (int k = 0; k < ways; k++) for (Ent& e : T[t][k]) e.u >>= 1;
+                if (uperiod && upd % (1l << uperiod) == 0) for (int t = 0; t < NT; t++) for (int k = 0; k < 4; k++) for (Ent& e : T[t][k]) e.u >>= 1;
             }
         }
         if (u.ind) {
@@ -236,20 +248,20 @@ struct Model {
             if (l2) for (int x = 0; x < l2ways; x++) {
                 Btb& e = btb2[blk % l2 * l2ways + x];
                 if (e.v && e.tag == btag(pc, l2) && e.off >= o0 && find(pc, e.off) < 0) {
-                    int s = blk % sets * ways, v = victim(btb, age, s, ways); btb[s + v] = e; btb[s + v].tag = btag(pc, sets); age[s + v] = ++now; l2hit++;
+                    int v = ent(pc, victim1(pc)); btb[v] = e; btb[v].tag = btag(pc, sets); age[v] = ++now; l2hit++;
                 }
             }
             // ---- prediction
             int st = 9, sw = -1, nt = 9; bool swd = false, sdiff = false;
             for (int o = o0; o < 4 && st == 9; o++) {
                 int w = find(pc, o); if (w < 0) continue;
-                const Btb& e = btb[blk % sets * ways + w];
-                bool d = e.kind != BRANCH || direction(l, w, o), sd = e.kind != BRANCH || simple(l, w);
+                const Btb& e = btb[ent(pc, w)];
+                bool d = e.kind != BRANCH || direction(l, w, o), sd = e.kind != BRANCH || simple(l, w, o);
                 if (d != sd) { sdiff = true; swd = sd; }
                 if (d) { st = o; sw = w; } else if (nt == 9) nt = o;
             }
             (void)swd;
-            Btb e; if (sw >= 0) e = btb[blk % sets * ways + sw];
+            Btb e; if (sw >= 0) e = btb[ent(pc, sw)];
             u64 pt = 0; if (sw >= 0) { pt = e.tgt; if (e.kind == RET && !ras.empty()) pt = ras.back(); if (e.ind) pt = indirect(l, pt); }
             ovr += sdiff;
             // ---- what really happens in this block
@@ -284,14 +296,14 @@ struct Model {
                 if (kind == CALL) { ras.push_back(r.pc + r.len); if ((int)ras.size() > ras_n) ras.erase(ras.begin()); }
                 else if (kind == RET && !ras.empty()) ras.pop_back();
                 q.push_back({grp, l, r, kind, ind, taken});
-                if (!ok) { while (!q.empty()) { train(q.front()); q.pop_front(); } }
+                if (!ok) { while (int(q.size()) > (stale ? 1 : 0)) { train(q.front()); q.pop_front(); } }
                 cur = r.pc + r.len; i++;
                 if (!ok || taken) { ended = true; pc = r.next; if (off == 3 && r.len == 4 && taken) grp++; }
             }
             if (!ended) {
                 if (st < 4 && i < N) {
                     mp++; cls[7]++; miss = true;                                 // nothing jumps there
-                    for (int w = 0; w < ways; w++) btb[blk % sets * ways + w].v = false;
+                    for (int w = 0; w < ways; w++) btb[ent(pc, w)].v = false;
                     if (nt < st && hmode == 0) hn.push(0, 1);
                     while (!q.empty()) { train(q.front()); q.pop_front(); }
                     ph = h; ppc = pc; h = hn; pc = (blk << 3 | st << 1) + e.len; if (pc >> 3 != blk) pc = (blk + 1) << 3; continue;
@@ -319,6 +331,7 @@ int main(int argc, char** argv) {
     FILE* f = argc > 1 ? fopen(argv[1], "rb") : nullptr; if (!f) { fprintf(stderr, "no trace\n"); return 1; }
     vector<Rec> R; fseek(f, 0, SEEK_END); R.resize(ftell(f) / sizeof(Rec)); rewind(f);
     if (fread(R.data(), sizeof(Rec), R.size(), f) != R.size()) return 1;
+    for (u32 n = p("insts", 0); n && !R.empty() && R.back().insts > n; ) R.pop_back();         // (only the first ones)
     Model* m = new Model; m->run(R);
     for (auto& k : P) if (!used.count(k.first)) fprintf(stderr, "unknown key: %s\n", k.first.c_str());
 }

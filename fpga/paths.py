@@ -3,11 +3,12 @@
     python3 fpga/synth.py --core inorder --jobs ecp5 --no-pnr
     python3 fpga/paths.py fpga/build/ecp5_inorder_netlist.json 20 [0,1,2: which paths to print] [-f: every step]
 
+One module alone (say, rv64_fetch) is quicker: `synth.py --top rv64_fetch`; its inputs count as arriving at 0.
 Good for comparing versions, not for MHz; unrelated changes move it by 1 to 2%.
 Delays are rough (ns): LUT + average route 1.0, wide mux 0.4, carry 0.06/pair + 1 in, RAM read 1.2, DSP 3."""
 import json,sys,time,re
 from collections import defaultdict
-d=json.load(open(sys.argv[1])); m=[x for n,x in d["modules"].items() if n=="rv64_fpga_top"][0]
+d=json.load(open(sys.argv[1])); m=[x for x in d["modules"].values() if "top" in x["attributes"]][0]
 name={}
 for n,v in m["netnames"].items():
     for i,b in enumerate(v["bits"]):
