@@ -84,11 +84,13 @@ Verilator comes first on `PATH`.
    | 32 KiB, 4-way | 19 | 4 | 15 |
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
-   Page walks took 2.6% of the cycles at most: the 8-entry TLBs can wait.
+   Waiting for instruction page walks took 4% of the out-of-order core's cycles in Ubuntu's programs (0.1% while the kernel
+   starts: don't judge by that part alone); the second-level I-TLB took back about half of it. A second level for data hasn't been measured.
+   I$ misses still leave nothing to decode for about 9% of the cycles there.
 5. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
    odd and even ROB entries each bank needs one. A register file of their own for f registers.
 6. The predictor is done for now: 2 mispredicts per 1000 instructions of Ubuntu. Left, in thousands (model): direction 54,
-   branches and jumps never seen or forgotten 23, indirect targets 5. Direct jumps redirected at decode would save 7.
+   branches and jumps never seen or forgotten 23, indirect targets 5 (that is the kernel starting; programs have 7 per 1000, see `docs/ooo.md`, next steps).
    Clean-up: the cores still carry an "after" bit for the old predictor (`q_after`, `rec_after`; always 0).
 7. Sstc and hardware A/D updates (Svadu) for Linux.
 

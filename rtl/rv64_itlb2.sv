@@ -39,7 +39,7 @@ module rv64_itlb2 #(
   localparam int DW = TW + 2 + 20 + 5;
 
   logic [ENTRIES-1:0] valid;
-  logic [DW-1:0]      tab [ENTRIES];
+  (* ram_style = "distributed" *) logic [DW-1:0] tab [ENTRIES];
   initial for (int i = 0; i < ENTRIES; i++) tab[i] = '0;
 
   logic          s1, s2;                          // a lookup reads the table / compares

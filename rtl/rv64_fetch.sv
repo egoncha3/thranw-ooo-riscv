@@ -223,25 +223,6 @@ module rv64_fetch
     .fill_u (fl_perm[3]), .fill_d (fl_perm[4]), .fill_nc (1'b0)
   );
 
-  if (ITLB2 != 0) begin : g_itlb2
-    rv64_itlb2 #(.ENTRIES(ITLB2)) u_itlb2 (
-      .clk (clk), .rst_n (rst_n), .flush (itlb_flush),
-      .stop (redirect || fault_hold),
-      .miss (want && f_fault == 2'd3), .vpn (pc[38:12]), .none (t2_none),
-      .hit (t2_hit), .h_vpn (t2_vpn), .h_level (t2_level), .h_ppn (t2_ppn), .h_perm (t2_perm),
-      .fill (itlb_fill), .fill_vpn (itlb_fill_vpn), .fill_level (itlb_fill_level),
-      .fill_ppn (itlb_fill_ppn), .fill_perm (itlb_fill_perm)
-    );
-  end else begin : g_no_itlb2
-    assign t2_none  = 1'b1;
-    assign t2_hit   = 1'b0;
-    assign t2_vpn   = 27'b0;
-    assign t2_level = 2'd0;
-    assign t2_ppn   = 20'b0;
-    assign t2_perm  = 5'b0;
-  end
-  assign t2_wait = (f_fault == 2'd3) && !t2_none;  // no walk before the second level has been asked
-
   logic        canonical, it_ok;
   logic [1:0]  f_fault;
   logic [31:0] f_paddr;
@@ -263,6 +244,25 @@ module rv64_fetch
   end
   assign f_paddr = itrans ? {itlb_ppn, pc[11:0]} : pc[31:0];
   assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);
+
+  if (ITLB2 != 0) begin : g_itlb2
+    rv64_itlb2 #(.ENTRIES(ITLB2)) u_itlb2 (
+      .clk (clk), .rst_n (rst_n), .flush (itlb_flush),
+      .stop (redirect || fault_hold),
+      .miss (want && f_fault == 2'd3), .vpn (pc[38:12]), .none (t2_none),
+      .hit (t2_hit), .h_vpn (t2_vpn), .h_level (t2_level), .h_ppn (t2_ppn), .h_perm (t2_perm),
+      .fill (itlb_fill), .fill_vpn (itlb_fill_vpn), .fill_level (itlb_fill_level),
+      .fill_ppn (itlb_fill_ppn), .fill_perm (itlb_fill_perm)
+    );
+  end else begin : g_no_itlb2
+    assign t2_none  = 1'b1;
+    assign t2_hit   = 1'b0;
+    assign t2_vpn   = 27'b0;
+    assign t2_level = 2'd0;
+    assign t2_ppn   = 20'b0;
+    assign t2_perm  = 5'b0;
+  end
+  assign t2_wait = (f_fault == 2'd3) && !t2_none;  // no walk before the second level has been asked
 
   rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF)) u_icache (
     .clk        (clk),

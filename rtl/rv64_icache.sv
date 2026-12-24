@@ -241,7 +241,8 @@ module rv64_icache #(
   if (JUMP_ENTRIES != 0) begin : g_jump
     localparam int JW = $clog2(JUMP_ENTRIES);
     localparam int JT = 8;                       // tag bits (a wrong match only costs a refill)
-    (* no_rw_check *) logic [JT+27:0] tab [JUMP_ENTRIES];    // {valid, tag, line}
+    // {valid, tag, line}. (No no_rw_check: a mixture of two lines might not be in RAM, and is never to be fetched)
+    logic [JT+27:0] tab [JUMP_ENTRIES];
     logic [27*(JUMP_BACK+1)-1:0] past;           // the last lines looked up, the newest in [26:0]
     logic [26:0]             src;
     logic [JW-1:0]           r_i, s_i, w_i;
