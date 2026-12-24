@@ -51,10 +51,10 @@ class PrefetchModel:
     program wrong, only slower, so no other test would see it.
 
     Every line looked up is noted. A miss is stored under the line looked up BACK lines before it
-    (512 places, 8-bit tag), and usable by lookups from the third cycle after it on; a lookup that
+    (1024 places, 8-bit tag), and usable by lookups from the third cycle after it on; a lookup that
     finds an entry has its line waiting three cycles later."""
 
-    ENTRIES, BACK = 512, 4
+    ENTRIES, BACK = 1024, 4
 
     def __init__(self, next_lines: int) -> None:
         self.next_lines = next_lines
@@ -69,7 +69,7 @@ class PrefetchModel:
 
     @classmethod
     def place(cls, line: int) -> tuple[int, int]:
-        return (line ^ line >> 9) % cls.ENTRIES, (line >> 11 ^ line >> 19) & 0xFF
+        return (line ^ line >> 10) % cls.ENTRIES, (line >> 11 ^ line >> 19) & 0xFF
 
     def check(self, jp_v: int, jp_line: int, pf_v: int, pf_line: int) -> None:
         self.wait = self.found.pop(self.t, self.wait)

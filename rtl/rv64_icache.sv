@@ -38,7 +38,7 @@ module rv64_icache #(
   parameter int WAYS     = 4,                    // 2 or 4
   parameter int MSHRS    = 4,                    // refills in flight (2..4)
   parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)
-  parameter int JUMP_ENTRIES = 512,              // jump prefetch: table entries (0: none)
+  parameter int JUMP_ENTRIES = 1024,             // jump prefetch: table entries (0: none)
   parameter int JUMP_BACK    = 4,                // ... and lines between trigger and miss (>= 2)
   parameter int MW       = $clog2(MSHRS)         // (derived)
 )(

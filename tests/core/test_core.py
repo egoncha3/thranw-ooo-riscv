@@ -2733,10 +2733,11 @@ def test_memory_corner_cases():
 
 @in_order_only
 def test_timing_fetch_walk():
-    """An instruction TLB miss costs one page walk, and then the page is there."""
-    def prog(pages, rounds):
+    """An instruction TLB miss costs a look at the second level or one page walk, and then the page is there."""
+    def prog(pages, rounds, gap):
         # a chain of jumps through that many pages, each in a cache set of its own
         chain = "".join(f"""
+        .space {4096 * gap if k == pages // 2 else 0}
         .balign 4096
         .space {64 * k + 128}
 {40 + k}:     j    {41 + k}f""" for k in range(pages))
@@ -2751,16 +2752,17 @@ def test_timing_fetch_walk():
         bnez x5, 1b
         """
     cfg = {"mode": "S", "pages": "4k"}
-    def cost(pages, rounds=60):
+    def cost(pages, rounds=60, gap=0):
         """Cycles per round, the first ones left out."""
-        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}", programs.wrap(prog(pages, r), paged=cfg),
+        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{gap}_{r}", programs.wrap(prog(pages, r, gap), paged=cfg),
                              mem_maxlat=0)["cycles"] for r in (rounds, 2 * rounds))
         return (b - a) / rounds
-    # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin:
-    # every jump misses)
-    fits, misses = cost(5), cost(14, 30) / 15
-    print("cycles per round that fits, per missed page:", fits, misses)
-    assert fits < 12 and 15 < misses < 25, (fits, misses)
+    # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin: every jump
+    # misses). Twice 8 pages, the second 128 pages further on, throw each other out of the
+    # second level too
+    fits, second, walks = cost(5), cost(14, 30) / 15, cost(16, 30, 128 - 8) / 17
+    print("cycles per round that fits, per page from the second level, per walk:", fits, second, walks)
+    assert fits < 12 and 3 < second < 6 and 15 < walks < 30, (fits, second, walks)
 
 
 @in_order_only
