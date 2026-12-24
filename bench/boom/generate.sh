@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fetches BOOM (Chipyard 1.13.0's version) and turns it into Verilog: bench/boom/generate.sh [medium|large|mega ...]
+# Fetches BOOM (Chipyard 1.13.0's version) and turns it into Verilog: bench/boom/generate.sh [medium|large|mega[-sfb] ...]
 #   -> build/boom/rtl_<size>_<L2_KB>/ (one file per module, files.f). About 5 minutes the first time, 1 GB.
 #
 # No sbt: its plugins come from a host that not every machine may reach. The sources, the versions of the

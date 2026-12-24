@@ -29,6 +29,16 @@ class WideBus extends Config((site, here, up) => {     // chipyard.config.WithSy
   case SystemBusKey => up(SystemBusKey, site).copy(beatBytes = 16)
 })
 
+// Short forward branches become predicated instructions. Off in Chipyard's configurations; the 6.2 CoreMark/MHz that
+// BOOM's authors publish are with it (their mailing list, "SonicBOOM (BOOMv3) Released")
+class WithSFB extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
+    case t: boom.v3.common.BoomTileAttachParams =>
+      t.copy(tileParams = t.tileParams.copy(core = t.tileParams.core.copy(enableSFBOpt = true)))
+    case other => other
+  }
+})
+
 class BoomSystem(implicit p: Parameters) extends RocketSubsystem
     with HasAsyncExtInterrupts with CanHaveMasterAXI4MemPort with CanHaveMasterAXI4MMIOPort {
   override lazy val module = new BoomSystemImp(this)
@@ -46,13 +56,14 @@ class BoomTop()(implicit p: Parameters) extends Module {
   l.module.reset_vector.foreach(_ := BigInt(0x80000000L).U)
 }
 
-object BoomGen extends App {                           // medium|large|mega  L2_KiB  output.fir
+object BoomGen extends App {                           // medium|large|mega[-sfb]  L2_KiB  output.fir
   val Array(size, l2, out) = args
   val common = new Common(l2.toInt)
-  implicit val p: Parameters = size match {
+  val base = size.stripSuffix("-sfb") match {
     case "medium" => new Config(new boom.v3.common.WithNMediumBooms(1) ++ common)
     case "large"  => new Config(new boom.v3.common.WithNLargeBooms(1) ++ new WideBus ++ common)
     case "mega"   => new Config(new boom.v3.common.WithNMegaBooms(1) ++ new WideBus ++ common)
   }
+  implicit val p: Parameters = if (size.endsWith("-sfb")) new Config(new WithSFB ++ base) else base
   circt.stage.ChiselStage.emitCHIRRTLFile(new BoomTop, Array("--target-dir", out))
 }
