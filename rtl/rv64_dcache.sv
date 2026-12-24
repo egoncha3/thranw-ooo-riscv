@@ -299,7 +299,10 @@ module rv64_dcache #(
   logic [7:0]       w_be;
   logic [63:0]      w_data, amo_new;
   assign f_way  = m_way[fill_mshr];
-  assign f_line = m_line[fill_mshr];
+  always_comb begin                                // (an index into 27-bit elements would be a multiplication)
+    f_line = '0;
+    for (int i = 0; i < MSHRS; i++) if (fill_mshr == MW'(i)) f_line = m_line[i];
+  end
 
   for (genvar g = 0; g < 4; g++) begin : g_bank
     logic          fill_me, st_me;
@@ -507,7 +510,7 @@ module rv64_dcache #(
         m_sent[free_id] <= 1'b0;
         m_got[{free_id, 2'b00} +: 4] <= 4'b0;
         m_way[free_id]  <= go_way;
-        m_line[free_id] <= go_line;
+        for (int i = 0; i < MSHRS; i++) if (free_id == MW'(i)) m_line[i] <= go_line;
       end
 
       // ---- special operations

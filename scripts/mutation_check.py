@@ -31,16 +31,16 @@ MUTATIONS = {
     # ------------------------------------------------------ out-of-order core
     "ooo_ren_slot1_rs1_stale": (
         'rv64_ooo_rename.sv',
-        'assign rs1_p[1] = dep1 ? new0 : rat[rs1[1]];',
-        'assign rs1_p[1] = rat[rs1[1]];'),
+        "assign rs1_p[1] = dep1 ? new0 : PW'(rat_r[rs1[1]]);",
+        "assign rs1_p[1] = PW'(rat_r[rs1[1]]);"),
     "ooo_ren_slot1_rs2_stale": (
         'rv64_ooo_rename.sv',
-        'assign rs2_p[1] = dep2 ? new0 : rat[rs2[1]];',
-        'assign rs2_p[1] = rat[rs2[1]];'),
+        "assign rs2_p[1] = dep2 ? new0 : PW'(rat_r[rs2[1]]);",
+        "assign rs2_p[1] = PW'(rat_r[rs2[1]]);"),
     "ooo_ren_slot1_old_stale": (
         'rv64_ooo_rename.sv',
-        'assign old_p[1] = depd ? new0 : rat[rd[1]];',
-        'assign old_p[1] = rat[rd[1]];'),
+        "assign old_p[1] = depd ? new0 : PW'(rat_r[rd[1]]);",
+        "assign old_p[1] = PW'(rat_r[rd[1]]);"),
     "ooo_ren_ck_includes_slot1": (
         'rv64_ooo_rename.sv',
         'ck_rat[ck_id]  <= ck_slot ? rat2  : rat1;',
@@ -55,12 +55,14 @@ MUTATIONS = {
         'ck_rat[ck_id]  <= rat1;'),
     "ooo_ren_commit_order": (
         'rv64_ooo_rename.sv',
-        '    if (c_we[0]) arat_n[c_rd[0]] = c_new[0];\n    if (c_we[1]) arat_n[c_rd[1]] = c_new[1];',
-        '    if (c_we[1]) arat_n[c_rd[1]] = c_new[1];\n    if (c_we[0]) arat_n[c_rd[0]] = c_new[0];'),
+        "      if (c_we[0] && c_rd[0] == AW'(i)) arat_n[i] = c_new[0];\n"
+        "      if (c_we[1] && c_rd[1] == AW'(i)) arat_n[i] = c_new[1];",
+        "      if (c_we[1] && c_rd[1] == AW'(i)) arat_n[i] = c_new[1];\n"
+        "      if (c_we[0] && c_rd[0] == AW'(i)) arat_n[i] = c_new[0];"),
     "ooo_ren_frees_new_register": (
         'rv64_ooo_rename.sv',
-        'ring[chead[RW-1:0]]                      <= c_old[0];',
-        'ring[chead[RW-1:0]] <= c_new[0];'),
+        'ring[i] <= c_old[0];',
+        'ring[i] <= c_new[0];'),
     "ooo_ren_flush_leaks_registers": (
         'rv64_ooo_rename.sv',
         '        head <= chead;',
@@ -79,15 +81,15 @@ MUTATIONS = {
         "assign d_rdwe[g] = ((d_reg_we[g]) ||"),
     "ooo_iq_miss_not_cancelled": (
         "rv64_ooo_iq.sv",
-        "(r3[ix] || p != 0)) || ld_hit;",
-        "(r3[ix] || p != 0)) || 1'b1;"),
+        "(q_r3 || p != 0)) || ld_hit;",
+        "(q_r3 || p != 0)) || 1'b1;"),
     "ooo_iq_load_bypass_lost": (
         'rv64_ooo_iq.sv',
-        'assign i_s1_ld[p] = !r1[ix];',
+        'assign i_s1_ld[p] = !q_r1;',
         "assign i_s1_ld[p] = 1'b0;"),
     "ooo_iq_kill_misses_issuing": (
         'rv64_ooo_iq.sv',
-        '!flush && !(kill && young[ix]);',
+        '!flush && !(kill && q_young);',
         '!flush;'),
     "ooo_iq_kill_keeps_entries": (
         'rv64_ooo_iq.sv',
@@ -103,8 +105,8 @@ MUTATIONS = {
         ';'),
     "ooo_iq_divider_busy_ignored": (
         "rv64_ooo_iq.sv",
-        "!p0_wait[rob[i]] &&",
-        "1'b1 &&"),
+        "&& !p0_wait[rob[g]];",
+        ";"),
     "ooo_iq_two_go_to_one_slot": (
         'rv64_ooo_iq.sv',
         "else if (space == 2'd1) begin f1 = EW'(i); space = 2'd2; end",
@@ -299,11 +301,11 @@ MUTATIONS = {
         "assign held = q[64*NW*(r ^ 1) +: 64*NW];"),
     "ooo_load_passes_atomic": (
         'rv64_ooo_iq.sv',
-        '(!amo_v || age[g] < amo_age)',
+        "((todo & amo & older[g]) == '0)",
         "1'b1"),
     "ooo_wait_prediction_ignored": (
         'rv64_ooo_iq.sv',
-        '(!wt[g] || !sta_v || age[g] < sta_age)',
+        "(!wt[g] || (todo & st & older[g]) == '0)",
         "1'b1"),
     "ooo_load_never_leaves_queue": (
         'rv64_ooo_iq.sv',
@@ -439,8 +441,8 @@ MUTATIONS = {
         ''),
     "ooo_squashed_load_starts_waiting": (
         'rv64_ooo_lsu.sv',
-        'if (m1_v && !m1_kill && dc_wait) begin',
-        'if (m1_v && dc_wait) begin'),
+        'if (m1_v && !m1_kill && dc_wait && q_free',
+        'if (m1_v && dc_wait && q_free'),
     "ooo_lmq_overflows": (
         'rv64_ooo_lsu.sv',
         '.ld_miss_ok (lq_room && !covered),',
@@ -1542,7 +1544,7 @@ MUTATIONS = {
         "assign ok3[g]   = 1'b1;"),
     "ooo_fp_third_operand_miss_not_cancelled": (
         "rv64_ooo_iq.sv",
-        "&& (r3[ix] || p != 0)) || ld_hit;",
+        "&& (q_r3 || p != 0)) || ld_hit;",
         ") || ld_hit;"),
     "ooo_fp_third_operand_misses_wakeup": (
         "rv64_ooo_iq.sv",
@@ -1550,8 +1552,8 @@ MUTATIONS = {
         "r3 <= r3;"),
     "ooo_fp_slot1_third_dep_ignored": (
         "rv64_ooo_rename.sv",
-        "assign rs3_p[1] = dep3 ? new0 : rat[rs3[1]];",
-        "assign rs3_p[1] = rat[rs3[1]];"),
+        "assign rs3_p[1] = dep3 ? new0 : PW'(rat_r[rs3[1]]);",
+        "assign rs3_p[1] = PW'(rat_r[rs3[1]]);"),
     "ooo_fp_slot1_third_ready_too_early": (
         "rv64_ooo_core.sv",
         "!(g == 1 && dep[2]);",

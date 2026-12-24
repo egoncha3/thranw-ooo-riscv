@@ -469,10 +469,11 @@ module rv64_ooo_core
     end else begin
       ck_v <= ck_v & ~ck_young;
       if (x0_v && x0_cf) ck_v[x0_rck] <= 1'b0;                    // resolved
-      if (ck_save) begin
-        ck_v[ck_free]   <= 1'b1;
-        ck_rob[ck_free] <= ck_slot ? d_rob[1] : d_rob[0];
-      end
+      for (int i = 0; i < RCK; i++)              // (an index into 5-bit elements would be a multiplication)
+        if (ck_save && ck_free == KW'(i)) begin
+          ck_v[i]   <= 1'b1;
+          ck_rob[i] <= ck_slot ? d_rob[1] : d_rob[0];
+        end
     end
   end
 
