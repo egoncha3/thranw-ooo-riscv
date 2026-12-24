@@ -12,6 +12,6 @@ for s in "$@"; do
         mkdir -p "$w/tile"; tar xzf fpga/vivado/boom/boom_$s.tar.gz -C "$w/tile"
         read="read_verilog -sv -DSYNTHESIS $(ls $w/tile/boom_$s/*.sv | tr '\n' ' '); hierarchy -top BoomTile"
     fi
-    yosys -q -l "$w/yosys_$s.log" -p "$read; synth_xilinx -family xcup -noiopad; tee -q -o $w/size_$s.txt stat -tech xilinx"
+    yosys -Q -q -l "$w/yosys_$s.log" -p "$read; synth_xilinx -family xcup -noiopad; tee -q -o $w/size_$s.txt stat -tech xilinx"
     echo "$s: $(grep -i 'estimated number of LCs' "$w/size_$s.txt" | tail -1)"
 done
