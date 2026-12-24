@@ -1231,7 +1231,7 @@ PAGED_DIRECTED = {
         sfence.vma                  # ... and flush
         ld   x8, 0(x28)             # load page fault
         sd   x7, 0(x6)              # valid again
-        sfence.vma x28              # (address-specific: flushes all here)
+        sfence.vma x28              # (only this page)
         ld   x9, 8(x28)
         andi x10, x7, -5            # read-only now
         sd   x10, 0(x6)
@@ -1241,6 +1241,56 @@ PAGED_DIRECTED = {
         sd   x7, 0(x6)
         sfence.vma
     """ % (programs.alias_va("rw") - 0x8000_0000), {"mode": "S", "pages": "4k"}),
+    # 14 pages of data, more than the first-level TLB holds. One of them moves to another frame and back, each time
+    # with an SFENCE.VMA for its address only, in the first level just before (odd rounds) or only in the second
+    "sfence_one_page": ("""
+        li   x20, 0x80100000        # (memory that nothing else uses)
+        li   x21, 4096
+        li   x5, 14                 # page k holds 1000 + k
+        mv   x6, x20
+1:      addi x7, x5, 1000
+        sd   x7, 16(x6)
+        add  x6, x6, x21
+        addi x5, x5, -1
+        bnez x5, 1b
+        li   x9, 0x80000000
+        sub  x9, x20, x9
+        srli x9, x9, 12
+        slli x9, x9, 3
+        la   x7, pt_l0
+        add  x9, x9, x7             # the first page's PTE
+        li   x15, 13                # the page that moves
+2:      slli x10, x15, 3
+        add  x10, x10, x9
+        ld   x11, 0(x10)
+        ld   x12, -8(x10)           # the frame of the page before
+        slli x13, x15, 12
+        add  x13, x13, x20          # its address
+        andi x14, x15, 1
+        beqz x14, 3f
+        ld   x5, 16(x13)
+3:      sd   x12, 0(x10)
+        sfence.vma x13
+        ld   x5, 16(x13)            # the other page's number
+        slli x24, x24, 1
+        add  x24, x24, x5
+        sd   x11, 0(x10)
+        addi x14, x13, 1234         # (any address in the page)
+        sfence.vma x14
+        ld   x5, 16(x13)            # its own again
+        slli x24, x24, 1
+        add  x24, x24, x5
+        li   x5, 14                 # and all the others
+        mv   x6, x20
+4:      ld   x7, 16(x6)
+        xor  x25, x25, x7
+        add  x25, x25, x7
+        add  x6, x6, x21
+        addi x5, x5, -1
+        bnez x5, 4b
+        addi x15, x15, -1
+        bnez x15, 2b
+    """, {"mode": "S", "pages": "4k"}),
     # Virtual page P is mapped onto the next physical page, Q. Turning
     # translation off and on again moves execution between the two, so the
     # instruction after each satp write must be fetched anew

@@ -329,8 +329,8 @@ MUTATIONS = {
         "((SW+1)'(g) < older) &&"),
     "ooo_walk_for_younger": (
         'rv64_ooo_lsu.sv',
-        '!walk_v && a_old && a_sq == sq_cmt',
-        '!walk_v && a_sq == sq_cmt'),
+        'assign pt_look  = !iw_req && !(a_old && a_sq == sq_cmt);',
+        'assign pt_look  = !iw_req && !(a_sq == sq_cmt);'),
     "ooo_agu_blocked_by_younger": (
         'rv64_ooo_lsu.sv',
         'assign a_retry = a_live &&',
@@ -357,8 +357,8 @@ MUTATIONS = {
         ''),
     "ooo_walk_sees_wrong_path_store": (
         'rv64_ooo_lsu.sv',
-        '&& a_sq == sq_cmt));',
-        '));'),
+        'assign pt_look  = !iw_req && !(a_old && a_sq == sq_cmt);',
+        'assign pt_look  = !iw_req && !a_old;'),
     "ooo_walk_uses_stale_queue_position": (
         'rv64_ooo_lsu.sv',
         '(m1_ptw ? sq_cmt : m1_sq) - sq_head;',
@@ -640,8 +640,8 @@ MUTATIONS = {
         "(el == 2'd1) ? ep : ep;"),
     "tlb_flush_ignored": (
         'rv64_tlb.sv',
-        "end else if (flush) begin\n      valid <= '0;",
-        "end else if (1'b0) begin\n      valid <= '0;"),
+        "valid <= flush_pg ? valid & ~drop : '0;",
+        'valid <= valid;'),
     "tlb_vpn1_ignored": (
         'rv64_tlb.sv',
         "(el == 2'd2 || ev[17:9] == vpn[17:9]) &&",
@@ -3012,16 +3012,117 @@ MUTATIONS = {
         '!st_req'),
     "dpf_store_done_by_prefetch": (
         'rv64_dcache.sv',
-        '  assign pf_done  = pf_turn && !pf_hw && pf_req &&',
-        '  assign pf_done  = pf_turn && pf_req &&'),
+        'pf_turn && !pf_hw && (state',
+        'pf_turn && (state'),
     "dpf_line_of_store_instead": (
         'rv64_dcache.sv',
-        'pf_hw ? hp_line : pf_turn ?',
-        'pf_turn ?'),
+        'alt_line <= hp_go ? hp_line : pf_addr[31:5];',
+        'alt_line <= pf_addr[31:5];'),
     "dpf_overtakes_cache_control": (
         'rv64_dcache.sv',
         'assign hp_go = hp_req && !pf_hw && !sp_req &&',
         'assign hp_go = hp_req && !pf_hw &&'),
+    # ---------------------------------------- second-level TLB, pointers, SFENCE.VMA with an address
+    "tlb2_not_flushed": (
+        'rv64_ptw.sv',
+        "else if (flush && !flush_pg) v <= '0;",
+        "else if (1'b0) v <= '0;"),
+    "tlb2_page_not_dropped": (
+        'rv64_ptw.sv',
+        'if (dropping && hit[w])',
+        "if (1'b0 && hit[w])"),
+    "tlb2_page_flush_drops_all_ways": (
+        'rv64_ptw.sv',
+        'if (dropping && hit[w])',
+        'if (dropping)'),
+    "tlb2_hit_while_dropping": (
+        'rv64_ptw.sv',
+        "assign l2_hit = hit != 4'd0 && !dropping;",
+        "assign l2_hit = hit != 4'd0;"),
+    "tlb2_filled_after_flush": (
+        'rv64_ptw.sv',
+        "fill_level == 2'd0 && !stale && !flush;",
+        "fill_level == 2'd0;"),
+    "tlb2_big_page_as_small": (
+        'rv64_ptw.sv',
+        "filled && fill_level == 2'd0 &&",
+        'filled &&'),
+    "tlb2_tag_ignored": (
+        'rv64_ptw.sv',
+        '&& e[EW-1:26] == l2_vpn[26:IW];',
+        ';'),
+    "tlb2_permission_ignored": (
+        'rv64_ptw.sv',
+        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && !stale)'),
+    "tlb2_used_after_flush": (
+        'rv64_ptw.sv',
+        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && l2_ok)'),
+    "tlb2_never_hits": (
+        'rv64_ptw.sv',
+        'if (l2_hit && l2_ok && !stale)',
+        "if (1'b0)"),
+    "tlb2_one_way": (
+        'rv64_ptw.sv',
+        "else if (l2_fill) next <= next + 2'd1;",
+        'else if (l2_fill) next <= next;'),
+    "walk_pointers_not_flushed": (
+        'rv64_ptw.sv',
+        "    end else if (flush) begin\n      p_valid <= '0;",
+        "    end else if (1'b0) begin\n      p_valid <= '0;"),
+    "walk_pointer_after_flush": (
+        'rv64_ptw.sv',
+        '&& !next_af && !stale;',
+        '&& !next_af;'),
+    "walk_pointer_wrong_tag": (
+        'rv64_ptw.sv',
+        'p_tag[18*g +: 18] == r_vpn[26:9];',
+        'p_tag[18*g +: 9] == r_vpn[17:9];'),
+    "walk_pointer_wrong_level": (
+        'rv64_ptw.sv',
+        "begin level <= 2'd1; base <= p_b1; end",
+        "begin level <= 2'd0; base <= p_b1; end"),
+    "walk_big_pointer_first": (
+        'rv64_ptw.sv',
+        "          if (p_hit[7:0] != '0)       begin level",
+        "          if (p_hit[7:0] != '0 && p_hit[11:8] == '0) begin level"),
+    "walk_look_reads_memory": (
+        'rv64_ptw.sv',
+        'state <= r_look ? S_IDLE : S_REQ;',
+        'state <= S_REQ;'),
+    "walk_look_reports_fault": (
+        'rv64_ptw.sv',
+        'done  <= !look;',
+        "done  <= 1'b1;"),
+    "tlb_page_flush_ignored": (
+        'rv64_tlb.sv',
+        "flush_pg ? valid & ~drop : '0;",
+        "flush_pg ? valid : '0;"),
+    "tlb_page_flush_misses_big_page": (
+        'rv64_tlb.sv',
+        "(el != 2'd0 || ev[8:0]  == flush_vpn[8:0]);",
+        '(ev[8:0]  == flush_vpn[8:0]);'),
+    "tlb_page_flush_drops_all": (
+        'rv64_tlb.sv',
+        "flush_pg ? valid & ~drop : '0;",
+        "'0;"),
+    "sfence_page_of_wrong_register": (
+        'rv64_core.sv',
+        'assign tlb_flush_vpn = ex0_rs1_val[38:12];',
+        'assign tlb_flush_vpn = ex0_rs2_val[38:12];'),
+    "sfence_address_not_awaited": (
+        'rv64_decoder.sv',
+        "            uses_rs1 = 1'b1;                        // (the address;",
+        "            uses_rs1 = 1'b0;                        // (the address;"),
+    "ooo_sfence_one_page_for_all": (
+        'rv64_ooo_core.sv',
+        "assign tlb_flush_pg  = sy_sfence && sy_inst[19:15] != 5'd0;",
+        'assign tlb_flush_pg  = sy_sfence;'),
+    "ooo_look_counts_as_walk": (
+        'rv64_ooo_lsu.sv',
+        'pt_own    <= !iw_req && !pt_look;',
+        'pt_own    <= !iw_req;'),
 }
 
 
@@ -3075,6 +3176,9 @@ def tests_for(name: str) -> list[str]:
     if name.startswith(("ooo_fp_", "ooo_fdiv_")):
         return sorted((t for t in TESTS if "tests/core/" in t),
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
+    if name.startswith(("tlb2_", "walk_", "tlb_page", "sfence_")):
+        first = ("test_unit[rv64_ptw]", "test_paged[", "random_paged", "squashed_walk")
+        return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
     if name.startswith("dpf_"):        # (mostly only a matter of cycles)
         first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]

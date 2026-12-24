@@ -1026,7 +1026,7 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
             b = base()
             out.append(f"    {m} {r()}, {off}({b})\n")
         else:
-            out.append("    sfence.vma\n")
+            out.append(rng.choice(["    sfence.vma\n", f"    sfence.vma {base()}\n"]))
     return wrap("".join(out), rng, paged=paged)
 
 
