@@ -57,7 +57,8 @@ Verilator comes first on `PATH`.
   order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 681 injected bugs, all caught, each when its file last changed.
+- 715 injected bugs, all caught, each when its file last changed.
+- The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
 

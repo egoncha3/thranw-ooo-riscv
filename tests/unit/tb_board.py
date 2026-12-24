@@ -320,7 +320,10 @@ async def stop_anywhere(dut):
     arm, rng, seen = Arm(dut), random.Random(8), Counter()
     await arm.start()
     code = image("STORM")
-    for k in range(int(os.environ.get("N_STOPS", 30))):
+    cases, least = ("busy", "write under way", "lines"), int(os.environ.get("N_STOPS", 30))
+    for k in range(least + 200):                 # (on until every case has come up often enough)
+        if k >= least and all(seen[c] >= 5 for c in cases):
+            break
         await arm.load(BASE, code)
         await arm.load(BASE + 0x8000, bytes(0x4000))
         await arm.wr(CTRL, RUN)
@@ -350,6 +353,6 @@ async def stop_anywhere(dut):
                 assert len(set(v[j:j + 4])) == 1 and (v[j] == 0 or v[j] >> 32 == BASE + a + 8 * j), (hex(a + 8 * j), [hex(x) for x in v[j:j + 4]])
                 seen["lines"] += v[j] != 0
         await arm.wr(EXIT, 0)
-    dut._log.info(f"seen: {dict(seen)}")
-    for what in ("busy", "write under way", "lines"):
+    dut._log.info(f"seen: {dict(seen)}, {k} stops")
+    for what in cases:
         assert seen[what] >= 5, (what, dict(seen))
