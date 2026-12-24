@@ -68,6 +68,7 @@ More needs physical addresses wider than 32 bits in core, page walker and L2 (Sv
 | A read after a write to the same address sees it | only assumed after the write's response, which AXI guarantees. The L2 holds back a read of a line whose write-back isn't confirmed |
 | Write responses in order | all writes have ID 0: guaranteed |
 | The slave takes a write's address without seeing its data | **was assumed by the L2, and AXI doesn't guarantee it**: it offered data only after AWREADY. With a slave that waits for WVALID first, both wait for ever. Fixed; tested with such a memory (`+mem_aw_waits`) |
+| The same between our own blocks | `rv64_biu` offers address and data independently. `rv64_axi_xbar`, `rv64_axi_merge` and `rv64_axi_split` hold data back until the address is taken, so **what comes behind them must take an address without waiting for data**: `rv64_l2`, `rv64_axi_regs`, `rv64_axi_merge` and the simulated memory all do. Never put a real memory controller directly behind them, without the L2 |
 | Error responses | ignored. The whole range is mapped, so none should come |
 
 Uncached writes of the core wait for their response, so a ring's index is in memory before the doorbell rings. The ARM maps the
