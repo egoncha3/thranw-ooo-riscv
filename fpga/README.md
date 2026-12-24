@@ -33,7 +33,7 @@ synthesises, places and routes the core for it and writes the clock, the size an
 `fpga/vivado/build/`. No board needed. (Written without Vivado at hand: only its flow is tested, with
 stand-ins for Vivado's commands.) The ZU48DR needs a Vivado Enterprise licence, which AMD's University
 Program gives to academics on request. Without one the script takes a ZU7EV: the same kind of logic at the same
-speed grade, and free. A project for the board itself doesn't exist yet.
+speed grade, and free. `top=board` takes everything of ours that goes onto the board instead. The bitstream for the board: `rfsoc4x2/`.
 
 Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the branch `vivado-results`):
 
@@ -291,10 +291,6 @@ thing to fix.
 Expected after 1–4: ~9–10k LUTs and ~45–55 MHz on ECP5, ~80–100 MHz on
 Artix-7.
 
-## Board bring-up checklist
+## Board bring-up
 
-1. The board: RFSoC 4x2 (see above).
-2. Add a PLL/clock wrapper, pin constraints and a UART (console + loader).
-3. Program loading: `INIT_HEX` BRAM init, or a UART bootloader in a small
-   ROM.
-4. Run riscv-tests and the C benchmarks from BRAM; check LEDs / UART.
+Step by step in [`rfsoc4x2/README.md`](rfsoc4x2/README.md).

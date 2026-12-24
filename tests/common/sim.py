@@ -95,7 +95,14 @@ RTL_FILES = [RTL / f for f in (
     "rv64_axi_check.sv",
     "rv64_axi_mem_sim.sv",
     "rv64_axi_copy.sv",
-    "rv64_soc.sv"
+    "rv64_soc.sv",
+    "rv64_axi_split.sv",
+    "rv64_axi_halt.sv",
+    "rv64_virtio_regs.sv",
+    "rv64_board_ctl.sv",
+    "rv64_board_top.sv",
+    "rv64_axi_slave_check.sv",
+    "rv64_board_sim.sv"
     )] + [ROOT / "tests" / "unit" / "hdl" / f for f in ("rv64_decode_tb.sv", "rv64_l2_tb.sv")]
 
 

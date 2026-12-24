@@ -16,6 +16,8 @@
 //   +mem_minlat=<n>  fixed extra delay before the first beat of every read
 //                    and before every write response (a slow DRAM; default 0)
 //   +mem_seed=<n>    LFSR seed (default 1)
+//   +mem_aw_waits=1  takes a write's address only after data is offered, as AXI allows (rv64_l2 in
+//                    front of it is ready for that, rv64_axi_merge alone is not)
 // With MAXLAT = 0 reads are answered in order, one whole burst after the
 // other. Otherwise beats of different reads are interleaved at random, as
 // AXI allows for different IDs (reads with the same ID stay in order).
@@ -65,6 +67,7 @@ module rv64_axi_mem_sim #(
   int unsigned minlat;
   /* verilator lint_on UNUSEDSIGNAL */
   int unsigned seed;
+  int unsigned aw_waits;
 
   initial begin
     for (int i = 0; i < DEPTH; i++) mem[i] = 64'h0000_0013_0000_0013;   // NOPs
@@ -72,6 +75,7 @@ module rv64_axi_mem_sim #(
     if (!$value$plusargs("mem_maxlat=%d", maxlat)) maxlat = 0;
     if (!$value$plusargs("mem_minlat=%d", minlat)) minlat = 0;
     if (!$value$plusargs("mem_seed=%d", seed)) seed = 1;
+    if (!$value$plusargs("mem_aw_waits=%d", aw_waits)) aw_waits = 0;
   end
 
   // ------------------------------------------------- pseudo-random delays
@@ -184,10 +188,13 @@ module rv64_axi_mem_sim #(
   logic [11:0]           aw_wait, w_wait;
   logic                  aw_full, b_full;
 
-  assign s_awready = !aw_full && (aw_wait == 0);
+  assign s_awready = !aw_full && (aw_wait == 0) && (aw_waits == 0 || w_seen);
   assign s_wready  = a_v[0] && !b_full && (w_wait == 0);
   assign s_bvalid  = b_v[0] && (b_wait[0] == 0);
   assign s_bresp   = 2'b00;
+
+  logic w_seen;                                    // data was offered in the clock before
+  always_ff @(posedge clk) w_seen <= s_wvalid;
 
   int wsel;
   /* verilator lint_off BLKSEQ */

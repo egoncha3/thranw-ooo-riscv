@@ -1,0 +1,97 @@
+/dts-v1/;
+/* The RFSoC 4x2 (docs/board.md). fpga/rfsoc4x2/host/rv64host.c writes the core clock (twice), the size of the
+ * RAM, the initrd's place and, if asked, the kernel command line into it when it loads it */
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "rv64-pipeline,rfsoc4x2";
+	model = "rv64-pipeline on the RFSoC 4x2";
+
+	chosen {
+		stdout-path = "serial0";
+		linux,initrd-start = <0x0 0x0>;
+		linux,initrd-end = <0x0 0x0>;
+		bootargs = BOOTARGS;
+	};
+
+	aliases { serial0 = &uart; };
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <100000000>;	/* mtime counts core clocks */
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			compatible = "riscv";
+			riscv,isa = "rv64imafdc_zicbom_zicntr_zicsr_zifencei_zba_zbb_zbs_svpbmt";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "zicbom", "zicntr", "zicsr", "zifencei",
+					       "zba", "zbb", "zbs", "svpbmt";
+			riscv,cbom-block-size = <32>;
+			mmu-type = "riscv,sv39";
+			status = "okay";
+
+			intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x70000000>;
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "simple-bus";
+		ranges;
+
+		clint@2000000 {
+			compatible = "sifive,clint0", "riscv,clint0";
+			reg = <0x0 0x2000000 0x0 0x10000>;
+			interrupts-extended = <&intc 3>, <&intc 7>;
+		};
+
+		plic: interrupt-controller@f4000000 {
+			compatible = "sifive,plic-1.0.0", "riscv,plic0";
+			reg = <0x0 0xf4000000 0x0 0x4000000>;
+			interrupts-extended = <&intc 11>, <&intc 9>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			#address-cells = <0>;
+			riscv,ndev = <7>;
+		};
+
+		uart: serial@f0001000 {
+			compatible = "ns16550a";
+			reg = <0x0 0xf0001000 0x0 0x40>;
+			reg-shift = <3>;
+			interrupt-parent = <&plic>;
+			interrupts = <1>;
+			clock-frequency = <100000000>;
+			current-speed = <115200>;
+		};
+
+		/* Registers in hardware, devices in software on the ARM. They access memory behind
+		 * the first-level caches */
+		virtio@f0010000 { compatible = "virtio,mmio"; reg = <0x0 0xf0010000 0x0 0x1000>; interrupt-parent = <&plic>; interrupts = <2>; dma-noncoherent; };
+		virtio@f0011000 { compatible = "virtio,mmio"; reg = <0x0 0xf0011000 0x0 0x1000>; interrupt-parent = <&plic>; interrupts = <3>; dma-noncoherent; };
+		virtio@f0012000 { compatible = "virtio,mmio"; reg = <0x0 0xf0012000 0x0 0x1000>; interrupt-parent = <&plic>; interrupts = <4>; dma-noncoherent; };
+		virtio@f0013000 { compatible = "virtio,mmio"; reg = <0x0 0xf0013000 0x0 0x1000>; interrupt-parent = <&plic>; interrupts = <5>; dma-noncoherent; };
+
+		/* TOHOST: the ARM reads what is written here */
+		tohost: syscon@f0000000 {
+			compatible = "syscon";
+			reg = <0x0 0xf0000000 0x0 0x8>;
+			reg-io-width = <4>;
+		};
+		poweroff { compatible = "syscon-poweroff"; regmap = <&tohost>; offset = <0x0>; value = <0x1>; };
+		reboot { compatible = "syscon-reboot"; regmap = <&tohost>; offset = <0x0>; value = <0x7777>; };
+	};
+};

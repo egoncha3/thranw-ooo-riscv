@@ -57,13 +57,13 @@ Verilator comes first on `PATH`.
   order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 681 injected bugs, all caught, each when its file last changed.
+- 715 injected bugs, all caught, each when its file last changed.
+- The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
 
-1. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
-   UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
-   `fpga/vivado/timing.tcl` gives the clock before that, without the board (not run yet).
+1. **The board.** Everything is there but nothing has touched Vivado or the board: `docs/board.md` (design, what was tested),
+   `fpga/rfsoc4x2/README.md` (guide). First `timing.tcl top=board`, then `build.tcl stop=bd`, then a bitstream.
 2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
@@ -71,9 +71,8 @@ Verilator comes first on `PATH`.
    to 27 (`fpga/README.md`, "The out-of-order core's longest paths"). Next, decode + rename needs a
    register in between, then select + register read. A pipeline
    stage costs IPC: benchmark each one.
-3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
-   "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board. It has to go through
-   the second-level cache like the core (`rv64_axi_merge`), and its bursts have to be split at 32 bytes first.
+3. **Faster storage and network.** The board's virtio devices are software on the ARM behind a window of an estimated 20 to 60 MB/s, and
+   the ARM polls. Better: the ARM's DMA engine, its interrupt (`irq_host` is wired). More than 1.75 GiB of RAM needs wider physical addresses.
 4. **Even bigger first-level caches** (there is a second level now, README) need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
