@@ -47,6 +47,26 @@ make ubuntu-boot                  # CORE=ooo for the out-of-order core
   (floating point), `dpkg -l`, `apt --version` and `sha256sum` of `bash`: 320 million cycles on the
   in-order core.
 
+## The board, and a complete Ubuntu
+
+For the RFSoC 4x2 (`docs/board.md`): kernel with virtio devices, disks as image files, and the ARM's real program at work also in simulation.
+
+```
+linux/board.sh                                    # kernel, firmware, small BusyBox disk
+linux/board.sh ubuntu                             # and Ubuntu 24.04 with systemd: 4 GB image, no root needed
+linux/qemu.sh build/linux/board/ubuntu.img        # the same kernel and disk in QEMU (ssh: port 2222)
+linux/qemu_talk.py build/linux/board/ubuntu.img --icount 'login: ' ubuntu ...    # types by itself; counts instructions
+RAM_ADDR_WIDTH=26 linux/board_sim.sh ooo          # the board's simulator, with 512 MiB
+```
+
+- `ubuntu-disk.sh` unpacks Ubuntu's base system; its packages (systemd, udev, ssh, sudo, ...) are installed by that system itself, running in
+  QEMU. First boot: ssh key and swap file.
+- QEMU first, our core second: whatever works in QEMU and not here is our fault. One known difference: QEMU offers the kernel Sv57, our core Sv39.
+- To the login prompt Ubuntu executes about 5.0 billion instructions (counted by QEMU, `--icount`). Systemd's system call filters are 6% of it,
+  the network services together 13%.
+- The simulator can save itself with the disk and go on from there (`+save=`, `+load=`, header of `board_sim.cpp`), and type a script (`+talk=`).
+- The processor has no clock that knows the date. `rv64host` puts it on the kernel's command line (`systemd.clock_usec=`).
+
 ## What runs
 
 This is the BusyBox system. Ubuntu differs in the device tree (F and D, more RAM, the disk), the

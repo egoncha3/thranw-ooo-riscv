@@ -3,8 +3,9 @@
 From the unopened box to Linux on our processor, in small steps. Each says what to type, what should appear, and
 what to check if it doesn't. Don't skip: every step relies on the one before. How it works inside: `docs/board.md`.
 
-**Nothing here has been on a real board or through Vivado yet.** The processor, the ARM's program and Linux run in simulation; the
-Vivado script was only tried with stand-ins for Vivado's commands. Expect the first Vivado run to complain about something.
+**Nothing here has been on a real board yet.** The processor, the ARM's program and Linux run in simulation. Vivado has been through step 2a (on
+another chip, a ZU7EV: 100.8 MHz, 91,389 LUTs, 73 block RAMs), but not through `build.tcl`, which was only tried with stand-ins for
+Vivado's commands. Expect its first run to complain about something.
 
 Three places: **[Windows]** the computer with Vivado, **[Linux]** any Linux (WSL on the same computer will do), **[board]** a
 terminal on the board.
@@ -112,12 +113,27 @@ ifconfig eth0 10.0.0.2 up; ping -c 3 10.0.0.1
 ```
 To the internet as well: `route add default gw 10.0.0.1; ping -c 3 1.1.1.1` (needs the board's own network connection).
 
-**12. Ubuntu.** `linux/board.sh ubuntu` **[Linux]** makes `build/linux/board/ubuntu.img` (2 GB; downloads Ubuntu's
-base system). Copy it to the board, then `sudo ./rv64host boot --net rv0 --disk ubuntu.img`.
-Expected: `Welcome to Ubuntu 24.04` and a shell, without services. There is no `poweroff` in it; this does the same:
-```
-sync; perl -e 'syscall(142, 0xfee1dead, 672274793, 0x4321fedc, 0)'
-```
+**12. Ubuntu.** A complete one: systemd, ssh, sudo, `apt`. Do steps 10 and 11 first.
+
+a) **[Linux]** `linux/board.sh ubuntu` makes `build/linux/board/ubuntu.img` (4 GB, 650 MB of it used). About 5 minutes; also needs
+`qemu-system-misc` and `fakeroot`, but no root. Packages you want from the start: `PACKAGES="gcc make" linux/board.sh ubuntu`. Try it without
+the board: `linux/qemu.sh build/linux/board/ubuntu.img`.
+
+b) To the board, without copying 4 GB: `zstd build/linux/board/ubuntu.img`, copy `ubuntu.img.zst`, and there `zstd -d --sparse ubuntu.img.zst`.
+
+c) **[board]** `sudo ./net.sh`, then `sudo ./rv64host boot -v --net rv0 --disk ubuntu.img`
+- Expected: kernel messages, then many lines with a green `OK`, then `rv64 login:`. User `ubuntu`, password `ubuntu`: change it with `passwd`.
+- Patience: about 5 billion instructions to the login, **one to one and a half minutes at 100 MHz (estimate)**. The first boot
+  also makes the ssh key and a swap file of 512 MB.
+- Then: `systemctl --failed` (nothing), `date` (the ARM's), `ping -c 3 10.0.0.1`, `sudo apt update` (needs the board's own network connection).
+- ssh from the board: `ssh ubuntu@10.0.0.2`; from your computer through the board: `ssh -J xilinx@<board> ubuntu@10.0.0.2`.
+- The end: `sudo poweroff`. The disk is the file `ubuntu.img`: don't unload the processor before Ubuntu is down, and keep a copy.
+- `A start job is running for ...` is only slowness: the limits are set to minutes. A red `FAILED`: `systemctl status <name>`, `journalctl -b -p warning`.
+
+**13. Faster than 100 MHz.** `mhz=` of `build.tcl` sets the clock; the ARM's program reads it back and tells Linux. For the default bitstream first look
+at `summary.txt`: what Vivado has left over at 100 MHz says what to try next. `mhz=110 effort=high`, and further in steps of 10. A bitstream
+with `WARNING: timing is NOT met` may well seem to work and then calculate wrongly: not for use. Boot times shrink a little less than the clock
+grows, because the DDR4 doesn't get faster.
 
 ## If you're stuck
 
