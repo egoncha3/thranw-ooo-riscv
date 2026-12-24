@@ -341,7 +341,7 @@ static long long serve(double limit) {
 static int status(void) {
     if (check_board()) return 1;
     uint32_t c = reg_rd(CFG), a = reg_rd(CYCLES); double t = seconds();
-    while (seconds() - t < 0.05) idle(0);
+    while (seconds() - t < 0.002) idle(1);
     a = reg_rd(CYCLES) - a; t = seconds() - t;
     say("processor: %s, %s, L2 %u KiB, built for %.1f MHz, measured %.1f MHz\r\n", c & 1 ? "out-of-order" : "in-order", c & 2 ? "F and D" : "no F and D",
         c >> 16, reg_rd(HZ) / 1e6, a / t / 1e6);
@@ -462,7 +462,7 @@ int host_main(int argc, char **argv) {
     if (!strcmp(cmd, "hello")) return hello(1);
     if (!strcmp(cmd, "test")) {
         if (arg) mb = strtoul(arg, NULL, 0);
-        if (mb < 4 || mb > RAM_MAX >> 20) return fail("test: 4 to %u MiB", RAM_MAX >> 20);
+        if (mb < 2 || mb > RAM_MAX >> 20) return fail("test: 2 to %u MiB", RAM_MAX >> 20);
         return status() || test_registers() || test_memory(mb) || hello(0) || memtest(mb);
     }
     if (!strcmp(cmd, "run")) {
