@@ -10,6 +10,7 @@ Two systems, on either core, in simulation, with the console on the UART:
 make linux                        # fetch and build kernel, firmware, root file system
 make linux-boot                   # boot it on the in-order core, type into it, power off
 CORE=ooo make linux-boot          # the same on the out-of-order core
+L2_KB=256 make linux-boot         # with a second-level cache
 ```
 
 The first build needs the network and `riscv64-linux-gnu-gcc`, `device-tree-compiler`,
@@ -79,11 +80,20 @@ cleans and invalidates them: Zicbom) and with an uncached one (Svpbmt), and then
     copytest f0002000.copy: 8 rounds of 64 words. Wrong words: 0 with cached buffers, 0 with uncached
     ones (512 if the kernel ignores the caches)
 
+The second-level cache changes none of this: devices go through it, and Linux needn't know about it.
+
 A device needs `dma-noncoherent;` in the device tree, and the CPU node `riscv,cbom-block-size = <32>`,
 `zicbom` and `svpbmt`: OpenSBI then allows S mode to use them (`menvcfg`).
 
+## For the board: disk and network
+
+`make board-linux` builds the images for the RFSoC 4x2 (kernel with virtio, firmware, device tree, a small ext4 disk), and
+`make board-boot` boots them on the board's top (`rv64_board_top`) in simulation, on either core (`CORE=`). The ARM's
+program (`fpga/rfsoc4x2/host/rv64host.c`) is compiled into the simulator, so the files, the program and the RTL are the ones the board will get. The root is
+`/dev/vda`, a file on the ARM's side, and the simulator answers pings at 10.0.0.1. Design: `docs/board.md`.
+
 ## Not there yet
 
-- Storage and network devices. The core is ready for ones that access memory themselves (above).
+- Storage and network in `rv64_soc`. The top for the board has them (below).
 - More than about 1.75 GB of address space for RAM.
 - `systemd` and services: untried. The kernel here is a small one (`tinyconfig` plus what is listed).

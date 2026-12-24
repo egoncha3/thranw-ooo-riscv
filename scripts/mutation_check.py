@@ -2615,6 +2615,348 @@ MUTATIONS = {
         'rv64_ooo_core.sv',
         "{q_inst[g][21:20] != 2'd0 || cbo_inval_flush, ",
         "{q_inst[g][21:20] != 2'd0, "),
+    # ---------------------------------------- second-level cache, devices beside the core
+    "l2_write_applied_twice": (
+        'rv64_l2.sv',
+        "assign wq_nx     = wq_ap + 3'(wr_done);",
+        'assign wq_nx     = wq_ap;'),
+    "l2_reads_doubleword_too_early_after_write": (
+        'rv64_l2.sv',
+        'assign behind  = st_off[1] && (wr_v ||',
+        'assign behind  = st_off[1] && ('),
+    "l2_reads_doubleword_too_early_after_refill": (
+        'rv64_l2.sv',
+        "(wr_v || (fr_v && fr_beat == 2'd3));",
+        'wr_v;'),
+    "l2_read_ignores_write_queue": (
+        'rv64_l2.sv',
+        'assign take     = dec && !(op_kind == READ && in_wq);',
+        'assign take     = dec;'),
+    "l2_hits_line_on_its_way": (
+        'rv64_l2.sv',
+        'assign go_hit   = take && hit && !coming;',
+        'assign go_hit   = take && hit;'),
+    "l2_reads_line_before_write_back_confirmed": (
+        'rv64_l2.sv',
+        'assign free     = !in_eq && ms_clash',
+        'assign free     = ms_clash'),
+    "l2_replaces_way_being_filled": (
+        'rv64_l2.sv',
+        "!in_eq && ms_clash == '0 &&",
+        '!in_eq &&'),
+    "l2_write_back_queue_overflows": (
+        'rv64_l2.sv',
+        " && !(vic_dirty && (eq_a - eq_b) == 3'd4) &&",
+        ' &&'),
+    "l2_mshrs_overflow": (
+        'rv64_l2.sv',
+        '&& (op_full || !ms_full);',
+        ';'),
+    "l2_whole_line_write_needs_mshr": (
+        'rv64_l2.sv',
+        '&& (op_full || !ms_full);',
+        '&& !ms_full;'),
+    "l2_victim_not_written_back": (
+        'rv64_l2.sv',
+        'assign go_evict = go_miss && vic_dirty;',
+        "assign go_evict = 1'b0;"),
+    "l2_write_back_clean_lines": (
+        'rv64_l2.sv',
+        'vic_dirty = tag_q[w*(TW+3) + TW] && tag_q',
+        'vic_dirty = tag_q'),
+    "l2_line_stays_clean": (
+        'rv64_l2.sv',
+        't_dirty <= go_write;',
+        't_dirty <= go_miss && op_full;'),
+    "l2_write_back_wrong_address": (
+        'rv64_l2.sv',
+        'eq_line[eq_a[1:0]] <= {vic_tag, op_line[IW-1:0]};',
+        'eq_line[eq_a[1:0]] <= op_line;'),
+    "l2_joins_started_refill": (
+        'rv64_l2.sv',
+        "(ms_same & ~ms_dem & ~ms_begun) != '0;",
+        "(ms_same & ~ms_dem) != '0;"),
+    "l2_joins_refill_with_owner": (
+        'rv64_l2.sv',
+        "(ms_same & ~ms_dem & ~ms_begun) != '0;",
+        "(ms_same & ~ms_begun) != '0;"),
+    "l2_begun_misses_waiting_beat": (
+        'rv64_l2.sv',
+        "ms_cnt[k] != 2'd0 || (fr_v && fr_ms == KW'(k));",
+        "ms_cnt[k] != 2'd0;"),
+    "l2_waiting_read_not_woken": (
+        'rv64_l2.sv',
+        'assign rel = fill_done || (m_bvalid && m_bready) || wr_done;',
+        'assign rel = fill_done || (m_bvalid && m_bready);'),
+    "l2_waiting_miss_not_woken_by_write_back": (
+        'rv64_l2.sv',
+        'assign rel = fill_done || (m_bvalid && m_bready) || wr_done;',
+        'assign rel = fill_done || wr_done;'),
+    "l2_wakeup_lost": (
+        'rv64_l2.sv',
+        "        if (rel) rq_w[i] <= 1'b0;\n        else if (rq_pop",
+        "        if (rel && !retry) rq_w[i] <= 1'b0;\n        else if (rq_pop"),
+    "l2_strobes_ignored": (
+        'rv64_l2.sv',
+        'wr_be   <= be_now[8*b_at +: 8];',
+        "wr_be   <= (be_now[8*b_at +: 8] == 8'h00) ? 8'h00 : 8'hFF;"),
+    "l2_part_of_line_taken_for_whole": (
+        'rv64_l2.sv',
+        "wq_be[wq_ap[1:0]] == 32'hFFFF_FFFF;",
+        "wq_be[wq_ap[1:0]][31:28] == 4'hF;"),
+    "l2_old_strobes_kept": (
+        'rv64_l2.sv',
+        "        wq_be[wq_aw[1:0]]   <= '0;\n",
+        ''),
+    "l2_output_queue_overflows": (
+        'rv64_l2.sv',
+        "of_n < 4'd4;       // (4",
+        "of_n < 4'd7;       // (4"),
+    "l2_beat_of_miss_lost": (
+        'rv64_l2.sv',
+        'assign fr_go     = fr_v && !wr_v && (!fr_out || o_fill);',
+        'assign fr_go     = fr_v && !wr_v;'),
+    "l2_beat_of_miss_not_stored_beside_write": (
+        'rv64_l2.sv',
+        'assign fr_go     = fr_v && !wr_v &&',
+        'assign fr_go     = fr_v &&'),
+    "l2_part_read_last_beat": (
+        'rv64_l2.sv',
+        'assign b_beat  = {b_n == len_q, id_q, b_data};',
+        "assign b_beat  = {b_n == 2'd3, id_q, b_data};"),
+    "l2_part_read_miss_from_start": (
+        'rv64_l2.sv',
+        'fr_beat >= ms_off[fr_ms] && fr_rel <= ms_len[fr_ms];',
+        'fr_beat <= ms_len[fr_ms];'),
+    "l2_new_read_misplaced": (
+        'rv64_l2.sv',
+        "assign rq_at     = rq_n - 3'(rq_pop);",
+        'assign rq_at     = rq_n;'),
+    "l2_write_response_before_data": (
+        'rv64_l2.sv',
+        'assign s_bvalid  = wq_b != wq_w;',
+        'assign s_bvalid  = wq_b != wq_aw;'),
+    "l2_write_queue_reused_before_response": (
+        'rv64_l2.sv',
+        "(wq_aw - wq_ap) < 3'd4 && (wq_aw - wq_b) < 3'd4",
+        "(wq_aw - wq_ap) < 3'd4"),
+    "l2_write_queue_reused_before_applied": (
+        'rv64_l2.sv',
+        "(wq_aw - wq_ap) < 3'd4 && (wq_aw - wq_b) < 3'd4",
+        "(wq_aw - wq_b) < 3'd4"),
+    "l2_tags_not_cleared": (
+        'rv64_l2.sv',
+        "assign tw_en   = init ? '1 : t_way",
+        "assign tw_en   = init ? '0 : t_way"),
+    "l2_lru_not_updated": (
+        'rv64_l2.sv',
+        'assign lw_en   = init || t_lru;',
+        'assign lw_en   = init;'),
+    "l2_write_back_sent_too_early": (              # (the address may go early, the data not)
+        'rv64_l2.sv',
+        "assign m_wvalid  = eq_w != eq_f;",
+        "assign m_wvalid  = eq_w != eq_a;"),
+    "l2_address_changes_while_offered": (
+        'rv64_l2.sv',
+        'assign ar_free = !m_arvalid || m_arready;',
+        "assign ar_free = 1'b1;"),
+    "l2_no_prefetch_after_miss": (
+        'rv64_l2.sv',
+        'else if (pa_miss) pa_n =',
+        "else if (1'b0) pa_n ="),
+    "l2_prefetch_beyond_4k": (
+        'rv64_l2.sv',
+        "? 2'(PREFETCH) : pa_max[1:0];",
+        "? 2'(PREFETCH) : 2'(PREFETCH);"),
+    "l2_prefetched_flag_stays": (
+        'rv64_l2.sv',
+        't_tag   <= go_miss || go_write || first_use;',
+        't_tag   <= go_miss || go_write;'),
+    "l2_written_line_still_prefetched": (
+        'rv64_l2.sv',
+        't_pf    <= op_kind == FETCH;',
+        't_pf    <= op_kind == FETCH || (was_pf && op_kind == WRITE);'),
+    "l2_prefetch_job_lost": (
+        'rv64_l2.sv',
+        "begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end",
+        "begin pf_n0 <= 2'd0; end"),
+    "l2_prefetch_same_line_again": (
+        'rv64_l2.sv',
+        "pf_line[6:0] <= pf_line[6:0] + 7'd1; end",
+        'end'),
+    "l2_joined_prefetch_keeps_flag": (
+        'rv64_l2.sv',
+        'assign first_use = (go_hit || go_join)',
+        'assign first_use = go_hit'),
+    "merge_address_not_held": (
+        'rv64_axi_merge.sv',
+        'ar_held  <= m_arvalid && !m_arready;',
+        "ar_held  <= 1'b0;"),
+    "merge_write_address_not_held": (
+        'rv64_axi_merge.sv',
+        'aw_held  <= m_awvalid && !m_awready;',
+        "aw_held  <= 1'b0;"),
+    "merge_data_of_wrong_master": (
+        'rv64_axi_merge.sv',
+        'assign w_sel     = (w_n != aw_n) ? who[w_n] : aw_sel;',
+        'assign w_sel     = aw_sel;'),
+    "merge_response_to_wrong_master": (
+        'rv64_axi_merge.sv',
+        "b_n <= b_n + 4'd1;",
+        'b_n      <= w_n;'),
+    "merge_device_starves": (
+        'rv64_axi_merge.sv',
+        "(!s_arvalid[0] || ar_late == 4'd15)",
+        '!s_arvalid[0]'),
+    "copy_too_long_burst": (
+        'rv64_axi_copy.sv',
+        "assign last = (left <= 16'(2'd3 - at)) ? 2'(left - 16'd1) : 2'd3 - at;",
+        "assign last = 2'd3 - at;"),
+    "copy_done_before_confirmed": (
+        'rv64_axi_copy.sv',
+        'assign busy      = state != IDLE;',
+        "assign busy      = state != IDLE && !(state == B && left == 16'(last) + 16'd1);"),
+    "copy_destination_line_ignored": (
+        'rv64_axi_copy.sv',
+        'assign at   = (from[1:0] > to[1:0]) ? from[1:0] : to[1:0];',
+        'assign at   = from[1:0];'),
+    # ---------------------------------------- the board: ARM's window, control registers, virtio (docs/board.md)
+    "board_split_line_too_long": (
+        'rv64_axi_split.sv',
+        '~ad[4:3];',
+        "2'd3;"),
+    "board_split_wrap2_not_cut": (
+        'rv64_axi_split.sv',
+        "(burst[g] == 2'b10 && len[g] == 8'd1)",
+        "1'b0"),
+    "board_split_wrap_forgets_mask": (
+        'rv64_axi_split.sv',
+        "(burst[g] == 2'b10) ? (({24'd0, len[g]}",
+        "1'b0 ? (({24'd0, len[g]}"),
+    "board_split_fixed_moves_on": (
+        'rv64_axi_split.sv',
+        "assign addr_n[g] = (burst[g] == 2'b00) ? ad :",
+        "assign addr_n[g] = 1'b0 ? ad :"),
+    "board_split_answers_before_memory": (
+        'rv64_axi_split.sv',
+        "st[0] == RESP && owed == 9'd0;",
+        'st[0] == RESP;'),
+    "board_split_last_on_every_piece": (
+        'rv64_axi_split.sv',
+        'assign s_rlast   = r_end && r_last;',
+        'assign s_rlast   = r_end;'),
+    "board_split_hangs_without_memory": (
+        'rv64_axi_split.sv',
+        'assign sent[1]   = st[1] == ADDR && (m_arready || dead[1]);',
+        'assign sent[1]   = st[1] == ADDR && m_arready;'),
+    "board_split_narrow_as_wide": (
+        'rv64_axi_split.sv',
+        "size[g] != 3'd3 || burst[g] == 2'b00;",
+        "burst[g] == 2'b00;"),
+    "board_halt_takes_back_address": (
+        'rv64_axi_halt.sv',
+        'assign aw_open   = !stop || aw_held;',
+        'assign aw_open   = !stop;'),
+    "board_halt_takes_back_read": (
+        'rv64_axi_halt.sv',
+        'assign ar_open   = !stop || ar_held;',
+        'assign ar_open   = !stop;'),
+    "board_halt_ignores_reads": (
+        'rv64_axi_halt.sv',
+        "n_w == 5'd0 && n_r == 5'd0;",
+        "n_w == 5'd0;"),
+    "board_halt_ignores_writes": (
+        'rv64_axi_halt.sv',
+        "n_w == 5'd0 && n_r == 5'd0;",
+        "n_r == 5'd0;"),
+    "board_halt_lets_new_through": (
+        'rv64_axi_halt.sv',
+        'assign m_arvalid = s_arvalid && ar_open;',
+        'assign m_arvalid = s_arvalid;'),
+    "board_virtio_reset_keeps_queues": (
+        'rv64_virtio_regs.sv',
+        "if (clear) ready[d*QUEUES+q] <= 1'b0;\n",
+        "if (1'b0) ready[d*QUEUES+q] <= 1'b0;\n"),
+    "board_virtio_reset_keeps_doorbell": (
+        'rv64_virtio_regs.sv',
+        "if (clear) notify[d*QUEUES+q] <= 1'b0;\n",
+        "if (1'b0) notify[d*QUEUES+q] <= 1'b0;\n"),
+    "board_virtio_late_interrupt_after_reset": (
+        'rv64_virtio_regs.sv',
+        "h_waddr[7:2] == 6'h03 && !rst_pend[d])",
+        "h_waddr[7:2] == 6'h03)"),
+    "board_virtio_ack_clears_all": (
+        'rv64_virtio_regs.sv',
+        "~((me && hi && ga == 9'h00C) ? g_wdata[33:32] : 2'b00)",
+        "~((me && hi && ga == 9'h00C) ? 2'b11 : 2'b00)"),
+    "board_virtio_status_doesnt_wait": (
+        'rv64_virtio_regs.sv',
+        "assign g_wait = g_rsel && ga == 9'h00E && g_pend && timer != '0;",
+        "assign g_wait = 1'b0;"),
+    "board_virtio_waits_for_ever": (
+        'rv64_virtio_regs.sv',
+        "g_pend && timer != '0;",
+        'g_pend;'),
+    "board_virtio_third_queue_is_first": (
+        'rv64_virtio_regs.sv',
+        "q_none[d]         <= g_wdata[31:QW] != '0;",
+        "q_none[d]         <= 1'b0;"),
+    "board_virtio_feature_words_swapped": (
+        'rv64_virtio_regs.sv',
+        'df_mem[{gd, g_fsel}]};',
+        'df_mem[{gd, !g_fsel}]};'),
+    "board_virtio_more_features": (
+        'rv64_virtio_regs.sv',
+        "g_fnone ? 32'd0 : df_mem",
+        "1'b0 ? 32'd0 : df_mem"),
+    "board_ctl_reset_at_once": (
+        'rv64_board_ctl.sv',
+        "if (!run && idle) on <= 1'b0;",
+        "if (!run) on <= 1'b0;"),
+    "board_ctl_starts_without_memory": (
+        'rv64_board_ctl.sv',
+        "if (run && mem_ok && hold == 4'd0)",
+        "if (run && hold == 4'd0)"),
+    "board_ctl_console_overwrites": (
+        'rv64_board_ctl.sv',
+        'assign con_push  = con_valid && !con_full;',
+        'assign con_push  = con_valid;'),
+    "board_ctl_console_never_waits": (
+        'rv64_board_ctl.sv',
+        'assign con_ready = !con_full || !con_wait;',
+        "assign con_ready = 1'b1;"),
+    "board_ctl_console_reads_too_early": (
+        'rv64_board_ctl.sv',
+        'con_wq <= con_wp;\n',
+        "con_wq <= con_wp + (CON_LOG+1)'(con_push);\n"),
+    "board_ctl_input_overwrites": (
+        'rv64_board_ctl.sv',
+        "wa[7:2] == 6'h09 && !rx_n[6];",
+        "wa[7:2] == 6'h09;"),
+    "board_ctl_counts_one_of_two": (
+        'rv64_board_ctl.sv',
+        "{1'b0, ret_q[0]} + {1'b0, ret_q[1]}",
+        "{1'b0, ret_q[0]}"),
+    "board_ctl_upper_pc_moves": (
+        'rv64_board_ctl.sv',
+        "6'h0E:   rmux = pc_hi;",
+        "6'h0E:   rmux = pc[63:32];"),
+    "board_ctl_partial_write_counts": (
+        'rv64_board_ctl.sv',
+        "s_awready && s_wstrb == 4'hF;",
+        's_awready;'),
+    "board_ctl_irq_not_masked": (
+        'rv64_board_ctl.sv',
+        "irq_host <= (ev & ev_en) != '0;",
+        "irq_host <= ev != '0;"),
+    "board_top_memory_ok_ignored": (
+        'rv64_board_top.sv',
+        'ok        <= ok || ok_sync[1];',
+        "ok        <= 1'b1;"),
+    "l2_data_waits_for_address": (
+        'rv64_l2.sv',
+        'assign m_wvalid  = eq_w != eq_f;',
+        'assign m_wvalid  = eq_w != eq_f && !m_awvalid;'),
 }
 
 
@@ -2630,7 +2972,7 @@ _PRIORITY = ["::test_paged[", "::test_random[", "::test_random_paged[", "::test_
 def ordered_tests() -> list[str]:
     out = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q",
                           "-p", "no:cacheprovider", "tests/core", "tests/compliance",
-                          "tests/unit/test_units.py"],
+                          "tests/unit/test_units.py", "tests/unit/test_board.py"],
                          cwd=ROOT, capture_output=True, text=True).stdout
     ids = [ln.strip() for ln in out.splitlines() if "::" in ln]
 
@@ -2659,11 +3001,19 @@ def is_ooo(name: str) -> bool:
 
 
 def tests_for(name: str) -> list[str]:
+    if name.startswith("board_"):
+        first = {"rv64_axi_halt.sv": "test_halt", "rv64_virtio_regs.sv": "test_virtio", "rv64_axi_split.sv": "window_random",
+                 "rv64_board_ctl.sv": "registers"}.get(MUTATIONS[name][0], "registers")
+        return sorted((t for t in TESTS if "test_board.py" in t), key=lambda t: (first not in t, "slow" in t))
     if MUTATIONS[name][0].startswith(("rv64_fpu", "rv64_fdivsqrt")):   # nothing else uses these yet
         return [t for t in TESTS if any(p in t for p in _FPU)]
     if name.startswith(("ooo_fp_", "ooo_fdiv_")):
         return sorted((t for t in TESTS if "tests/core/" in t),
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
+    if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
+        return [t for t in TESTS if "test_l2" in t]
+    if name.startswith(("merge_", "copy_")):
+        return [t for t in TESTS if "test_l2" in t] + sorted((t for t in TESTS if "test_device" in t), key=lambda t: "alignment" not in t)
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
         core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)

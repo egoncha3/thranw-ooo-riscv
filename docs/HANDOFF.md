@@ -31,8 +31,10 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1192 | 83 |
-| Out-of-order | 1203 | 72 |
+| In-order | 1202 | 83 |
+| Out-of-order | 1213 | 72 |
+| In-order, `L2_KB=4` | 1195 | 90 |
+| Out-of-order, `L2_KB=4` | 1205 | 80 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -48,15 +50,20 @@ Verilator comes first on `PATH`.
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
   earlier versions. **Vivado: 130 MHz in order, 111 MHz out of order** (ZU7EV; `fpga/README.md`).
+- A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 256 KiB recommended) takes a quarter of the cycles off
+  Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
+  It has not run on Icarus either.
+- Predictor and second-level cache (256 KiB) together, Ubuntu, 30-cycle memory: 61.6 -> 41.1 million cycles in
+  order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 630 injected bugs, all caught, each when its file last changed.
+- 715 injected bugs, all caught, each when its file last changed.
+- The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
 
-1. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
-   UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
-   `fpga/vivado/timing.tcl` gives the clock before that, without the board (not run yet).
+1. **The board.** Everything is there but nothing has touched Vivado or the board: `docs/board.md` (design, what was tested),
+   `fpga/rfsoc4x2/README.md` (guide). First `timing.tcl top=board`, then `build.tcl stop=bd`, then a bitstream.
 2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
@@ -64,9 +71,9 @@ Verilator comes first on `PATH`.
    to 27 (`fpga/README.md`, "The out-of-order core's longest paths"). Next, decode + rename needs a
    register in between, then select + register read. A pipeline
    stage costs IPC: benchmark each one.
-3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
-   "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.
-4. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
+3. **Faster storage and network.** The board's virtio devices are software on the ARM behind a window of an estimated 20 to 60 MB/s, and
+   the ARM polls. Better: the ARM's DMA engine, its interrupt (`irq_host` is wired). More than 1.75 GiB of RAM needs wider physical addresses.
+4. **Even bigger first-level caches** (there is a second level now, README) need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
 
@@ -89,7 +96,8 @@ Verilator comes first on `PATH`.
 ## Decisions to keep, unless there's a reason
 
 - The in-order core stays in the project and stays the default.
-- Caches don't watch the bus: software cleans and invalidates (Zicbom), as Linux does by itself.
+- The second-level cache sits on the memory side, and devices go through it: software can't see it.
+- First-level caches don't watch the bus: software cleans and invalidates (Zicbom), as Linux does by itself.
   Hardware that watches it would pay off with a second core.
 - `FENCE` only holds back later loads. A second core would need more: stores leave the store
   buffer or queue whenever they can.
@@ -131,6 +139,10 @@ Verilator comes first on `PATH`.
   cache lines in the same set, dirty victims, cold I$, a divide that ends early.
 - **Look for speculative side effects by reading.** The worst bug, a wrong-path
   store reaching the TLB through a page walk, was found that way, not by a test.
+- **A read from the middle of a line overtakes the write before it.** The second-level cache's operations take 4 cycles
+  each and seemed safe behind each other, until one read doubleword 3 first and the write before it wrote that last.
+  Only bursts that begin anywhere showed it.
+- **Give every loop of a test a limit.** An injected bug that hangs is only caught if the test ends.
 - **Measure real programs before choosing a design.** The predictor was to get better at directions; on Ubuntu 80% of the
   mispredicts were a BTB that was too small. Small kernels can't show that.
 - **A bug that is "caught" by a test that fails anyway isn't caught.** After the last change, run the whole suite on the
@@ -142,6 +154,8 @@ Verilator comes first on `PATH`.
 - `bench/coremark/run.sh`: CoreMark/MHz of both cores (3 minutes). No memory in it.
 - `scripts/measure_ubuntu.sh NAME ooo`: 45 million instructions of Ubuntu (10 minutes; the image
   first: `linux/ubuntu.sh`). The number that counts for caches, predictor and memory.
+- Second-level cache: add `-GL2_KB=256` to it, `MEM=60` for a slower memory. `scripts/l2model/`: records what reaches the
+  RAM and models hit rates by size, ways, line size and prefetch (2 seconds). It said what to build before there was RTL.
 - `scripts/bpmodel/`: a predictor model on branch traces, to try ideas before writing RTL. `TRACE=file scripts/measure_ubuntu.sh ...`
   records Ubuntu's (or `+trace=file` on the simulator); a run of the model takes 4 seconds, so sweeps are cheap. It has
   been within 2% of the in-order RTL each time.

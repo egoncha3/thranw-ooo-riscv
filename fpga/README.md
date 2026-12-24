@@ -13,6 +13,7 @@ python3 fpga/synth.py --check          # both cores accepted by Yosys? (seconds)
 python3 fpga/synth.py                  # everything, one job per CPU at a time
 python3 fpga/synth.py --core ooo --jobs xilinx -j 1
 python3 fpga/synth.py --core ooo --rob 64
+python3 fpga/synth.py --core inorder --l2 256   # with a second-level cache
 ```
 
 It synthesises the SoC around either core (`rv64_fpga_top`, parameter `OOO`):
@@ -32,7 +33,7 @@ synthesises, places and routes the core for it and writes the clock, the size an
 `fpga/vivado/build/`. No board needed. (Written without Vivado at hand: only its flow is tested, with
 stand-ins for Vivado's commands.) The ZU48DR needs a Vivado Enterprise licence, which AMD's University
 Program gives to academics on request. Without one the script takes a ZU7EV: the same kind of logic at the same
-speed grade, and free. A project for the board itself doesn't exist yet.
+speed grade, and free. `top=board` takes everything of ours that goes onto the board instead. The bitstream for the board: `rfsoc4x2/`.
 
 Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the branch `vivado-results`):
 
@@ -42,6 +43,20 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | **Out-of-order** | **111.2 MHz** | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
 | before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
+
+**Second-level cache** (`rv64_l2` alone, Yosys, 4 ways). Not in the table above, and not yet through Vivado: `-tclargs l2=256`
+builds with it.
+
+| | LUT | FF | 36 Kb block RAMs | of a ZU48DR's 1,080 |
+|---|---:|---:|---:|---:|
+| 128 KiB | 2,226 | 1,274 | 36.5 | 3% |
+| **256 KiB** | 2,228 | 1,276 | 70.5 | 7% |
+| 512 KiB | 1,923 | 1,278 | 136.5 | 13% |
+
+Its longest path is 16.4 ns by the estimate of `paths.py` (tags -> hit -> may this miss start -> miss registers), where the in-order
+core has 24 to 30: scaled by that core's real clock, 4 to 4.5 ns on the chip. In the whole in-order SoC with 256 KiB the 40 longest
+paths are all in the core's fetch unit. If Vivado disagrees, the block RAMs' output registers are the next step: a hit would take a cycle more,
+which costs 1.0 to 1.3% of the cycles in Ubuntu.
 
 Vivado stops once the target is met, so there may be more in both. Next in the out-of-order core, all within
 0.3 ns: FP divider state -> wakeup -> ready table, load lookup -> multiplier operands, parcel buffer ->
@@ -276,10 +291,6 @@ thing to fix.
 Expected after 1–4: ~9–10k LUTs and ~45–55 MHz on ECP5, ~80–100 MHz on
 Artix-7.
 
-## Board bring-up checklist
+## Board bring-up
 
-1. The board: RFSoC 4x2 (see above).
-2. Add a PLL/clock wrapper, pin constraints and a UART (console + loader).
-3. Program loading: `INIT_HEX` BRAM init, or a UART bootloader in a small
-   ROM.
-4. Run riscv-tests and the C benchmarks from BRAM; check LEDs / UART.
+Step by step in [`rfsoc4x2/README.md`](rfsoc4x2/README.md).
