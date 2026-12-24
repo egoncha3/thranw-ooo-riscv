@@ -278,10 +278,13 @@ module rv64_bpu #(
     logic              v;
     logic [TAG_W-1:0]  tg;
     // (two loops: Yosys refuses loop variables above 4000)
+  // (Yosys takes minutes to unroll these loops. A predictor may start with anything)
+`ifndef YOSYS
     initial for (int i = 0; i < BTB_SETS / HB / 8; i++) for (int j = 0; j < 8; j++) begin
       btb[8*i+j]   = '0;
       stamp[8*i+j] = '0;
     end
+`endif
     assign ra = (W == 0) ? nx_i : nx_i ^ nx_hi;
     assign sa = (W == 0) ? u_i  : u_i ^ u_hi;
     assign wa = !u_kill ? sa : (W == 0) ? k_i : k_i ^ k_hi;
@@ -304,7 +307,9 @@ module rv64_bpu #(
   for (genvar o = 0; o < NP; o++) begin : g_bim
     (* no_rw_check *) logic [1:0] bim [BIM_ENTRIES / HB];
     logic [1:0] q;
+`ifndef YOSYS
     initial for (int i = 0; i < BIM_ENTRIES / HB; i++) bim[i] = 2'b01;
+`endif
     always_ff @(posedge clk) begin
       if (nx_valid)  q <= bim[nx_pc[BO +: BIM_IW]];
       if (bim_we[o]) bim[u_pc[BO +: BIM_IW]] <= bim_new;
@@ -355,10 +360,12 @@ module rv64_bpu #(
       (* no_rw_check, ram_style = "distributed" *) logic          use_ [TAGE_ENTRIES];
       logic [TT+3:0] e;
       logic          u;
+`ifndef YOSYS
       initial for (int i = 0; i < TAGE_ENTRIES; i++) begin
         tab[i]  = '0;
         use_[i] = 1'b0;
       end
+`endif
       always_ff @(posedge clk) begin
         if (lk_en) begin
           e <= tab [lk_nx[AT +: TIW]];

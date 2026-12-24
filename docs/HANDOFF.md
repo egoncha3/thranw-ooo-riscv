@@ -147,6 +147,8 @@ Verilator comes first on `PATH`.
 - **A memory with many read ports may silently turn into flip-flops** (`rv64_ooo_prf`, 13 ports: 254,000 LUTs instead of
   30,000, and a synthesis that never ends). Give it `ram_style = "distributed"`, and synthesise single modules
   (`fpga/synth.py --top NAME`) before the whole.
+- **Yosys unrolls `initial` loops over a memory in time that grows with the square of their length**: 7 minutes of a "seconds"
+  check were the predictor's tables. Such loops go into `` `ifndef YOSYS `` where the contents don't matter.
 - **"Drop what comes behind" must not depend on when it comes.** Fetch dropped the stray half behind a patched jump only if it
   was already in the buffer; it hid until a test put the jump into every position of a block.
 - **Give every loop of a test a limit.** An injected bug that hangs is only caught if the test ends.
