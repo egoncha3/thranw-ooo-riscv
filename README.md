@@ -41,7 +41,7 @@ make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
-BP_SMALL=1 make        # tiny predictor tables: everything collides
+BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
 make mutation          # inject 630 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
@@ -142,34 +142,36 @@ zero-wait memory. Cycles:
 
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup |
 |---|---:|---:|---:|---:|---:|
-| matmul 16×16 | 31735 | 1.01 | 17371 | 1.85 | 1.83x |
-| quicksort 512 | 53480 | 1.10 | 45177 | 1.30 | 1.18x |
-| CRC32 2 KiB | 98330 | 1.54 | 90137 | 1.68 | 1.09x |
-| sieve 4096 | 56350 | 1.21 | 37847 | 1.81 | 1.49x |
+| matmul 16×16 | 30921 | 1.04 | 16181 | 1.99 | 1.91x |
+| quicksort 512 | 50938 | 1.15 | 42102 | 1.39 | 1.21x |
+| CRC32 2 KiB | 98341 | 1.54 | 90141 | 1.68 | 1.09x |
+| sieve 4096 | 56733 | 1.20 | 37982 | 1.80 | 1.49x |
 
 CoreMark per MHz (`bench/coremark/run.sh`, GCC 13.2, everything in the caches):
 
 | | rv64gc | with Zba, Zbb, Zbs | IPC |
 |---|---:|---:|---:|
-| In-order | 3.63 | 4.02 | 1.24, 1.21 |
-| Out-of-order | 4.96 | 5.60 | 1.70, 1.68 |
+| In-order | 3.75 | 4.16 | 1.28, 1.25 |
+| Out-of-order | 5.27 | 6.04 | 1.80, 1.81 |
+
+With the gshare predictor before it was 3.63 / 4.02 and 4.96 / 5.60.
 
 A 64-entry reorder buffer changes nothing here (the same cycles): the two instructions per cycle are the limit.
 
-Branch-heavy kernels (`bench/branchbench.c`). "gshare" is the predictor before: one branch
-per block, 256 counters, the last target for indirect jumps:
+Branch-heavy kernels (`bench/branchbench.c`). "Before": bimodal and gshare counters with a chooser, a
+256-entry BTB:
 
-| Kernel | In-order | with gshare | Out-of-order | with gshare |
+| Kernel | In-order | before | Out-of-order | before |
 |---|---:|---:|---:|---:|
-| lexer | 17576 | 19630 | 14745 | 17255 |
-| interpreter | 29074 | 33882 | 22484 | 27293 |
-| binary search | 43762 | 45220 | 37430 | 39405 |
-| binary tree | 19513 | 22149 | 14506 | 17203 |
-| recursion | 11450 | 11507 | 8707 | 8743 |
-| string match | 29361 | 29857 | 19818 | 20493 |
-| LZ decoder | 44655 | 45054 | 31464 | 31899 |
-| small calls | 8522 | 14241 | 7218 | 13049 |
-| mispredicts, whole program | 10207 | 18890 | 10631 | 20057 |
+| lexer | 15059 | 17576 | 11223 | 14745 |
+| interpreter | 29091 | 29074 | 22499 | 22484 |
+| binary search | 42676 | 43762 | 35220 | 37430 |
+| binary tree | 19393 | 19513 | 14215 | 14506 |
+| recursion | 11143 | 11450 | 8392 | 8707 |
+| string match | 29358 | 29361 | 19838 | 19818 |
+| LZ decoder | 44188 | 44655 | 30771 | 31464 |
+| small calls | 7537 | 8522 | 6159 | 7218 |
+| mispredicts, whole program | 8655 | 10207 | 8846 | 10631 |
 
 Real programs: the first 45 million instructions of an Ubuntu 24.04 session (kernel, `ls`,
 `perl`, part of `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
@@ -181,8 +183,21 @@ Real programs: the first 45 million instructions of an Ubuntu 24.04 session (ker
 | the same without prefetch | 80.1 | |
 | the same, 1 line ahead | 70.0 | |
 | + four write-backs in flight | 67.3 | 55.1 |
-| + refills started early for waiting stores | 65.1 | **50.9** |
-| + store buffer of 8 entries instead of 4 (in-order core) | **61.6** | |
+| + refills started early for waiting stores | 65.1 | 50.9 |
+| + store buffer of 8 entries instead of 4 (in-order core) | 61.6 | |
+| + TAGE predictor with an 8192-entry BTB | **56.9** | **46.4** |
+
+Mispredicts there, in thousands (out of 45 million instructions):
+
+| | In-order | Out-of-order | Model |
+|---|---:|---:|---:|
+| 256-entry BTB, gshare | 916 | 970 | 906 |
+| 8192-entry BTB, bimodal counters only | 263 | | 259 |
+| **TAGE and indirect targets by history as well** | **81** | **85** | 81 |
+
+Four of five were branches, jumps and returns that the small BTB had forgotten: kernel and programs have 13,000
+different ones that are taken. Each mispredict less saved only about 5 cycles, as many of them hid an
+I$ or D$ miss.
 
 The I$ made most of the difference: 64 misses per 1000 instructions with 4 KiB, 4.5 now.
 What is left, in order: 18% of the cycles nothing is fetched, 16% wait for a missed load, 8% the
