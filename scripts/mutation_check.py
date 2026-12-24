@@ -2569,10 +2569,31 @@ MUTATIONS = {
         "assign same  = rd_v && ", "assign same  = "),
     "itlb2_not_flushed": (
         "rv64_itlb2.sv",
-        "if (flush)     valid <= '0;", "if (1'b0)      valid <= '0;"),
+        "valid & ~drop : '0;", "valid & ~drop : valid;"),
     "itlb2_never_filled": (
         "rv64_itlb2.sv",
-        "else if (fill) valid[", "else if (1'b0) valid["),
+        "else if (fill) valid <=", "else if (1'b0) valid <="),
+    "itlb2_page_not_dropped": (
+        "rv64_itlb2.sv",
+        "assign drop[g]    = flush_vpn[IW-1:0] == IW'(g) || ", "assign drop[g]    = "),
+    "itlb2_page_flush_misses_superpage": (
+        "rv64_itlb2.sv",
+        "|| (big[g] && upper[g] == flush_vpn[26]);", ";"),
+    "itlb2_page_flush_drops_all_superpages": (
+        "rv64_itlb2.sv",
+        "(big[g] && upper[g] == flush_vpn[26])", "big[g]"),
+    "itlb2_page_flush_drops_all": (
+        "rv64_itlb2.sv",
+        "flush_pg ? valid & ~drop : '0;", "'0;"),
+    "itlb2_superpage_mark_stays": (
+        "rv64_itlb2.sv",
+        "big <= (big & ~at_fill) |", "big <= big |"),
+    "itlb2_fill_during_page_flush": (
+        "rv64_itlb2.sv",
+        "if (fill && !flush) begin", "if (fill) begin"),
+    "itlb2_found_while_flushed": (
+        "rv64_itlb2.sv",
+        "s1 && !stop && !flush;", "s1 && !stop;"),
     "itlb2_none_kept_after_redirect": (
         "rv64_itlb2.sv",
         "(s2 && !same)) && !stop;", "(s2 && !same));"),
@@ -3338,6 +3359,8 @@ def tests_for(name: str) -> list[str]:
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
     if name.startswith(("tlb2_", "walk_", "tlb_page", "sfence_")):
         first = ("test_unit[rv64_ptw]", "test_paged[", "random_paged", "squashed_walk")
+    if name.startswith("itlb2_"):
+        first = ("test_unit[rv64_itlb2]", "test_itlb_second", "timing_fetch_walk", "test_paged[")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
     if name.startswith("dpf_"):        # (mostly only a matter of cycles)
         first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")

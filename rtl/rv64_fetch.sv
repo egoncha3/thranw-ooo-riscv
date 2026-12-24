@@ -251,7 +251,7 @@ module rv64_fetch
 
   if (ITLB2 != 0) begin : g_itlb2
     rv64_itlb2 #(.ENTRIES(ITLB2)) u_itlb2 (
-      .clk (clk), .rst_n (rst_n), .flush (itlb_flush),
+      .clk (clk), .rst_n (rst_n), .flush (itlb_flush), .flush_pg (itlb_flush_pg), .flush_vpn (itlb_flush_vpn),
       .stop (redirect || fault_hold),
       .miss (want && f_fault == 2'd3), .vpn (pc[38:12]), .none (t2_none),
       .hit (t2_hit), .h_vpn (t2_vpn), .h_level (t2_level), .h_ppn (t2_ppn), .h_perm (t2_perm),

@@ -9,6 +9,11 @@
 // Only the page walks made for fetch fill it, so every entry was once in the
 // small TLB too; a flush empties both. A superpage has an entry for each 4 KiB
 // page of it that missed.
+//
+// With flush_pg (SFENCE.VMA with an address) only what may hold flush_vpn goes: the
+// entry in its place, and all superpages in the same half of the address space. So
+// the kernel's superpages stay when a page of a program changes, and nothing has to
+// be compared with the addresses in the table.
 
 module rv64_itlb2 #(
   parameter int ENTRIES = 128                     // power of two, at least 4
@@ -16,6 +21,10 @@ module rv64_itlb2 #(
   input  logic        clk,
   input  logic        rst_n,
   input  logic        flush,
+  input  logic        flush_pg,
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic [26:0] flush_vpn,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic        stop,          // fetch goes elsewhere (or pushed the walk marker)
 
   input  logic        miss,          // the small TLB doesn't know the page
@@ -38,7 +47,12 @@ module rv64_itlb2 #(
   localparam int TW = 27 - IW;
   localparam int DW = TW + 2 + 20 + 5;
 
-  logic [ENTRIES-1:0] valid;
+  logic [ENTRIES-1:0] valid, big, upper;        // superpage; in the upper half
+  logic [ENTRIES-1:0] drop, at_fill;              // what flush_pg removes; the entry to fill
+  for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
+    assign drop[g]    = flush_vpn[IW-1:0] == IW'(g) || (big[g] && upper[g] == flush_vpn[26]);
+    assign at_fill[g] = fill_vpn[IW-1:0] == IW'(g);
+  end
   (* ram_style = "distributed" *) logic [DW-1:0] tab [ENTRIES];
   initial for (int i = 0; i < ENTRIES; i++) tab[i] = '0;
 
@@ -55,7 +69,11 @@ module rv64_itlb2 #(
   always_ff @(posedge clk) begin
     vpn_q <= (s1 || s2) ? vpn_q : vpn;
     rd    <= tab[vpn_q[IW-1:0]];
-    if (fill) tab[fill_vpn[IW-1:0]] <= {fill_vpn[26:IW], fill_level, fill_ppn, fill_perm};
+    if (fill && !flush) begin                    // (a fill during a flush is lost, also for an entry that stays)
+      big <= (big & ~at_fill) | (fill_level != 2'd0 ? at_fill : '0);
+      upper <= (upper & ~at_fill) | (fill_vpn[26] ? at_fill : '0);
+      tab[fill_vpn[IW-1:0]] <= {fill_vpn[26:IW], fill_level, fill_ppn, fill_perm};
+    end
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -70,8 +88,8 @@ module rv64_itlb2 #(
       s2   <= s1 && !stop && !flush;             // (what was read may be gone)
       rd_v <= valid[vpn_q[IW-1:0]];
       none <= (none || (s2 && !same)) && !stop;
-      if (flush)     valid <= '0;
-      else if (fill) valid[fill_vpn[IW-1:0]] <= 1'b1;
+      if (flush)     valid <= flush_pg ? valid & ~drop : '0;
+      else if (fill) valid <= valid | at_fill;
     end
   end
 

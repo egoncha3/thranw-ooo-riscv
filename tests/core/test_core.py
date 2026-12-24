@@ -1645,7 +1645,13 @@ def test_itlb_second_level():
         ld   x5, 32(x7)             # page 3 becomes page 4
         sd   x5, 24(x7)
         sfence.vma
-3:      bnez x9, 1b
+3:      li   x6, 4
+        bne  x9, x6, 4f
+        ld   x5, 48(x7)             # page 5 becomes page 6: only that one is flushed
+        sd   x5, 40(x7)
+        la   x5, 8f + 5 * 4096 + 72
+        sfence.vma x5
+4:      bnez x9, 1b
         j    9f
         .balign 8
 7:      .dword {", ".join(calls)}
@@ -2784,11 +2790,12 @@ def test_memory_corner_cases():
 
 @in_order_only
 def test_timing_fetch_walk():
-    """An instruction TLB miss costs a look into the second-level TLB, or a page walk if that was
-    flushed, and then the page is there."""
-    def prog(pages, rounds, flush):
+    """An instruction TLB miss costs a look into fetch's own second level, one into the walker's if another page took
+    the place there, or a page walk after a flush. Then the page is there."""
+    def prog(pages, rounds, flush, gap):
         # a chain of jumps through that many pages, each in a cache set of its own
         chain = "".join(f"""
+        .space {4096 * gap if k == pages // 2 else 0}
         .balign 4096
         .space {64 * k + 128}
 {40 + k}:     j    {41 + k}f""" for k in range(pages))
@@ -2804,16 +2811,16 @@ def test_timing_fetch_walk():
         bnez x5, 1b
         """
     cfg = {"mode": "S", "pages": "4k"}
-    def cost(pages, rounds=60, flush=False):
+    def cost(pages, rounds=60, flush=False, gap=0):
         """Cycles per round, the first ones left out."""
-        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}_{flush}", programs.wrap(prog(pages, r, flush), paged=cfg),
+        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}_{flush}", programs.wrap(prog(pages, r, flush, gap), paged=cfg),
                              mem_maxlat=0)["cycles"] for r in (rounds, 2 * rounds))
         return (b - a) / rounds
     # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin:
-    # every jump misses)
-    fits, misses, walks = cost(5), cost(14, 30) / 15, cost(14, 30, True) / 15
-    print("cycles per round that fits, per page from the second level, per page walked to:", fits, misses, walks)
-    assert fits < 12 and 6 < misses < 10 and misses + 3 < walks < 25, (fits, misses, walks)
+    # every jump misses). Twice 8 pages, the second 128 pages further on, throw each other out of fetch's second level
+    fits, second, shared, walks = cost(5), cost(14, 30) / 15, cost(16, 30, gap=128 - 8) / 17, cost(14, 30, True) / 15
+    print("cycles per round that fits, per page from fetch's second level, from the walker's, walked to:", fits, second, shared, walks)
+    assert fits < 12 and 3 < second < 6 and second + 6 < shared < 14.3 < walks < 25, (fits, second, shared, walks)
 
 
 @in_order_only
