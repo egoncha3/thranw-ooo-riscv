@@ -1,5 +1,5 @@
 // Data prefetchers in front of a 16 KiB, 4-way D$ and a 256 KiB L2 (which has its own next-2-lines
-// prefetch), on a recorded address trace (trace.sh): what misses remain, what it costs in traffic.
+// prefetch), on a recorded address trace (scripts/record.py data): what misses remain, what it costs in traffic.
 //   model TRACE cost_l2_hit cost_l2_miss [memory latency]     (costs: cycles a load miss takes on average, from the RTL)
 #include <algorithm>
 #include <cstdint>
