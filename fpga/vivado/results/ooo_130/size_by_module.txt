@@ -1,0 +1,62 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2025 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2025.1 (win64) Build 6140274 Thu May 22 00:12:29 MDT 2025
+| Date         : Wed Dec 23 23:31:17 2026
+| Command      : report_utilization -hierarchical -hierarchical_depth 6 -file fpga/vivado/build/ooo_fpu1_130MHz_xczu7ev/size_by_module.txt
+| Design       : rv64_fpga_top
+| Device       : xczu7ev-ffvc1156-2-e
+| Speed File   : -2
+| Design State : Routed
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Utilization Design Information
+
+Table of Contents
+-----------------
+1. Utilization by Hierarchy
+
+1. Utilization by Hierarchy
+---------------------------
+
++--------------------+---------------------------+------------+------------+---------+------+-------+--------+--------+------+------------+
+|      Instance      |           Module          | Total LUTs | Logic LUTs | LUTRAMs | SRLs |  FFs  | RAMB36 | RAMB18 | URAM | DSP Blocks |
++--------------------+---------------------------+------------+------------+---------+------+-------+--------+--------+------+------------+
+| rv64_fpga_top      |                     (top) |      83287 |      69608 |   13638 |   41 | 24089 |     16 |      0 |    0 |         22 |
+|   (rv64_fpga_top)  |                     (top) |          0 |          0 |       0 |    0 |    12 |      0 |      0 |    0 |          0 |
+|   g_ooo.u_core     |             rv64_ooo_core |      82798 |      69119 |   13638 |   41 | 23820 |      0 |      0 |    0 |         22 |
+|     (g_ooo.u_core) |             rv64_ooo_core |       3068 |       3056 |      12 |    0 | 10244 |      0 |      0 |    0 |          0 |
+|     g_dec[0].u_dec |              rv64_decoder |        220 |        220 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     g_fp.u_fdiv    |             rv64_fdivsqrt |       2224 |       2224 |       0 |    0 |   373 |      0 |      0 |    0 |          0 |
+|     g_fp.u_fpu     |                  rv64_fpu |       3487 |       3446 |       0 |   41 |  1101 |      0 |      0 |    0 |          6 |
+|     u_alu0         |                  rv64_alu |        819 |        819 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     u_alu1         |                rv64_alu_2 |        817 |        817 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     u_biu          |                  rv64_biu |        310 |        310 |       0 |    0 |    26 |      0 |      0 |    0 |          0 |
+|     u_csr          |                  rv64_csr |       2139 |       2139 |       0 |    0 |  1129 |      0 |      0 |    0 |          0 |
+|     u_div          |                  rv64_div |       1407 |       1407 |       0 |    0 |   268 |      0 |      0 |    0 |          0 |
+|     u_fetch        |                rv64_fetch |      20519 |      16529 |    3990 |    0 |  2800 |      0 |      0 |    0 |          0 |
+|       (u_fetch)    |                rv64_fetch |      11953 |      11757 |     196 |    0 |   727 |      0 |      0 |    0 |          0 |
+|       u_bpu        |                  rv64_bpu |       2193 |       1151 |    1042 |    0 |   565 |      0 |      0 |    0 |          0 |
+|       u_icache     |               rv64_icache |       6011 |       3259 |    2752 |    0 |  1089 |      0 |      0 |    0 |          0 |
+|         (u_icache) |               rv64_icache |       4458 |       1706 |    2752 |    0 |   705 |      0 |      0 |    0 |          0 |
+|         u_lru      |                 rv64_plru |       1553 |       1553 |       0 |    0 |   384 |      0 |      0 |    0 |          0 |
+|       u_itlb       |                rv64_tlb_4 |        364 |        364 |       0 |    0 |   419 |      0 |      0 |    0 |          0 |
+|     u_iq           |               rv64_ooo_iq |       7974 |       7974 |       0 |    0 |   752 |      0 |      0 |    0 |          0 |
+|     u_lsu          |              rv64_ooo_lsu |      29119 |      24479 |    4640 |    0 |  5803 |      0 |      0 |    0 |          0 |
+|       (u_lsu)      |              rv64_ooo_lsu |       9809 |       9809 |       0 |    0 |  3366 |      0 |      0 |    0 |          0 |
+|       u_align      |                  rv64_lsu |        116 |        116 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       u_align_late |                rv64_lsu_3 |        105 |        105 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       u_dcache     |               rv64_dcache |      16426 |      11786 |    4640 |    0 |  1871 |      0 |      0 |    0 |          0 |
+|         (u_dcache) |               rv64_dcache |       9206 |       4566 |    4640 |    0 |  1487 |      0 |      0 |    0 |          0 |
+|         u_lru      | rv64_plru__parameterized0 |       7220 |       7220 |       0 |    0 |   384 |      0 |      0 |    0 |          0 |
+|       u_dtlb       |                  rv64_tlb |        611 |        611 |       0 |    0 |   451 |      0 |      0 |    0 |          0 |
+|       u_ptw        |                  rv64_ptw |       2055 |       2055 |       0 |    0 |   115 |      0 |      0 |    0 |          0 |
+|     u_mul          |                  rv64_mul |        230 |        230 |       0 |    0 |     0 |      0 |      0 |    0 |         16 |
+|     u_prf          |              rv64_ooo_prf |       7006 |       2270 |    4736 |    0 |   192 |      0 |      0 |    0 |          0 |
+|     u_rename       |           rv64_ooo_rename |       3446 |       3186 |     260 |    0 |  1132 |      0 |      0 |    0 |          0 |
+|   u_bram           |             rv64_axi_bram |        160 |        160 |       0 |    0 |    42 |     16 |      0 |    0 |          0 |
+|   u_clint          |                rv64_clint |         32 |         32 |       0 |    0 |   129 |      0 |      0 |    0 |          0 |
+|   u_clint_regs     |             rv64_axi_regs |        252 |        252 |       0 |    0 |    52 |      0 |      0 |    0 |          0 |
++--------------------+---------------------------+------------+------------+---------+------+-------+--------+--------+------+------------+
+* Note: The sum of lower-level cells may be larger than their parent cells total, due to cross-hierarchy LUT combining
+
+
