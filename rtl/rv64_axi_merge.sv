@@ -6,6 +6,7 @@
 // Addresses: the core first; a device waits for a cycle without a request, but not for
 // more than 15. Once offered, an address stays. Write data follows in the order of the
 // addresses, and so do the responses (the slave gives them in order): up to 15 writes.
+// The slave has to take an address without seeing its data, which AXI doesn't promise: rv64_l2 does.
 
 module rv64_axi_merge (
   input  logic              clk,

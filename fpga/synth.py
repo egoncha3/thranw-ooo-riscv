@@ -21,7 +21,7 @@ Usage:  python3 fpga/synth.py [--core inorder|ooo|both] [--jobs breakdown,xilinx
   --l2        with a second-level cache of so many KiB (and 4 or 8 ways)
   --top M     instead: Yosys synth_ecp5 of the module M alone, with its parameters' defaults (a minute or two),
               into fpga/build/ecp5_M_netlist.json for fpga/paths.py
-  --check     only elaborate both designs (a minute): does Yosys accept them?
+  --check     only elaborate (a few minutes): does Yosys accept both cores, in the FPGA SoC and in the board's top?
 
 Results are printed as they arrive and written to fpga/build/report.md.
 
@@ -60,6 +60,7 @@ SHARED = ["rv64_pkg", "rv64_alu", "rv64_imm_gen", "rv64_decoder", "rv64_branch_u
 IN_ORDER = ["rv64_regfile", "rv64_forward_unit", "rv64_dmem", "rv64_fpu_pkg", "rv64_fpu_unpack",
             "rv64_fpu_round", "rv64_fpu", "rv64_fdivsqrt", "rv64_fpipe", "rv64_core"]
 OUT_OF_ORDER = ["rv64_ooo_rename", "rv64_ooo_prf", "rv64_ooo_iq", "rv64_ooo_lsu", "rv64_ooo_core"]
+BOARD = ["rv64_axi_merge", "rv64_axi_split", "rv64_axi_halt", "rv64_virtio_regs", "rv64_board_ctl", "rv64_board_top"]
 FPGA_FILES = ["rv64_axi_bram.sv", "rv64_fpga_top.sv"]
 TOP = "rv64_fpga_top"
 NAMES = {"inorder": "In-order core", "ooo": "Out-of-order core"}
@@ -76,7 +77,7 @@ def prepare_sources() -> list[Path]:
     out = BUILD / "rtl"
     out.mkdir(parents=True, exist_ok=True)
     files = []
-    for name in [f"{n}.sv" for n in SHARED + IN_ORDER + OUT_OF_ORDER]:
+    for name in [f"{n}.sv" for n in SHARED + IN_ORDER + OUT_OF_ORDER + BOARD]:
         text = (ROOT / "rtl" / name).read_text()
         for pkg in ("rv64_pkg", "rv64_fpu_pkg"):
             if f"\n  import {pkg}::*;\n" in text:
@@ -135,11 +136,12 @@ class Run:
         kb, _, ways = l2.partition(",")
         self.l2 = f"-set L2_KB {int(kb)} -set L2_WAYS {int(ways or 4)}" if int(kb) else ""
 
-    def setup(self, core: str) -> str:
+    def setup(self, core: str, top: str = TOP) -> str:
         """Read the RTL and pick the core."""
+        l2 = self.l2 if top == TOP else ""                  # (the board's top has its own default)
         if core == "inorder":
-            return f"{self.read}chparam -set FPU {self.fpu} {self.l2} {TOP}; "
-        return f"{self.read}chparam -set OOO 1 -set ROB {self.rob} -set FPU {self.fpu} {self.l2} {TOP}; "
+            return f"{self.read}chparam -set OOO 0 -set FPU {self.fpu} {l2} {top}; "
+        return f"{self.read}chparam -set OOO 1 -set ROB {self.rob} -set FPU {self.fpu} {l2} {top}; "
 
     def stat(self, core: str, tag: str, synth: str) -> dict:
         out = BUILD / f"{tag}_{core}.json"
@@ -148,9 +150,12 @@ class Run:
         return json.loads(out.read_text())
 
     # ------------------------------------------------------------------ jobs
-    def check(self, core: str) -> list[str]:
-        log = BUILD / f"check_{core}.log"
-        yosys(f"{self.setup(core)}hierarchy -check -top {TOP}; proc; check -assert", log)
+    def check_board(self, core: str) -> list[str]:
+        return self.check(core, "rv64_board_top")
+
+    def check(self, core: str, top: str = TOP) -> list[str]:
+        log = BUILD / f"check_{core}_{top}.log"
+        yosys(f"{self.setup(core, top)}hierarchy -check -top {top}; proc; check -assert", log)
         latches = re.findall(r"^Latch inferred.*$", log.read_text(), re.M)
         return latches or ["accepted, no latches, no combinational loops"]
 
@@ -201,7 +206,7 @@ def table(counts: dict[str, int]) -> list[str]:
             "| " + " | ".join(str(v) for v in counts.values()) + " |"]
 
 
-TITLES = {"check": "elaboration", "xilinx": "Xilinx 7-series, whole SoC",
+TITLES = {"check": "elaboration", "check_board": "elaboration, board", "xilinx": "Xilinx 7-series, whole SoC",
           "breakdown": "Xilinx 7-series, by module", "ecp5": "Lattice ECP5, whole SoC"}
 
 
@@ -217,7 +222,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="only elaborate")
     ap.add_argument("--top", help="only this module, by itself")
     args = ap.parse_args()
-    kinds = ["check"] if args.check else args.jobs.split(",")
+    kinds = ["check", "check_board"] if args.check else args.jobs.split(",")
     if bad := set(kinds) - set(TITLES):
         ap.error(f"unknown jobs: {', '.join(sorted(bad))}")
     cores = ["inorder", "ooo"] if args.core == "both" else [args.core]
