@@ -1,10 +1,12 @@
 // Trace-driven model of rtl/rv64_bpu.sv, to try predictor designs before writing RTL:
 //
 //     g++ -O2 -std=c++17 -o build/bpmodel scripts/bpmodel/model.cpp
-//     build/bpmodel TRACE KEY=VALUE ...          e.g. build/bpmodel build/ubuntu.tr tage=5 sets=512
+//     build/bpmodel TRACE KEY=VALUE ...          e.g. build/bpmodel build/ubuntu.tr sets=2048
 //
+// Without options it is the predictor in rtl/ (RTL below); old=1 is the one before (gshare, 128 x 2 BTB).
 // Traces: trace.py (kernels), or +trace=FILE of linux/sim_main.cpp (anything that runs on the SoC).
-// Check it against the RTL's number of mispredicts before believing anything else.
+// Check it against the RTL's number of mispredicts before believing anything else. Ubuntu (45 million
+// instructions), RTL in-order: old 916139, new about 82000; model: 906067 and 81401.
 //
 // It follows fetch group by fetch group, as rv64_fetch does, on the correct path only: wrong paths and what
 // they train are left out. Training comes `delay` groups after the prediction, and at once after a mispredict
@@ -16,7 +18,8 @@
 //   ind, ret                      known indirect jump / return, wrong target
 //   false                         no jump there at all (an alias or old code)
 // `ovr`: groups where the tagged tables change the simple predictor's answer (a bubble each, if they answer
-// a cycle later). Per kernel mispredicts follow if the trace has markers.
+// a cycle later). RESYNC: the path had to be picked up again, after a false hit. Per kernel mispredicts
+// follow if the trace has markers.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +34,11 @@ typedef uint64_t u64; typedef uint32_t u32; typedef uint8_t u8;
 #pragma pack(push, 1)
 struct Rec { u64 pc, next; u8 kind, len, rd, rs1; u32 insts; };   // 0 branch, 1 JAL, 2 JALR, 8 fetch restarts, 9 marker
 #pragma pack(pop)
+
+// The RTL's settings
+static const char* RTL = "sets=4096 tagw=16 hash=1 lru1=3 stampb=4 stampu=12 tie=1 ras=8 base=0 bb=10 place=2 "
+    "tage=5 tb=9 tt=8 h0=4 h1=12 h2=30 h3=80 h4=200 uperiod=0 usealt=0 hist=2 path=2 tagh=1 norec=1 "
+    "itt=0 ittage=1 ittlast=2 ittb=9 ittt=8 ih0=32 snap=1 delay=4 stale=1";
 
 static map<string, int> P, used;
 static int p(const char* k, int d) { used[k] = 1; auto i = P.find(k); return i == P.end() ? d : i->second; }
@@ -361,10 +369,17 @@ struct Model {
 
 int main(int argc, char** argv) {
     for (int i = 2; i < argc; i++) { char* e = strchr(argv[i], '='); if (!e) { fprintf(stderr, "KEY=VALUE, not %s\n", argv[i]); return 1; } P[string(argv[i], e - argv[i])] = atoi(e + 1); }
+    if (!p("old", 0)) {
+        string all = RTL, one;
+        for (size_t at = 0; at < all.size(); at = all.find(' ', at) == string::npos ? all.size() : all.find(' ', at) + 1) {
+            one = all.substr(at, all.find(' ', at) - at); size_t e = one.find('=');
+            P.insert({one.substr(0, e), atoi(one.c_str() + e + 1)});
+        }
+    }
     FILE* f = argc > 1 ? fopen(argv[1], "rb") : nullptr; if (!f) { fprintf(stderr, "no trace\n"); return 1; }
     vector<Rec> R; fseek(f, 0, SEEK_END); R.resize(ftell(f) / sizeof(Rec)); rewind(f);
     if (fread(R.data(), sizeof(Rec), R.size(), f) != R.size()) return 1;
     for (u32 n = p("insts", 0); n && !R.empty() && R.back().insts > n; ) R.pop_back();         // (only the first ones)
     Model* m = new Model; m->run(R);
-    for (auto& k : P) if (!used.count(k.first)) fprintf(stderr, "unknown key: %s\n", k.first.c_str());
+    for (auto& k : P) if (!used.count(k.first) && !strstr(RTL, (k.first + "=").c_str())) fprintf(stderr, "unknown key: %s\n", k.first.c_str());
 }
