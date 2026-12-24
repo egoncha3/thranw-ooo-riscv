@@ -6,11 +6,14 @@
 // point) and MEM. Only floating point (fused multiply-add) has a third source.
 //
 // Wakeup: a tag on `wk` makes matching sources ready from the next cycle on.
-// `ld_tag` is the destination of the load that is in the D$ lookup right now:
-// it counts as ready for this cycle's select, and if the lookup turns out to
-// miss (`ld_hit` = 0) whatever was selected with its help is cancelled. The
-// issued operand then has its `_ld` flag set: the value is taken from the
-// load's align stage in the next cycle.
+// The destination of the load that is in the D$ lookup right now counts as ready
+// for this cycle's select, and if the lookup turns out to miss (`ld_hit` = 0)
+// whatever was selected with its help is cancelled. The issued operand then has
+// its `_ld` flag set: the value is taken from the load's align stage in the next
+// cycle. Which sources wait for that load is found a cycle ahead, as the load
+// enters the lookup stage (`ln_*`), and kept in l1 / l2 / l3.
+//
+// Ages: `older` holds, for every entry, which others were there before it.
 //
 // Memory instructions issue through port 2 as soon as their address operand is
 // ready, oldest first, but not necessarily in program order. They stay in the
@@ -46,6 +49,8 @@ module rv64_ooo_iq #(
   input  logic [1:0]      d_valid,
   input  logic [1:0][RW-1:0] d_rob,
   input  logic [1:0][1:0] d_cls,
+  input  logic [1:0][2:0] d_kind,                // {FP divide, MUL, DIV}: `p0_wait` applies
+  input  logic [1:0]      d_fast,                // has a result, one cycle after it issues
   input  logic [1:0]      d_st,                  // store
   input  logic [1:0]      d_amo,                 // atomic
   input  logic [1:0]      d_wait,                // load: wait for older store addresses
@@ -61,12 +66,14 @@ module rv64_ooo_iq #(
   // Wakeup
   input  logic [NWK-1:0]      wk_v,
   input  logic [NWK-1:0][PW-1:0] wk_tag,
-  input  logic                ld_v,
-  input  logic [PW-1:0]          ld_tag,
+  input  logic [PW-1:0]       ld_tag,            // the load in the lookup stage: destination
   input  logic                ld_hit,
+  input  logic                ln_go,             // a load with destination ln_tag is there next
+  input  logic [PW-1:0]       ln_tag,
+  input  logic                ln_hold,           // the one that is there stays (never both)
 
   // Issue: port 0 (ALU, P0), port 1 (ALU), port 2 (MEM), port 3 (store data)
-  input  logic [ROB-1:0]  p0_wait,               // by ROB number: port 0 can't take it now
+  input  logic [2:0]      p0_wait,               // by d_kind: port 0 can't take these now
   input  logic            mem_ok,                // the AGU can take one
   output logic [3:0]      i_valid,
   output logic [3:0][RW-1:0] i_rob,
@@ -78,6 +85,7 @@ module rv64_ooo_iq #(
   output logic            i_s3_ld,
   output logic [3:0][PW-1:0] i_d,
   output logic [EW-1:0]   i_ix,                  // port 2: entry number, for the answer
+  output logic [1:0]      i_wk,                  // ports 0 and 1: wakes up what needs i_d
 
   // Answers of the load/store unit: from the AGU and from the lookup stage
   input  logic            ag_done,
@@ -101,16 +109,20 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]      v, r1, r2, r3;
   logic [ENTRIES-1:0][RW-1:0] rob;
   logic [ENTRIES-1:0][1:0] cls;
+  logic [ENTRIES-1:0]      kdiv, kmul, kfdiv, fast;
   logic [ENTRIES-1:0][PW-1:0] s1, s2, s3, d;
   // memory instructions only
   logic [ENTRIES-1:0]      st, amo, wt;          // kind; load must wait for store addresses
   logic [ENTRIES-1:0]      fl;                   // in the AGU or lookup stage
   logic [ENTRIES-1:0]      ad, dd;               // store: address known, data sent
   logic [ENTRIES-1:0]      ho, hd;               // held until oldest / until some store data
+  logic [ENTRIES-1:0]      l1, l2, l3;           // source is the load in the lookup stage
+  logic [ENTRIES-1:0][ENTRIES-1:0] older;        // [g][h]: h was there before g
+  logic [1:0][ENTRIES-1:0] take;                 // entries for dispatch slots 0 and 1
 
   // ------------------------------------------------------ per-entry status
   logic [ENTRIES-1:0]      ok1, ok2, ok3, ready; // these count the load in lookup
-  logic [ENTRIES-1:0]      w1, w2, w3, young, todo;
+  logic [ENTRIES-1:0]      w1, w2, w3, n1, n2, n3, young, todo;
   logic [ENTRIES-1:0][RW-1:0] age;
   logic [RW-1:0]              kill_age;
   assign kill_age = kill_rob - rob_head;
@@ -122,13 +134,18 @@ module rv64_ooo_iq #(
       assign m1[w] = wk_v[w] && (wk_tag[w] == s1[g]);
       assign m2[w] = wk_v[w] && (wk_tag[w] == s2[g]);
     end
-    assign w1[g]    = (m1 != '0);
-    assign w2[g]    = (m2 != '0);
-    assign w3[g]    = (m3 != '0);
-    assign ok1[g]   = r1[g] || (ld_v && ld_tag == s1[g]);
-    assign ok2[g]   = r2[g] || (ld_v && ld_tag == s2[g]);
-    assign ok3[g]   = r3[g] || (ld_v && ld_tag == s3[g]);
-    assign ready[g] = v[g] && ok1[g] && (ok2[g] || st[g]) && ok3[g];
+    assign w1[g]    = (m1 != '0) || (l1[g] && ld_hit);
+    assign w2[g]    = (m2 != '0) || (l2[g] && ld_hit);
+    assign w3[g]    = (m3 != '0) || (l3[g] && ld_hit);
+    assign n1[g]    = ln_go ? (ln_tag == s1[g]) : (l1[g] && ln_hold);
+    assign n2[g]    = ln_go ? (ln_tag == s2[g]) : (l2[g] && ln_hold);
+    assign n3[g]    = ln_go ? (ln_tag == s3[g]) : (l3[g] && ln_hold);
+    assign ok1[g]   = r1[g] || l1[g];
+    assign ok2[g]   = r2[g] || l2[g];
+    assign ok3[g]   = r3[g] || l3[g];
+    // (a multiplication doesn't take its operands from the align stage, that path is too long:
+    // it issues a cycle after the hit)
+    assign ready[g] = v[g] && ok1[g] && (ok2[g] || st[g]) && ok3[g] && !(kmul[g] && (l1[g] || l2[g]));
     assign age[g]   = rob[g] - rob_head;
     assign young[g] = age[g] > kill_age;
     assign todo[g]  = v[g] && (cls[g] == CLS_MEM) && !ad[g];
@@ -136,15 +153,6 @@ module rv64_ooo_iq #(
 
   // --------------------------------------------- memory: who may go when
   // Everything is decided by pairs, all at once: is anything older in the way?
-  logic [ENTRIES-1:0][ENTRIES-1:0] older;                  // [g][h]: h is older than g
-  for (genvar g = 0; g < ENTRIES; g++) begin : g_age
-    for (genvar h = 0; h < ENTRIES; h++) begin : g_older
-      // Valid entries never have the same age, so one comparison does for both of a pair
-      if (h > g)      begin : g_lt assign older[g][h] = (age[h] < age[g]);  end
-      else if (h < g) begin : g_ge assign older[g][h] = !(age[g] < age[h]); end
-      else            begin : g_eq assign older[g][h] = 1'b0;               end
-    end
-  end
   logic [ENTRIES-1:0] may, oldest;               // oldest: memory instruction not done
   assign old_v = (todo != '0);
   always_comb begin
@@ -161,16 +169,16 @@ module rv64_ooo_iq #(
   end
 
   // --------------------------------------------------------------- select
-  // The oldest of each group is the one with no older one in it. All entries compare at
-  // once, and the choice stays one-hot up to the reads: stepping through the entries and
-  // reading by number would take 16 comparisons in a row, with a multiplexer each.
+  // The oldest of each group is the one with no older one in it. The choice stays one-hot
+  // up to the reads.
   // a1 / a2: oldest and second oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
   logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
   logic [ENTRIES-1:0]              a1, a2, bo, mo, so;
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
     logic [ENTRIES-1:0] ahead;                             // ready ALU ops before this one
     assign alu[g] = ready[g] && (cls[g] == CLS_ALU);
-    assign own[g] = ready[g] && (cls[g] == CLS_P0) && !p0_wait[rob[g]];
+    assign own[g] = ready[g] && (cls[g] == CLS_P0) &&
+                    !(kdiv[g] && p0_wait[0]) && !(kmul[g] && p0_wait[1]) && !(kfdiv[g] && p0_wait[2]);
     assign sdt[g] = v[g] && st[g] && !dd[g] && ok2[g];
     assign ahead  = alu & older[g];
     assign a1[g]  = alu[g] && (ahead == '0);
@@ -226,6 +234,7 @@ module rv64_ooo_iq #(
     end
   end
   assign i_s3_ld = ((pk[0] & r3) == '0);
+  assign i_wk    = {i_valid[1] && (pk[1] & fast) != '0, i_valid[0] && (pk[0] & fast) != '0};
 
   // ---------------------------------------------------------------- leave
   // ALU and P0 at issue, loads and atomics when done, stores when both halves are
@@ -253,19 +262,42 @@ module rv64_ooo_iq #(
       end
   end
 
+  // Sources that are the load in the lookup stage next cycle
+  logic [1:0] dl1, dl2, dl3;
+  for (genvar k = 0; k < 2; k++) begin : g_dl
+    assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);
+    assign dl2[k] = ln_go ? (ln_tag == d_s2[k]) : (ln_hold && ld_tag == d_s2[k]);
+    assign dl3[k] = ln_go ? (ln_tag == d_s3[k]) : (ln_hold && ld_tag == d_s3[k]);
+  end
+
   // slot 1 takes the first free entry if slot 0 needs none
   logic [1:0][EW-1:0] al;
   assign al = {d_valid[0] ? f1 : f0, f0};
+  for (genvar g = 0; g < ENTRIES; g++) begin : g_take
+    assign take[0][g] = d_valid[0] && (al[0] == EW'(g));
+    assign take[1][g] = d_valid[1] && (al[1] == EW'(g));
+    // A new entry comes after all that are there, slot 1's also after slot 0's
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n)          older[g] <= '0;
+      else if (take[0][g]) older[g] <= v;
+      else if (take[1][g]) older[g] <= v | take[0];
+      else                 older[g] <= older[g] & ~(take[0] | take[1]);
+    end
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      v   <= '0;  r1 <= '0;  r2 <= '0;  r3 <= '0;  s3 <= '0;
+      v   <= '0;  r1 <= '0;  r2 <= '0;  r3 <= '0;  s3 <= '0;  l1 <= '0;  l2 <= '0;  l3 <= '0;
+      kdiv <= '0; kmul <= '0;  kfdiv <= '0;  fast <= '0;
       rob <= '0;  cls <= '0; s1 <= '0;  s2 <= '0;  d <= '0;
       st  <= '0;  amo <= '0; wt <= '0;  fl <= '0;  ad <= '0;  dd <= '0;  ho <= '0;  hd <= '0;
     end else begin
       r1 <= r1 | w1;
       r2 <= r2 | w2;
       r3 <= r3 | w3;
+      l1 <= n1;
+      l2 <= n2;
+      l3 <= n3;
       v  <= v & ~gone & ~(young & {ENTRIES{kill}}) & {ENTRIES{!flush}};
       ad <= ad_n;
       dd <= dd_n;
@@ -275,11 +307,13 @@ module rv64_ooo_iq #(
       if (lk_retry_data) begin fl[lk_ix] <= 1'b0; hd[lk_ix] <= !st_data; end
       for (int k = 0; k < 2; k++) begin
         for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
-          if (d_valid[k] && al[k] == EW'(i)) begin
+          if (take[k][i]) begin
             v[i]   <= 1'b1;     rob[i] <= d_rob[k]; cls[i] <= d_cls[k];
             s1[i]  <= d_s1[k];  s2[i]  <= d_s2[k];  d[i]   <= d_d[k];
             r1[i]  <= d_r1[k];  r2[i]  <= d_r2[k];
             s3[i]  <= d_s3[k];  r3[i]  <= d_r3[k];
+            l1[i]  <= dl1[k];   l2[i]  <= dl2[k];   l3[i]  <= dl3[k];
+            {kfdiv[i], kmul[i], kdiv[i]} <= d_kind[k];  fast[i] <= d_fast[k];
             st[i]  <= d_st[k];  amo[i] <= d_amo[k]; wt[i]  <= d_wait[k];
             fl[i]  <= 1'b0;     ad[i]  <= 1'b0;     dd[i]  <= 1'b0;
             ho[i]  <= 1'b0;     hd[i]  <= 1'b0;

@@ -41,7 +41,9 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 |---|---:|---:|---:|---:|---|
 | **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
-| **Out-of-order** | **111.2 MHz** | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
+| **Out-of-order**, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
+| the same without the registers | 116.1 MHz | 130 | | | |
+| Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
 | before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
 
 **Second-level cache** (`rv64_l2` alone, Yosys, 4 ways). Not in the table above, and not yet through Vivado: `-tclargs l2=256`
@@ -193,6 +195,38 @@ nearly equal (the in-order core: 24 ns in this run, which left out Yosys's `shar
 | 7 | store-queue addresses -> match by age (11) -> all bytes covered (16) -> load leaves the lookup stage (20) -> AGU free -> memory port issues | 26 | a place to wait in front of the AGU, so that the issue needn't know what the lookup does in this cycle. Cycles only behind a load that waits |
 | 8 | load data -> ALU, or branch compare -> mispredict -> redirect -> I$; result -> through the register file -> operand | 24 | redirect from a register (as in the in-order core: one bubble) |
 | 9 | fetch PC -> I-TLB -> I$ tags -> hit -> next PC, predictor | 24 | shared with the in-order core |
+
+After that (each checked against the state before it):
+
+| Change | Cycles |
+|---|---|
+| ages, "waits for the load in lookup", "store has the load's address" kept in registers; wakeups reach the ready table a cycle later; legality of system instructions decided while they wait | the same |
+| a mispredict acts from a register: 4 bubbles, was 3 | +2.1% C kernels (qsort 7.3%), +3.0% branch kernels, 0 memory kernels, CoreMark -1.3% |
+| multiplications don't take load data from the align stage | the same (matmul +0.2% together with the mispredict) |
+| a register between decode and rename: 5 bubbles per mispredict | +2.2% C kernels (qsort 6.8%), +2.9% branch kernels, 0 memory kernels, CoreMark -1.2% |
+| D$: a store waits for a load miss that would evict its line even if the refill can't start yet; later stores' addresses from a register | in-order +0.1% on random memory programs, 0 on benchmarks |
+
+In Vivado (ZU7EV, with F and D, 130 MHz asked for) the first line of this table brought 116.9 -> 120.0 MHz.
+With the predictor of today (TAGE, big BTB) the two registers cost, first one / both: C kernels
++2.1% / +3.9% (qsort +6.5% / +13.2%), branch kernels +2.2% / +4.8%, memory kernels 0, CoreMark
+-0.2% / -0.4%. The table's numbers are with the one before.
+
+Estimated depth now: 23 ns, against 25 in the in-order core (same RTL, same method). What is left at
+21 to 23 ns: load data -> address -> D-TLB -> AGU free or store queue; select -> register read;
+fetch PC -> I-TLB -> I$ hit; load data -> ALU -> through the register file.
+
+**In-order core, longest paths (25 ns; not changed yet).** Seven are within 1 ns, so a faster clock
+needs most of these cuts together (gains are estimates):
+
+| Path | ns | Cut |
+|---|---:|---|
+| parcel buffer -> align, expand (11) -> decode, pairing (21) -> pop -> buffer count | 24.8 | a register behind the expander: one bubble per mispredict, path -> about 15 |
+| load data -> address -> D-TLB -> exception code | 24.3 | choose the code a cycle later, from registered causes: no cycles, -3 |
+| store buffer -> address of a later store -> D$ victim, bank | 24.2 | done above (address from a register) |
+| load data -> ALU -> forwarded to ID | 24.1 | no forwarding from the align stage to an ALU: 1 cycle more after a load |
+| load data -> first step of a divide | 24.1 | register the operands: 1 cycle per divide |
+| fetch PC -> I-TLB -> I$ hit -> predictor | 24.0 | translate a cycle ahead, or predictor state a cycle later |
+| CSR legality -> redirect, instruction counter | 24.0 | decide it a cycle ahead, as out of order: 1 cycle per CSR instruction |
 
 Yosys's `share` pass lets unrelated logic use one shifter when it can prove that both never need it at
 once. The in-order core has 23.8 instead of 26.6 ns without it. `synth_ecp5` has no option to leave it out.

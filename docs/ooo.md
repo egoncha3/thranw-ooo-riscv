@@ -9,10 +9,10 @@ first version, whose priority is correctness.
 ## Pipeline
 
 ```
- IF        DISPATCH                 ISSUE            EX                      COMMIT
- fetch --> decode, rename, ROB  --> select, PRF --> ALU0 + branch, MUL, DIV --> 2 per cycle,
- + BPU     + queue entries          read            ALU1                        in order
-           (2 per cycle)            (3 per cycle)   AGU + D-TLB -> D$ -> align
+ IF        DECODE      DISPATCH           ISSUE            EX                      COMMIT
+ fetch --> decode  --> rename, ROB    --> select, PRF --> ALU0 + branch, MUL, DIV --> 2 per cycle,
+ + BPU     (2 slots)   + queue entries    read            ALU1                        in order
+                       (2 per cycle)      (3 per cycle)   AGU + D-TLB -> D$ -> align
 ```
 
 | Structure | Size (parameter) | Notes |
@@ -27,7 +27,9 @@ first version, whose priority is correctness.
 | Predictor checkpoints | 32 (`BP_CKPTS`) | one per fetch group, released at commit |
 
 **Latencies** (select to select of a dependent): ALU 1, MUL 2, load hit 2, FP 6,
-mispredicted branch to the first correct instruction's select 3 + 1.
+mispredicted branch to the first correct instruction's select 5 + 1 (the redirect comes from a
+register, a cycle after EX). What depends on CSRs, such as whether an FP instruction is legal, is
+decided at dispatch: the instruction before it in the decode register may still change them. A multiplication issues a cycle after the load hit that it needs.
 
 ## Rename
 
@@ -220,5 +222,5 @@ Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
    jumps that the BTB doesn't know. (Little to gain: there are only 2 mispredicts per 1000 instructions.)
 3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
-4. Clock speed: two cuts that cost no cycles, then separate stages for decode / rename
-   and select / register read. `fpga/README.md` lists the longest paths.
+4. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
+   longest paths.
