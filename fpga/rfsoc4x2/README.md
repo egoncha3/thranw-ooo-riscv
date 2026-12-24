@@ -112,8 +112,12 @@ ifconfig eth0 10.0.0.2 up; ping -c 3 10.0.0.1
 ```
 To the internet as well: `route add default gw 10.0.0.1; ping -c 3 1.1.1.1` (needs the board's own network connection).
 
-**12. Ubuntu.** `linux/board.sh ubuntu` **[Linux]** makes `ubuntu.img` (2 GB; needs debootstrap and root). On the board
-`sudo ./rv64host boot --net rv0 --disk ubuntu.img`.
+**12. Ubuntu.** `linux/board.sh ubuntu` **[Linux]** makes `build/linux/board/ubuntu.img` (2 GB; downloads Ubuntu's
+base system). Copy it to the board, then `sudo ./rv64host boot --net rv0 --disk ubuntu.img`.
+Expected: `Welcome to Ubuntu 24.04` and a shell, without services. There is no `poweroff` in it; this does the same:
+```
+sync; perl -e 'syscall(142, 0xfee1dead, 672274793, 0x4321fedc, 0)'
+```
 
 ## If you're stuck
 

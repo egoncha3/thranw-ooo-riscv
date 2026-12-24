@@ -107,6 +107,7 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
   passes `e2fsck`, and a file of random bytes written by the processor reads back the same on the outside.
 - **Restart** (in-order): a file written before `reboot` is there after it. **`attach`** (out-of-order): the ARM's program leaves in the middle of
   300 disk reads and comes back 300,000 clocks later; all are answered.
+- **Ubuntu 24.04's base system** from a 1 GB virtio disk (out-of-order): dpkg, perl, a file written and found on the image afterwards.
 - **Block tests:** `tests/unit/test_board.py`, on both cores. Injected bugs: `python3 scripts/mutation_check.py -k board_`.
 - **Yosys** accepts the top with both cores, with and without F and D.
 - **The ARM's program outside simulation:** compiles for the ARM; copies and terminal tested on a PC with a file as memory. The real network interface
@@ -115,4 +116,4 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
   accept their settings.
 
 **Not tested at all:** AMD's blocks (SmartConnect, DDR4 controller, PS), clocks and resets on the chip, clock speed with this top, more than 128 MiB of RAM,
-the Ubuntu disk (`linux/board.sh ubuntu`), Icarus with the new files.
+Icarus with the new files.
