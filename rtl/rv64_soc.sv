@@ -12,6 +12,9 @@
 //   0xF000_0010  (W)  IRQACK  - pulses irq_ack (testbench drops ext_irq)
 //   0xF000_1000 ... 0xF000_103F : UART (rv64_uart, 8 bytes per register); the
 //                                 testbench gets and sends whole bytes
+//   0xF000_2000 ... 0xF000_201F : a device that copies memory behind the caches
+//                                 (doublewords): +0 from, +8 to, +16 how many (starts it),
+//                                 +24 a read that is answered when it is done
 //   0xF400_0000 ... 0xF7FF_FFFF : PLIC (rv64_plic). Source 1 is the UART
 // The core caches RAM; CLINT and 0xF... accesses are uncached.
 
@@ -194,6 +197,7 @@ module rv64_soc #(
     .clk (clk), .rst_n (rst_n),
     .awaddr (awaddr), .awlen (awlen), .awsize (awsize), .awvalid (awvalid), .awready (awready),
     .wdata (wdata), .wstrb (wstrb), .wlast (wlast), .wvalid (wvalid), .wready (wready),
+    .bvalid (bvalid), .bready (bready),
     .arid (arid), .araddr (araddr), .arlen (arlen), .arsize (arsize),
     .arvalid (arvalid), .arready (arready),
     .rid (rid), .rlast (rlast), .rvalid (rvalid), .rready (rready)
@@ -225,6 +229,27 @@ module rv64_soc #(
   );
 
   // ---------------------------------------------------------- slave 0: RAM
+  // Test I/O (slave 2, below): its register port
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [15:0] c_addr_hi;
+  assign c_addr_hi = c_addr[31:16];
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  rv64_clint u_clint (
+    .clk (clk), .rst_n (rst_n), .sel (1'b1), .addr (c_addr[15:0]), .we (c_we),
+    .be (c_be), .wdata (c_wdata), .rdata (c_rdata), .mtime (mtime), .msip (msip), .mtip (mtip)
+  );
+
+  // ----------------------------------------------------- slave 2: test I/O
+  logic        t_we, t_re, t_plic, t_uart, t_test, t_dma;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [63:0] t_wdata;                        // low word used
+  logic [31:0] t_addr;                         // only [26], [21:12], [11:3] decoded
+  logic [7:0]  t_be;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [31:0] dma_src, dma_dst;
+  logic        dma_busy;
+
   rv64_axi_mem_sim #(.ADDR_WIDTH (RAM_ADDR_WIDTH)) u_mem (
     .clk (clk), .rst_n (rst_n),
     .s_awaddr (s_awaddr[0]), .s_awlen (s_awlen[0]), .s_awvalid (s_awvalid[0]),
@@ -233,7 +258,9 @@ module rv64_soc #(
     .s_bresp (s_bresp[0]), .s_bvalid (s_bvalid[0]), .s_bready (s_bready[0]),
     .s_arid (s_arid[0]), .s_araddr (s_araddr[0]), .s_arlen (s_arlen[0]), .s_arvalid (s_arvalid[0]),
     .s_arready (s_arready[0]), .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]),
-    .s_rlast (s_rlast[0]), .s_rvalid (s_rvalid[0]), .s_rready (s_rready[0])
+    .s_rlast (s_rlast[0]), .s_rvalid (s_rvalid[0]), .s_rready (s_rready[0]),
+    .dma_go (t_we && t_dma && t_addr[4:3] == 2'd2), .dma_src (dma_src), .dma_dst (dma_dst),
+    .dma_n (t_wdata[15:0]), .dma_busy (dma_busy)
   );
 
   // -------------------------------------------------------- slave 1: CLINT
@@ -255,26 +282,8 @@ module rv64_soc #(
     .s_arready (s_arready[1]), .s_rid (s_rid[1]), .s_rdata (s_rdata[1]), .s_rresp (s_rresp[1]),
     .s_rlast (s_rlast[1]), .s_rvalid (s_rvalid[1]), .s_rready (s_rready[1]),
     .reg_addr (c_addr), .reg_we (c_we), .reg_re (c_re), .reg_wdata (c_wdata), .reg_be (c_be),
-    .reg_rdata (c_rdata)
+    .reg_wait (1'b0), .reg_rdata (c_rdata)
   );
-
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [15:0] c_addr_hi;
-  assign c_addr_hi = c_addr[31:16];
-  /* verilator lint_on UNUSEDSIGNAL */
-
-  rv64_clint u_clint (
-    .clk (clk), .rst_n (rst_n), .sel (1'b1), .addr (c_addr[15:0]), .we (c_we),
-    .be (c_be), .wdata (c_wdata), .rdata (c_rdata), .mtime (mtime), .msip (msip), .mtip (mtip)
-  );
-
-  // ----------------------------------------------------- slave 2: test I/O
-  logic        t_we, t_re, t_plic, t_uart, t_test;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [63:0] t_wdata;                        // low word used
-  logic [31:0] t_addr;                         // only [26], [21:12], [11:3] decoded
-  logic [7:0]  t_be;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   rv64_axi_regs u_io_regs (
     .clk (clk), .rst_n (rst_n),
@@ -286,6 +295,7 @@ module rv64_soc #(
     .s_arready (s_arready[2]), .s_rid (s_rid[2]), .s_rdata (s_rdata[2]), .s_rresp (s_rresp[2]),
     .s_rlast (s_rlast[2]), .s_rvalid (s_rvalid[2]), .s_rready (s_rready[2]),
     .reg_addr (t_addr), .reg_we (t_we), .reg_re (t_re), .reg_wdata (t_wdata), .reg_be (t_be),
+    .reg_wait (t_dma && t_addr[4:3] == 2'd3 && dma_busy),
     .reg_rdata (t_plic ? plic_rdata : t_uart ? {56'b0, uart_rdata} : 64'b0)
   );
 
@@ -297,7 +307,8 @@ module rv64_soc #(
   logic [63:0] plic_rdata;
   assign t_plic = t_addr[26];
   assign t_uart = !t_plic && t_addr[12];
-  assign t_test = !t_plic && !t_addr[12];
+  assign t_dma  = !t_plic && !t_addr[12] && t_addr[13];
+  assign t_test = !t_plic && !t_addr[12] && !t_addr[13];
 
   rv64_uart u_uart (
     .clk (clk), .rst_n (rst_n), .addr (t_addr[5:3]), .we (t_we && t_uart && t_be[0]),
@@ -319,7 +330,11 @@ module rv64_soc #(
       sig_valid    <= 1'b0;
       sig_data     <= 32'b0;
       irq_ack      <= 1'b0;
+      dma_src      <= 32'b0;
+      dma_dst      <= 32'b0;
     end else begin
+      if (t_we && t_dma && t_addr[4:3] == 2'd0) dma_src <= t_wdata[31:0];
+      if (t_we && t_dma && t_addr[4:3] == 2'd1) dma_dst <= t_wdata[31:0];
       // registers are the low words of doublewords 0, 1, 2
       tohost_valid <= t_we && t_be[0] && t_test && (t_addr[4:3] == 2'd0);
       sig_valid    <= t_we && t_be[0] && t_test && (t_addr[4:3] == 2'd1);

@@ -47,6 +47,16 @@ The in-order columns are the whole SoC, flattened. The out-of-order ones are the
 about 4,000 LUTs more). Their 4 KiB row is older: 4,400 and 2,900 LUTs of it have gone since, with the
 accidental multipliers (below).
 
+The faster memory writes (write-back queue, early refills, 4 misses in flight, 8-entry store buffer)
+came after this table: about 2,000 LUTs and 340 flip-flops more in the in-order core (38,007 and 9,752
+without F and D). A store buffer of 16 entries would take 3,700 LUTs more and make the longest logic
+path 4% longer (28.4 ns estimated instead of 27.3) for 4% fewer cycles, so it has 8.
+
+Cache control, uncached pages, a `FENCE` that waits and the check that fetch stays in RAM: another 640
+LUTs (38,644 and 9,780 flip-flops). The longest logic path is 5% longer by the same estimate (28.8 ns).
+About half of that comes with the check in fetch; the estimate itself moves by 1 to 2% with
+unrelated changes. `--jobs breakdown` of the out-of-order core now adds up to 74,700 LUTs.
+
 **The clock with 16 KiB caches is not known.** The in-order core no longer fits the ECP5-85F (125%
 of its logic cells), and a version with 8 KiB caches fills 91% of it, which nextpnr could place but
 not route. What can be said: the longest logic path before placement did not grow (27.8 ns

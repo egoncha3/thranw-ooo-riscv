@@ -1,12 +1,13 @@
 # Handoff
 
-State as of 22 December 2026, moved from a Claude chat to Claude Code. The README
+State as of 23 December 2026, moved from a Claude chat to Claude Code. The README
 says what the design is; this file has what it doesn't: setup, where things
 stand, lessons, and what comes next.
 
 ## Setup
 
-Needs Linux, macOS or WSL2 on Windows. Versions this was last tested with:
+Needs Linux, macOS or WSL2 on Windows. On an empty Ubuntu machine, `scripts/setup_ubuntu.sh`
+installs everything for the tests. Versions this was last tested with:
 
 | Tool | Version | Note |
 |---|---|---|
@@ -30,8 +31,8 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1153 | 81 |
-| Out-of-order | 1162 | 72 |
+| In-order | 1187 | 83 |
+| Out-of-order | 1198 | 72 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -49,21 +50,14 @@ Verilator comes first on `PATH`.
   earlier versions (`fpga/README.md`): only Vivado can say what the clock is now.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 542 injected bugs, all caught, each when its file last changed: the 45 in the caches, `rv64_plru`
-  and the bus unit with the 16 KiB caches, the others before.
+- 600 injected bugs, all caught, each when its file last changed.
 
 ## Next steps, in the order I'd take them
 
-1. **Several write-backs in flight**, then early refills for waiting stores. Only one modified
-   line is written back at a time, so misses that evict one wait for each other. With 16 KiB
-   caches this is the largest loss that is left on a slow memory: in the Ubuntu run
-   (README) the in-order memory pipe stalls in 18% of the cycles, and 15% wait for a missed load.
-   A `FENCE.I` would gain too (up to 20,000 cycles now; Linux uses it for every new page of code).
-   Tried alone, early refills gained 1-3% and were dropped; `scatter` needs both.
-2. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
+1. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
    UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
    Its first report says what to do about the clock.
-3. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
+2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
    more cycles). OOO: only the logic depth is known, 50 ns against the in-order core's 27
@@ -72,13 +66,9 @@ Verilator comes first on `PATH`.
    one after the other, and register the address of atomics and device accesses in `rv64_ooo_lsu`.
    After that decode + rename needs a register in between, then select + register read. A pipeline
    stage costs IPC: benchmark each one.
-4. **Fetch only from RAM.** Without translation, fetch raises an access fault above 4 GiB only, so a
-   jump on a wrong path of the OOO core (machine mode, a register with garbage in it) could read a
-   device register, a received character say. Never seen; Linux maps devices as not executable. Before a
-   board: fault every fetch outside RAM, in `rv64_fetch` and `iss.py`, with a test.
-5. **Devices that write to memory**: caches that notice (or software flushes) and a `FENCE` that
-   does something. Needed for fast storage and network.
-6. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
+3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
+   "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.
+4. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
 
@@ -91,14 +81,17 @@ Verilator comes first on `PATH`.
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
    Page walks took 2.6% of the cycles at most: the 8-entry TLBs can wait.
-7. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
+5. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
    odd and even ROB entries each bank needs one. A register file of their own for f registers.
-8. Direct jumps redirected at decode; Sstc and hardware A/D updates (Svadu) for Linux.
+6. Direct jumps redirected at decode; Sstc and hardware A/D updates (Svadu) for Linux.
 
 ## Decisions to keep, unless there's a reason
 
 - The in-order core stays in the project and stays the default.
-- `FENCE` is a no-op: one hart, no other bus master. DMA would change that.
+- Caches don't watch the bus: software cleans and invalidates (Zicbom), as Linux does by itself.
+  Hardware that watches it would pay off with a second core.
+- `FENCE` only holds back later loads. A second core would need more: stores leave the store
+  buffer or queue whenever they can.
 - Misaligned accesses trap; A/D bits are set by software; no PMP entries.
 - OOO: CSR and system instructions run alone. A load that read too early is fetched
   again once it is the oldest instruction, not repaired in place.
@@ -125,8 +118,14 @@ Verilator comes first on `PATH`.
 - **Two limits can hide each other.** Removing either alone does nothing.
 - **Random tests miss one-cycle windows.** Sweep the event over every cycle
   (`test_false_jump_and_interrupt`, `test_squashed_walk`).
+- **A friendly memory model hides ordering bugs.** It used to answer a read as late as possible,
+  so a line that was still being written always arrived new. Now a read gets what was there when
+  it was accepted, and a write counts when it is confirmed.
 - **Cache sizes hide in tests.** After a change of size, look for programs that need evictions
   (a set has 4 ways of 4 KiB: use `programs.WAY`), and rerun with `IC_KB=4 DC_KB=4`.
+- **A test can lose its target without failing.** The page-table setup once left a value in `x9`,
+  and a directed test skipped the half that mattered. An injected bug showed it. After a change to
+  `programs.py`, rerun the bugs too, not only those of the RTL files that changed.
 - **A directed test may miss its target.** Count the event it is for. Usual causes:
   cache lines in the same set, dirty victims, cold I$, a divide that ends early.
 - **Look for speculative side effects by reading.** The worst bug, a wrong-path

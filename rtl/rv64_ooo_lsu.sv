@@ -73,6 +73,7 @@ module rv64_ooo_lsu
   input  logic          sum,
   input  logic          mxr,
   input  logic [43:0]   satp_ppn,
+  input  logic          pbmte,
   input  logic          tlb_flush,
 
   // Dispatch: stores entering this cycle
@@ -96,7 +97,9 @@ module rv64_ooo_lsu
   input  logic [2:0]    i_funct3,
   input  logic          i_box,                   // FLW: NaN-box the word
   input  logic          i_we,                    // store, SC, AMO
-  input  logic          i_amo,
+  input  logic          i_amo,                   // atomic, CBO or FENCE
+  input  logic [1:0]    i_cbo,                   // CBO: {write back, invalidate}
+  input  logic          i_fence,
   input  logic [4:0]    i_amo_op,
   input  logic [SW:0]   i_sq,
 
@@ -189,6 +192,7 @@ module rv64_ooo_lsu
   output logic [7:0]             wr_strb,
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
+  input  logic                   wr_sent,
   input  logic                   wr_ack
 );
 
@@ -201,7 +205,8 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_old, a_retry, a_box;
+  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_old, a_retry, a_box, a_fence;
+  logic [1:0]    a_cbo;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
   logic [4:0]    a_amo_op;
@@ -220,11 +225,12 @@ module rv64_ooo_lsu
   assign va     = op1 + a_imm;
 
   // ---- translation
-  logic        tl_hit, tl_r, tl_w, tl_x, tl_u, tl_d, perm_ok, canon, dtlb_fill;
+  logic        tl_hit, tl_r, tl_w, tl_x, tl_u, tl_d, tl_nc, perm_ok, canon, dtlb_fill, fill_nc;
   logic [19:0] tl_ppn;
   logic [1:0]  a_acc;
   logic [31:0] pa;
-  assign a_acc = a_we ? ACC_W : ACC_R;           // LR translates as a load
+  // LR translates as a load; so does a CBO, but its faults are a store's
+  assign a_acc = (a_we && a_cbo == '0) ? ACC_W : ACC_R;
   rv64_tlb #(.ENTRIES(8)) u_dtlb (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -232,13 +238,13 @@ module rv64_ooo_lsu
     .vpn        (va[38:12]),
     .hit        (tl_hit),
     .ppn        (tl_ppn),
-    .r (tl_r), .w (tl_w), .x (tl_x), .u (tl_u), .d (tl_d),
+    .r (tl_r), .w (tl_w), .x (tl_x), .u (tl_u), .d (tl_d), .nc (tl_nc),
     .fill       (dtlb_fill),
     .fill_vpn   (fill_vpn),
     .fill_level (fill_level),
     .fill_ppn   (fill_ppn),
     .fill_r (fill_perm[0]), .fill_w (fill_perm[1]), .fill_x (fill_perm[2]),
-    .fill_u (fill_perm[3]), .fill_d (fill_perm[4])
+    .fill_u (fill_perm[3]), .fill_d (fill_perm[4]), .fill_nc (fill_nc)
   );
   rv64_pte_perm u_perm (.acc (a_acc), .priv (d_priv), .sum (sum), .mxr (mxr),
                         .r (tl_r), .w (tl_w), .x (tl_x), .u (tl_u), .a (1'b1), .d (tl_d),
@@ -247,7 +253,7 @@ module rv64_ooo_lsu
   assign pa    = dtrans ? {tl_ppn, va[11:0]} : va[31:0];
 
   // ---- exceptions: misaligned, then translation, then the physical address
-  logic       mis, walk_v, need_walk, a_exc, amo_bad;
+  logic       mis, walk_v, need_walk, a_exc, amo_bad, ram;
   logic [1:0] walk_f;                            // result of the walk for this access
   always_comb begin
     case (a_f3[1:0])
@@ -256,9 +262,12 @@ module rv64_ooo_lsu
       2'b10:   mis = (va[1:0] != 2'b00);
       default: mis = (va[2:0] != 3'b000);
     endcase
+    if (a_cbo != '0) mis = 1'b0;
   end
-  assign amo_bad   = a_amo && (!pa[31] || pa[31:28] == 4'hF);     // atomics: cacheable only
-  assign need_walk = dtrans && canon && !tl_hit && !mis && !(walk_v && walk_f != 2'd0);
+  // Atomics: cacheable only. CBOs: any address in RAM, however the page is mapped
+  assign ram       = pa[31] && pa[31:28] != 4'hF;
+  assign amo_bad   = a_amo && (!ram || (a_cbo == '0 && dtrans && tl_nc));
+  assign need_walk = dtrans && canon && !tl_hit && !mis && !(walk_v && walk_f != 2'd0) && !a_fence;
   assign exc_tval  = va;
   always_comb begin
     a_exc    = 1'b1;
@@ -272,24 +281,25 @@ module rv64_ooo_lsu
         a_exc = 1'b0;                            // hit, or walk pending
     end else if (va[63:PA_W] == '0 && !amo_bad)
       a_exc = 1'b0;
+    if (a_fence) a_exc = 1'b0;                   // (no address)
   end
 
   // ---- where it goes
-  logic a_live, a_ready, a_sp, a_go_ld, a_go_st, a_go_sp, m1_free, sp_busy, sp_done;
+  logic a_live, a_ready, a_sp, a_go_ld, a_go_st, a_go_sp, a_go_fn, m1_free, sp_busy, sp_done;
   logic [SW:0] sq_head, sq_cmt;
   assign a_live  = a_v && !a_kill;
   assign a_ready = a_live && !a_exc && !need_walk;               // physical address known
-  assign a_sp    = a_amo || !(pa[31] && pa[31:28] != 4'hF);
+  assign a_sp    = a_amo || !ram || (dtrans && tl_nc);
   assign a_go_ld = a_ready && !a_sp && !a_we && m1_free;
   assign a_go_st = a_ready && !a_sp &&  a_we;
   assign exc_v   = a_live && a_exc;
   assign a_retry = a_live && !a_exc && !a_old && (need_walk || a_sp);
-  assign a_leave = exc_v || a_go_ld || a_go_st || a_retry || (sp_busy && sp_done);
+  assign a_leave = exc_v || a_go_ld || a_go_st || a_retry || (sp_busy && sp_done) || a_go_fn;
   assign i_ready = !a_v || a_leave;
-  assign iq_ag_done  = exc_v || a_go_st || (sp_busy && sp_done);
+  assign iq_ag_done  = exc_v || a_go_st || (sp_busy && sp_done) || a_go_fn;
   assign iq_ag_retry = a_retry;
   assign iq_ag_ix    = a_ix;
-  assign ag_done = exc_v || (a_go_st && sq_dv[ax]) ||
+  assign ag_done = exc_v || (a_go_st && sq_dv[ax]) || a_go_fn ||
                    (sp_busy && sp_done && a_we && !a_amo);
   assign ag_rob  = a_rob;
 
@@ -297,7 +307,7 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       a_v <= 1'b0;  a_rob <= '0;  a_d <= '0;  a_op1 <= 64'b0;  a_op2 <= 64'b0;  a_imm <= 64'b0;
       a_op1_ld <= 1'b0;  a_op2_ld <= 1'b0;  a_f3 <= 3'd0;  a_we <= 1'b0;  a_amo <= 1'b0;
-      a_amo_op <= 5'd0;  a_sq <= '0;  a_ix <= '0;  a_box <= 1'b0;
+      a_amo_op <= 5'd0;  a_cbo <= 2'd0;  a_fence <= 1'b0;  a_sq <= '0;  a_ix <= '0;  a_box <= 1'b0;
     end else if (i_valid) begin                  // (the issue queue has applied the squash)
       a_v      <= 1'b1;
       a_rob    <= i_rob;
@@ -313,6 +323,8 @@ module rv64_ooo_lsu
       a_we     <= i_we;
       a_amo    <= i_amo;
       a_amo_op <= i_amo_op;
+      a_cbo    <= i_cbo;
+      a_fence  <= i_fence;
       a_sq     <= i_sq;
     end else begin
       if (a_leave || a_kill) a_v <= 1'b0;
@@ -364,6 +376,7 @@ module rv64_ooo_lsu
     .sum        (sum),
     .mxr        (mxr),
     .satp_ppn   (satp_ppn),
+    .pbmte      (pbmte),
     .busy       (pt_busy),
     .mem_req    (pt_req),
     .mem_addr   (pt_addr),
@@ -376,7 +389,7 @@ module rv64_ooo_lsu
     .fill_level (fill_level),
     .fill_ppn   (fill_ppn),
     .fill_r (fill_perm[0]), .fill_w (fill_perm[1]), .fill_x (fill_perm[2]),
-    .fill_u (fill_perm[3]), .fill_d (fill_perm[4])
+    .fill_u (fill_perm[3]), .fill_d (fill_perm[4]), .fill_nc (fill_nc)
   );
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -454,6 +467,25 @@ module rv64_ooo_lsu
   assign sq_free = (SW+1)'(SQ) - (sq_tail - sq_head);
   assign st_req  = (sq_head != sq_cmt) && !sq_nop[hx];
   assign sq_pop  = (sq_head != sq_cmt) && (sq_nop[hx] || st_ack);
+
+  // Refills for the committed stores behind the head: the first pf_n of them need
+  // nothing more
+  logic [SW:0]   pf_n;
+  logic [SW-1:0] pf_ix;
+  logic          pf_v, pf_done, pf_skip;
+  logic [28:0]   pf_addr;
+  assign pf_ix   = hx + pf_n[SW-1:0];
+  assign pf_v    = (pf_n < sq_cmt - sq_head);
+  assign pf_skip = pf_v && sq_nop[pf_ix];
+  always_comb begin
+    pf_addr = '0;
+    for (int i = 0; i < SQ; i++) if (pf_ix == SW'(i)) pf_addr = sq_addr[i];
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) pf_n <= (SW+1)'(1);
+    else if ((pf_done || pf_skip) && !sq_pop)                            pf_n <= pf_n + 1'b1;
+    else if (sq_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -709,7 +741,10 @@ module rv64_ooo_lsu
   // ===================================================== special accesses
   logic drained, sp_wrote, fl_busy;
   assign drained = (sq_head == sq_cmt);
-  assign a_go_sp = a_ready && a_sp && !sp_busy && head_valid && (a_rob == rob_head) &&
+  // FENCE: at the head of the ROB all older loads have their data. The younger ones
+  // have been waiting in the issue queue, as behind an atomic
+  assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);
+  assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
                    drained && !m1_v && !m2_v &&
                    (a_amo || !a_we || sq_dv[ax]);
   assign fl_done = fl_busy && sp_done;
@@ -725,7 +760,7 @@ module rv64_ooo_lsu
       else if (c_any)   sp_lock <= 1'b0;
       if (fl_done)                                         fl_busy <= 1'b0;
       else if (fl_req && drained && !m1_v && !sp_busy)     fl_busy <= 1'b1;
-      if (a_go_sp) tr_amo_wrote <= 1'b0;
+      if (a_go_sp || a_go_fn) tr_amo_wrote <= 1'b0;
       if (sp_busy && sp_done && a_amo) begin
         tr_amo_wrote <= sp_wrote;
         tr_amo_addr  <= {pa[31:3], 3'b000};
@@ -766,6 +801,9 @@ module rv64_ooo_lsu
     .st_data    (sq_data[hx]),
     .st_be      (sq_be[hx]),
     .st_ack     (st_ack),
+    .pf_req     (pf_v && !sq_nop[pf_ix]),
+    .pf_addr    ({pf_addr, 3'b000}),
+    .pf_done    (pf_done),
     .fill_valid (fl_v),
     .fill_mshr  (fl_mshr),
     .fill_beat  (fl_beat),
@@ -773,6 +811,7 @@ module rv64_ooo_lsu
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
     .sp_flush   (fl_busy),
     .sp_amo     (a_amo),
+    .sp_cbo     (a_cbo),                         // (sp_flush goes first)
     .sp_we      (a_we),
     .sp_addr    (pa),
     .sp_wdata   (a_amo ? st_wdata : sq_data[ax]),
@@ -799,6 +838,7 @@ module rv64_ooo_lsu
     .wr_strb    (wr_strb),
     .wr_beat    (wr_beat),
     .wr_data    (wr_data),
+    .wr_sent    (wr_sent),
     .wr_ack     (wr_ack)
   );
 

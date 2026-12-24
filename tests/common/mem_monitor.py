@@ -32,18 +32,24 @@ async def monitor(dut, seen: Counter) -> None:
         seen["late load overwritten"] += i(m.m2_late) and i(core.m2a_valid) and i(core.m2_over)
         seen["store buffer full"] += i(m.m1_st) and i(m.sb_full)
         seen["store waits for the bank"] += i(c.st_hit) and i(c.st_clash)
-        seen["two misses in flight"] += i(c.m_v) == 3
+        seen["two misses in flight"] += bin(i(c.m_v)).count("1") >= 2
+        seen["refill for a later store"] += i(c.pf_turn) and i(c.go1)
+        seen["later store's line already there or on its way"] += i(c.pf_done) and not i(c.go1)
         seen["store starts a miss"] += i(c.go1) and i(c.state) == 0
         seen["atomic starts a miss"] += i(c.go1) and i(c.state) != 0
         seen["dirty victim"] += i(c.go) and i(c.go_dirty)
-        seen["miss waits for write-back"] += i(c.wb_v) and i(c.ld_req) and i(c.p0_line) == i(c.wb_line)
+        seen["miss waits for write-back"] += i(c.ld_req) and i(c.p0_wbh)
+        seen["write-back queue full"] += i(c.ld_req) and i(c.p0_vd) and i(c.wb_full) and not i(c.ld_hit)
+        seen["several write-backs in flight"] += bin(i(c.wb_v)).count("1") > i(c.wb_todo) + 1
         seen["operand wait"] += i(core.ex_opwait)
         seen["late write, lane 0"] += i(core.take0)
         seen["late write, lane 1"] += i(core.take1)
 
 
-async def icache(dut, u, seen: Counter) -> None:
-    """The same for the I$ (`u`), on either core."""
+async def icache(dut, f, seen: Counter) -> None:
+    """The same for the I$ of the fetch unit `f`, on either core."""
+    u = f.u_icache
+
     def i(h):
         return int(h.value)
 
@@ -53,7 +59,8 @@ async def icache(dut, u, seen: Counter) -> None:
         if not i(dut.rst_n):
             continue
         assert bin(i(u.h)).count("1") <= 1, "a line is in the I$ twice"
-        want = i(u.fetch_req) and not i(u.inv_busy)
+        want = i(u.fetch_req)
+        assert not (want and i(u.inv_busy)), "fetch asks the I$ while it is being emptied"
         flying = i(u.m_v)
         seen["miss"] += i(u.start)
         seen["prefetch starts"] += i(u.pf_go)
@@ -65,6 +72,7 @@ async def icache(dut, u, seen: Counter) -> None:
         seen["prefetch waits: set being refilled"] += i(u.pf_v) and not i(u.pf_there) and i(u.pf_same) != 0
         seen["next line already there"] += i(u.pf_v) and i(u.pf_there)
         seen["last line of a page"] += want and i(u.line) & 127 == 127
+        seen["fetch outside RAM"] += i(f.fpush) and i(f.f_fault) == 1 and not i(f.redirect)
         seen["invalidation waits for a refill"] += i(u.inv_pending) and flying != 0
         seen["hit in the victim's way before it is overwritten"] += i(u.fetch_req) and i(u.hit) and any(
             flying >> k & 1 and i(u.m_way) >> k * len(u.h.value) & i(u.h) and not i(u.m_hit) >> k & 1

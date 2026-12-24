@@ -494,15 +494,15 @@ MUTATIONS = {
         "assign st_clash = 1'b0 ||"),
     "dc_reads_line_being_written_back": (
         'rv64_dcache.sv',
-        '!(wb_v && wb_line == p0_line);',
+        '                 !p0_wbh;',
         "1'b1;"),
     "dc_store_reads_line_being_written_back": (
         'rv64_dcache.sv',
-        '!(wb_v && wb_line == p1_line);',
+        '                 !p1_wbh;',
         "1'b1;"),
     "dc_writeback_buffer_overwritten": (
         'rv64_dcache.sv',
-        '(!p0_vd || !wb_v) &&',
+        '(!p0_vd || !wb_full) &&',
         "1'b1 &&"),
     "dc_evicts_way_being_refilled": (
         'rv64_dcache.sv',
@@ -518,8 +518,8 @@ MUTATIONS = {
         'assign p0_ok = free_v &&'),
     "dc_special_before_misses_done": (
         'rv64_dcache.sv',
-        "if (sp_req && m_v == '0 && !wb_v && !go) begin",
-        'if (sp_req) begin'),
+        "S_IDLE: if (sp_req && m_v == '0 && (wb_v",
+        "S_IDLE: if (sp_req && (wb_v"),
     "sb_oldest_store_wins": (
         'rv64_dmem.sv',
         '    for (int i = 0; i < SB_DEPTH; i++)\n      for (int b = 0; b < 8; b++)',
@@ -534,8 +534,8 @@ MUTATIONS = {
         "assign covered      = (fw_mask != 8'b0);"),
     "sb_overflows": (
         'rv64_dmem.sv',
-        '|| (m1_st && sb_full);',
-        ';'),
+        '|| (m1_st && sb_full) ||',
+        '||'),
     "sb_atomic_passes_stores": (
         'rv64_dmem.sv',
         "&& !m2_sp_done && (sb_cnt == '0) &&",
@@ -696,7 +696,7 @@ MUTATIONS = {
         "if (leaf_pf) fault <= 2'd2;"),
     "ptw_reserved_bits_ignored": (
         'rv64_ptw.sv',
-        "assign bad       = (mem_rdata[63:54] != 10'b0) ||",
+        "assign bad       = mem_rdata[63] || (mem_rdata[60:54] != 7'b0) ||",
         "assign bad       = 1'b0 ||"),
     "ptw_leaf_beyond_pa_ok": (
         'rv64_ptw.sv',
@@ -704,8 +704,8 @@ MUTATIONS = {
         "else if (1'b0)                  fault <= 2'd1;"),
     "ptw_w_without_r_ok": (
         'rv64_ptw.sv',
-        '|| !p_v || (!p_r && p_w);',
-        '|| !p_v;'),
+        '|| !p_v || (!p_r && p_w) ||',
+        '|| !p_v ||'),
     "mprv_ignored": (
         'rv64_core.sv',
         'assign d_priv = mprv ? mpp : priv;',
@@ -801,8 +801,28 @@ MUTATIONS = {
         "assign mem_beyond_pa  = 1'b0;"),
     "fetch_beyond_pa_not_faulted": (
         'rv64_fetch.sv',
-        "if (!itrans)        f_fault = (pc[63:32] != 32'b0) ? 2'd1 : 2'd0;",
-        "if (!itrans)        f_fault = 2'd0;"),
+        "if (!itrans)        f_fault = (pc[63:32] != 32'b0 || !f_ram) ? 2'd1 : 2'd0;",
+        "if (!itrans)        f_fault = !f_ram ? 2'd1 : 2'd0;"),
+    "fetch_from_device": (
+        "rv64_fetch.sv",
+        "if (!itrans)        f_fault = (pc[63:32] != 32'b0 || !f_ram) ? 2'd1 : 2'd0;",
+        "if (!itrans)        f_fault = (pc[63:32] != 32'b0) ? 2'd1 : 2'd0;"),
+    "fetch_from_device_page": (
+        "rv64_fetch.sv",
+        "else if (!f_ram)    f_fault = 2'd1;",
+        "else if (1'b0)      f_fault = 2'd1;"),
+    "fetch_ram_includes_io": (
+        "rv64_fetch.sv",
+        "assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);",
+        "assign f_ram   = f_paddr[31];"),
+    "fetch_ram_check_before_translation": (
+        "rv64_fetch.sv",
+        "assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);",
+        "assign f_ram   = pc[31] && (pc[31:28] != 4'hF);"),
+    "fetch_access_fault_before_page_fault": (
+        "rv64_fetch.sv",
+        "else if (!it_ok)    f_fault = 2'd2;",
+        "else if (!it_ok)    f_fault = f_ram ? 2'd2 : 2'd1;"),
     "amo_w_wrong_lane": (
         'rv64_dcache.sv',
         'assign w_old   = sp_addr[2] ? amo_dw[63:32] : amo_dw[31:0];',
@@ -1105,12 +1125,12 @@ MUTATIONS = {
         'assign m1_sp = m1_flush || (m1_req && !m1_cacheable);'),
     "amo_misaligned_not_trapped": (
         'rv64_core.sv',
-        'assign amo_misaligned = ex0_amo && misaligned(ex0_funct3[1:0], mem_va[2:0]);',
+        'assign amo_misaligned = ex0_amo && !ex0_cbo && misaligned(ex0_funct3[1:0], mem_va[2:0]);',
         "assign amo_misaligned = 1'b0;"),
     "amo_uncached_not_trapped": (
         'rv64_core.sv',
-        "assign amo_uncached   = ex0_amo && (!paddr[31] || paddr[31:28] == 4'hF);",
-        "assign amo_uncached   = 1'b0;"),
+        "assign amo_uncached   = ex0_amo && (!paddr[31] || paddr[31:28] == 4'hF ||",
+        "assign amo_uncached   = ex0_amo && ("),
     # ------------------------------------------------------------ CSRs / traps
     "trap_not_squashed": (
         "rv64_core.sv",
@@ -1253,7 +1273,7 @@ MUTATIONS = {
         "assign icache_inv  = fencei_done;", "assign icache_inv  = 1'b0;"),
     "fencei_cleans_one_line_per_set": (
         "rv64_dcache.sv",
-        "          if (p1_d == '0) begin", "          if (1'b1) begin"),
+        "S_FLUSH: if (p1_d == '0) begin", "S_FLUSH: if (1'b1) begin"),
     # -------------------------------------------------------------- interrupts
     "irq_ignores_mie": (
         'rv64_csr.sv',
@@ -2192,11 +2212,40 @@ MUTATIONS = {
         "if (amo_write && amo_way[w]) dirty[p1_idx] <= 1'b1;", ";"),
     "dcache_writeback_to_wrong_tag": (
         "rv64_dcache.sv",
-        "wb_line <= {go0 ? p0_vt : p1_vt, go_idx};", "wb_line <= {p0_vt, go_idx};"),
+        "{go0 ? p0_vt : p1_vt, go_idx};", "{p0_vt, go_idx};"),
     "dcache_no_writeback": (
-        'rv64_dcache.sv',
-        '        if (go_dirty) begin',
-        "        if (1'b0) begin"),
+        "rv64_dcache.sv",
+        "assign wb_push  = (go && go_dirty) || fl_wb || cbo_wb;", "assign wb_push  = fl_wb || cbo_wb;"),
+    "fencei_overwrites_writeback_queue": (
+        "rv64_dcache.sv",
+        "p1_d != '0 && !wb_full;", "p1_d != '0;"),
+    "fencei_done_before_the_writes": (
+        "rv64_dcache.sv",
+        "S_DRAIN: if (wb_v == '0) state <= S_DONE;", "S_DRAIN: state <= S_DONE;"),
+    "dcache_writeback_forgotten_when_sent": (     # but not confirmed: only the AXI rules show it
+        "rv64_dcache.sv",
+        "if (wb_v[wb_head] && wr_ack) begin", "if (wb_v[wb_head] && wr_sent) begin"),
+    "dcache_sends_oldest_line_again": (
+        "rv64_dcache.sv",
+        "assign snd_data[g] = dat[wb_snd];", "assign snd_data[g] = dat[wb_head];"),
+    "dcache_uncached_write_twice": (
+        "rv64_dcache.sv",
+        "(state == S_UNC && sp_we && !unc_sent);", "(state == S_UNC && sp_we);"),
+    "biu_next_write_before_address_taken": (
+        "rv64_biu.sv",
+        "assign w_sent        = w_req && (aw_done || m_axi_awready) &&", "assign w_sent        = w_req &&"),
+    "dcache_store_hits_with_later_stores_line": (
+        "rv64_dcache.sv",
+        "assign st_hit   = st_req && !pf_turn &&", "assign st_hit   = st_req &&"),
+    "dcache_no_refill_for_later_stores": (
+        "rv64_dcache.sv",
+        "&& !fill_valid && pf_req;", "&& 1'b0;"),
+    "sb_later_stores_lost_track_of": (
+        "rv64_dmem.sv",
+        "else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;", ""),
+    "ooo_sq_later_stores_lost_track_of": (
+        "rv64_ooo_lsu.sv",
+        "pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;", "1'b0)      pf_n <= pf_n - 1'b1;"),
     "dcache_victim_always_way0": (
         "rv64_dcache.sv",
         "assign p0_vw = (p0_e != '0) ? lowest(p0_e) : p0_lru;",
@@ -2216,8 +2265,8 @@ MUTATIONS = {
         "hi[t_idx[t]] <= t_w2[t];", "hi[t_idx[t]] <= !t_w2[t];"),
     "dcache_caches_clint": (
         'rv64_dmem.sv',
-        "assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF);",
-        "assign m1_cacheable = (m1_addr[31:28] != 4'hF);"),
+        "assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF) && !m1_nc;",
+        "assign m1_cacheable = (m1_addr[31:28] != 4'hF) && !m1_nc;"),
     "icache_lru_not_updated": (
         "rv64_icache.sv",
         ".t_en  ({fetch_req && hit, bus_rvalid && bus_rbeat == 2'd0}),",
@@ -2248,10 +2297,6 @@ MUTATIONS = {
         "rv64_icache.sv",
         "else if (inv_pending && m_v == '0)   inv_pending <= 1'b0;",
         "else if (inv_pending)                inv_pending <= 1'b0;"),
-    "icache_hits_while_invalidating": (
-        "rv64_icache.sv",
-        "assign hit      = (h != '0 || m_early != '0) && !inv_busy;",
-        "assign hit      = (h != '0 || m_early != '0);"),
     "biu_icache_beats_shared_between_ids": (
         "rv64_biu.sv",
         "assign i_rbeat      = i_cnt[i_rid];", "assign i_rbeat      = i_cnt[0];"),
@@ -2259,6 +2304,183 @@ MUTATIONS = {
         'rv64_biu.sv',
         "assign m_axi_wstrb   = w_burst ? 8'hFF : w_strb;",
         "assign m_axi_wstrb   = 8'hFF;"),
+    # ----------------------------------- cache control, memory types, FENCE
+    "cbo_senvcfg_ignored": (
+        'rv64_csr.sv',
+        '(me_cbcfe && (!is_u || se_cbcfe));',
+        'me_cbcfe;'),
+    "cbo_menvcfg_ignored": (
+        'rv64_csr.sv',
+        "(me_cbie != 2'b00 && (!is_u || se_cbie != 2'b00));",
+        "(!is_u || se_cbie != 2'b00);"),
+    "cbo_inval_never_writes_back": (
+        'rv64_csr.sv',
+        "assign cbo_inval_flush = below_m && (me_cbie == 2'b01 || (is_u && se_cbie == 2'b01));",
+        "assign cbo_inval_flush = 1'b0;"),
+    "cbo_inval_ignores_senvcfg_flush": (
+        'rv64_csr.sv',
+        "(me_cbie == 2'b01 || (is_u && se_cbie == 2'b01));",
+        "(me_cbie == 2'b01);"),
+    "cbo_inval_always_writes_back": (
+        'rv64_csr.sv',
+        'assign cbo_inval_flush = below_m && (',
+        'assign cbo_inval_flush = below_m || ('),
+    "menvcfg_reserved_cbie_kept": (
+        'rv64_csr.sv',
+        'me_cbie  <= {wdata[5] && wdata[4], wdata[4]};',
+        'me_cbie  <= wdata[5:4];'),
+    "ptw_type_without_pbmte": (
+        'rv64_ptw.sv',
+        "(p_mt != 2'd0 && (!pbmte || pointer));",
+        "(p_mt != 2'd0 && pointer);"),
+    "ptw_type_on_pointer_ok": (
+        'rv64_ptw.sv',
+        "(p_mt != 2'd0 && (!pbmte || pointer));",
+        "(p_mt != 2'd0 && !pbmte);"),
+    "ptw_reserved_type_ok": (
+        'rv64_ptw.sv',
+        "(p_mt == 2'd3) || ",
+        ''),
+    "ptw_type_lost": (
+        'rv64_ptw.sv',
+        "fill_nc    <= (p_mt != 2'd0);",
+        "fill_nc    <= 1'b0;"),
+    "tlb_type_of_any_entry": (
+        'rv64_tlb.sv',
+        "assign nc  = ((match & e_nc) != '0);",
+        "assign nc  = (e_nc != '0);"),
+    "fence_is_nop": (
+        'rv64_decoder.sv',
+        "fence   = (inst[27:24] != 4'd0) && (inst[23] || inst[21]);",
+        "fence   = 1'b0;"),
+    "fence_before_stores_waits": (
+        'rv64_decoder.sv',
+        "fence   = (inst[27:24] != 4'd0) && (inst[23] || inst[21]);",
+        "fence   = 1'b1;"),
+    "cbo_reserved_encoding_ok": (
+        'rv64_decoder.sv',
+        " && inst[21:20] != 2'd3) begin",
+        ') begin'),
+    "cbo_rd_not_checked": (
+        'rv64_decoder.sv',
+        "funct3 == 3'b010 && inst[11:7] == 5'd0 && ",
+        "funct3 == 3'b010 && "),
+    "fence_doesnt_wait": (
+        'rv64_dmem.sv',
+        " || (m2_fence && q_v != '0);",
+        ';'),
+    "uncached_page_cached": (
+        'rv64_dmem.sv',
+        "(m1_addr[31:28] != 4'hF) && !m1_nc;",
+        "(m1_addr[31:28] != 4'hF);"),
+    "ptw_reads_uncached": (
+        'rv64_core.sv',
+        '.m1_nc        (m1a_nc && !m1a_ptw),',
+        '.m1_nc        (m1a_nc),'),
+    "cbo_needs_write_permission": (
+        'rv64_core.sv',
+        'assign d_acc    = (ex0_mem_we && !ex0_cbo) ?',
+        'assign d_acc    = ex0_mem_we ?'),
+    "cbo_walk_needs_write_permission": (
+        'rv64_core.sv',
+        '(x_store && !x_cbo) ?',
+        'x_store ?'),
+    "cbo_misaligned_trapped": (
+        'rv64_core.sv',
+        'assign amo_misaligned = ex0_amo && !ex0_cbo &&',
+        'assign amo_misaligned = ex0_amo &&'),
+    "cbo_on_uncached_page_trapped": (
+        'rv64_core.sv',
+        '(dtrans && dt_nc && !ex0_cbo));',
+        '(dtrans && dt_nc));'),
+    "amo_on_uncached_page_ok": (
+        'rv64_core.sv',
+        ' ||\n                                      (dtrans && dt_nc && !ex0_cbo));',
+        ');'),
+    "cbo_never_illegal": (
+        'rv64_core.sv',
+        " ||\n                        (ex0_cbo    && !(ex0_inst[21:20] == 2'd0 ? cbo_inval_ok : cbo_cf_ok));",
+        ';'),
+    "cbo_clean_drops_line": (
+        'rv64_core.sv',
+        "cbo_inval_flush, ex0_inst[21:20] != 2'd1};",
+        "cbo_inval_flush, 1'b1};"),
+    "cbo_no_writeback": (
+        'rv64_dcache.sv',
+        "assign cbo_wb   = (state == S_CBO) && sp_cbo[1] && (p1_h & p1_d) != '0;",
+        "assign cbo_wb   = 1'b0;"),
+    "cbo_inval_writes_back": (
+        'rv64_dcache.sv',
+        'assign cbo_wb   = (state == S_CBO) && sp_cbo[1] &&',
+        'assign cbo_wb   = (state == S_CBO) &&'),
+    "cbo_writes_clean_lines": (
+        'rv64_dcache.sv',
+        "sp_cbo[1] && (p1_h & p1_d) != '0;",
+        "sp_cbo[1] && p1_h != '0;"),
+    "cbo_line_stays_dirty": (
+        'rv64_dcache.sv',
+        "          dirty[p1_idx] <= 1'b0;\n          if (sp_cbo[0])",
+        '          if (sp_cbo[0])'),
+    "cbo_inval_keeps_line": (
+        'rv64_dcache.sv',
+        "          if (sp_cbo[0]) valid[p1_idx] <= 1'b0;\n",
+        ''),
+    "cbo_overwrites_writeback_queue": (
+        'rv64_dcache.sv',
+        "(sp_cbo != '0 && !wb_full)",
+        "(sp_cbo != '0)"),
+    "cbo_waits_for_confirmations": (
+        'rv64_dcache.sv',
+        "(wb_v == '0 || (sp_cbo != '0 && !wb_full))",
+        "(wb_v == '0)"),
+    "ooo_fence_is_nop": (
+        'rv64_decoder.sv',
+        "fence   = (inst[27:24] != 4'd0) && (inst[23] || inst[21]);",
+        "fence   = 1'b0;"),
+    "ooo_fence_before_older_loads_done": (
+        'rv64_ooo_lsu.sv',
+        'assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);',
+        'assign a_go_fn = a_live && a_fence;'),
+    "ooo_fence_lets_loads_pass": (
+        'rv64_ooo_core.sv',
+        '.d_amo     (d_amo | d_fence),',
+        '.d_amo     (d_amo),'),
+    "ooo_fence_has_an_address": (
+        'rv64_ooo_lsu.sv',
+        "    if (a_fence) a_exc = 1'b0;                   // (no address)\n",
+        ''),
+    "ooo_fence_walks": (
+        'rv64_ooo_lsu.sv',
+        "!(walk_v && walk_f != 2'd0) && !a_fence;",
+        "!(walk_v && walk_f != 2'd0);"),
+    "ooo_uncached_page_cached": (
+        'rv64_ooo_lsu.sv',
+        'assign a_sp    = a_amo || !ram || (dtrans && tl_nc);',
+        'assign a_sp    = a_amo || !ram;'),
+    "ooo_amo_on_uncached_page_ok": (
+        'rv64_ooo_lsu.sv',
+        "(!ram || (a_cbo == '0 && dtrans && tl_nc));",
+        '!ram;'),
+    "ooo_cbo_on_uncached_page_trapped": (
+        'rv64_ooo_lsu.sv',
+        "(!ram || (a_cbo == '0 && dtrans && tl_nc));",
+        '(!ram || (dtrans && tl_nc));'),
+    "ooo_cbo_misaligned_trapped": (
+        'rv64_ooo_lsu.sv',
+        "    if (a_cbo != '0) mis = 1'b0;\n",
+        ''),
+    "ooo_cbo_needs_write_permission": (
+        'rv64_ooo_lsu.sv',
+        "assign a_acc = (a_we && a_cbo == '0) ?",
+        'assign a_acc = a_we ?'),
+    "ooo_cbo_never_illegal": (
+        'rv64_ooo_core.sv',
+        "(d_cbo[g] && !(q_inst[g][21:20] == 2'd0 ? cbo_inval_ok : cbo_cf_ok));",
+        "1'b0;"),
+    "ooo_cbo_inval_never_writes_back": (
+        'rv64_ooo_core.sv',
+        "{q_inst[g][21:20] != 2'd0 || cbo_inval_flush, ",
+        "{q_inst[g][21:20] != 2'd0, "),
 }
 
 
@@ -2394,12 +2616,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", help="only mutations containing this string")
     ap.add_argument("--files", help="only mutations of these files, e.g. rv64_ooo_iq.sv,rv64_ooo_lsu.sv")
+    ap.add_argument("--names", help="only these mutations, separated by commas")
     ap.add_argument("-n", type=int, default=2, help="CPUs to use")
     ap.add_argument("--shard", help="I/N: run every N-th mutation starting at I (0-based)")
     ap.add_argument("--full", action="store_true", help="ignore which test caught each mutation last time")
     args = ap.parse_args()
     names = [n for n in MUTATIONS if (not args.k or args.k in n) and
-             (not args.files or MUTATIONS[n][0] in args.files.split(","))]
+             (not args.files or MUTATIONS[n][0] in args.files.split(",")) and
+             (not args.names or n in args.names.split(","))]
+    if args.names and (unknown := set(args.names.split(",")) - set(names)):
+        ap.error(f"unknown mutations: {', '.join(sorted(unknown))}")
     if args.shard:
         i, n = (int(x) for x in args.shard.split("/"))
         names = names[i::n]

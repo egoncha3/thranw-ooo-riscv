@@ -17,10 +17,13 @@
 // Atomics, uncached accesses and FENCE.I run alone: they wait in M2 until
 // the store buffer and the LMQ are empty, and hold the pipe until done. So
 // device accesses stay in program order with all earlier memory accesses.
-// FENCE needs nothing beyond that on a single hart.
+// So do CBOs, and all accesses to pages that are not cached (m1_nc). FENCE
+// (before loads) waits in M2 until the LMQ is empty: the loads behind it then
+// read memory later than the ones before it. (Not in M1: a load that missed
+// only gives its result once it has left M2.)
 
 module rv64_dmem #(
-  parameter int SB_DEPTH = 4,                    // power of two
+  parameter int SB_DEPTH = 8,                    // power of two
   parameter int LMQ      = 4,                    // loads waiting for a refill
   parameter int MSHRS    = 2,
   parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
@@ -39,7 +42,10 @@ module rv64_dmem #(
   input  logic [63:0]   m1_wdata,                // already in byte lanes
   input  logic [7:0]    m1_be,                   // bytes accessed (loads too)
   input  logic          m1_flush,                // FENCE.I
+  input  logic          m1_fence,                // FENCE that later loads wait for
+  input  logic          m1_nc,                   // RAM, but not through the cache
   input  logic          m1_amo,
+  input  logic [1:0]    m1_cbo,                  // (with m1_amo) {write back, invalidate}
   input  logic [4:0]    m1_amo_op,
   input  logic          m1_amo_d,
   output logic          lk_retry,                // the load looking up now is in M2, not M1
@@ -81,6 +87,7 @@ module rv64_dmem #(
   output logic [7:0]             wr_strb,
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
+  input  logic                   wr_sent,
   input  logic                   wr_ack
 );
 
@@ -93,21 +100,23 @@ module rv64_dmem #(
 
   // ---------------------------------------------------- classify the M1 access
   logic m1_cacheable, m1_sp, m1_ld, m1_st;
-  assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF);
+  assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF) && !m1_nc;
   assign m1_sp = m1_flush || (m1_req && (m1_amo || !m1_cacheable));
   assign m1_ld = m1_req && !m1_flush && !m1_sp && !m1_we;
   assign m1_st = m1_req && !m1_flush && !m1_sp &&  m1_we;
 
   // ------------------------------------------------------------ M2 registers
   logic            m2_retry;                     // load: look up again
-  logic            m2_sp, m2_sp_done, m2_flush, m2_we, m2_amo, m2_amo_d;
+  logic            m2_sp, m2_sp_done, m2_flush, m2_we, m2_amo, m2_amo_d, m2_fence;
   logic [4:0]      m2_amo_op;
+  logic [1:0]      m2_cbo;
   logic [31:0]     m2_addr;
   logic [63:0]     m2_wdata;
   logic [7:0]      m2_be;
 
   logic sb_full;
-  assign stall = m2_retry || (m2_sp && !m2_sp_done) || (m1_st && sb_full);
+  logic [LMQ-1:0] q_v;                           // load-miss queue entries in use
+  assign stall = m2_retry || (m2_sp && !m2_sp_done) || (m1_st && sb_full) || (m2_fence && q_v != '0);
 
   // ============================================================ store buffer
   logic [SB_DEPTH-1:0][28:0] sb_addr;            // [31:3]
@@ -139,6 +148,27 @@ module rv64_dmem #(
       if (sb_pop) sb_head <= sb_head + 1'b1;
       sb_cnt <= sb_cnt + (SW+1)'(sb_push) - (SW+1)'(sb_pop);
     end
+  end
+
+  // Refills for the stores behind the head: the first pf_n entries (the head and
+  // at least itself) need nothing more
+  logic [SW:0]   pf_n;
+  logic [SW-1:0] pf_ix;
+  logic          pf_done;
+  logic [28:0]   hd_addr, pf_addr;
+  assign pf_ix = sb_head + pf_n[SW-1:0];
+  always_comb begin
+    hd_addr = '0;
+    pf_addr = '0;
+    for (int i = 0; i < SB_DEPTH; i++) begin
+      if (sb_head == SW'(i)) hd_addr = sb_addr[i];
+      if (pf_ix == SW'(i))   pf_addr = sb_addr[i];
+    end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                                pf_n <= (SW+1)'(1);
+    else if (pf_done)                          pf_n <= pf_n + 1'b1;   // (never with sb_pop)
+    else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;
   end
 
   // ============================================================= load lookup
@@ -183,7 +213,7 @@ module rv64_dmem #(
   assign lk_retry     = m2_retry;
 
   // ========================================================= load-miss queue
-  logic [LMQ-1:0]           q_v, q_got;
+  logic [LMQ-1:0]           q_got;
   logic [LMQ-1:0][MW-1:0]   q_mshr;
   logic [LMQ-1:0][1:0]      q_beat;
   logic [LMQ-1:0][7:0]      q_mask;
@@ -254,10 +284,12 @@ module rv64_dmem #(
       m2_lid       <= '0;
       m2_sp        <= 1'b0;
       m2_sp_done   <= 1'b0;
+      m2_fence     <= 1'b0;
       m2_flush     <= 1'b0;
       m2_we        <= 1'b0;
       m2_amo       <= 1'b0;
       m2_amo_op    <= 5'b0;
+      m2_cbo       <= 2'b0;
       m2_amo_d     <= 1'b0;
       m2_addr      <= 32'b0;
       m2_wdata     <= 64'b0;
@@ -269,10 +301,12 @@ module rv64_dmem #(
       if (!stall) begin
         m2_sp        <= m1_sp;
         m2_sp_done   <= 1'b0;
+        m2_fence     <= m1_fence;
         m2_flush     <= m1_flush;
         m2_we        <= m1_we;
         m2_amo       <= m1_amo;
         m2_amo_op    <= m1_amo_op;
+        m2_cbo       <= m1_amo ? m1_cbo : 2'b0;
         m2_amo_d     <= m1_amo_d;
         m2_addr      <= m1_addr;
         m2_wdata     <= m1_wdata;
@@ -307,10 +341,13 @@ module rv64_dmem #(
     .ld_wait    (dc_wait),
     .ld_mshr    (dc_mshr),
     .st_req     (sb_cnt != '0),
-    .st_addr    ({sb_addr[sb_head], 3'b0}),
+    .st_addr    ({hd_addr, 3'b0}),
     .st_data    (sb_data[sb_head]),
     .st_be      (sb_be[sb_head]),
     .st_ack     (sb_pop),
+    .pf_req     (pf_n < sb_cnt),
+    .pf_addr    ({pf_addr, 3'b0}),
+    .pf_done    (pf_done),
     .fill_valid (fill_valid),
     .fill_mshr  (fill_mshr),
     .fill_beat  (fill_beat),
@@ -318,6 +355,7 @@ module rv64_dmem #(
     .sp_req     (sp_req),
     .sp_flush   (m2_flush),
     .sp_amo     (m2_amo),
+    .sp_cbo     (m2_cbo),
     .sp_we      (m2_we),
     .sp_addr    (m2_addr),
     .sp_wdata   (m2_wdata),
@@ -344,6 +382,7 @@ module rv64_dmem #(
     .wr_strb    (wr_strb),
     .wr_beat    (wr_beat),
     .wr_data    (wr_data),
+    .wr_sent    (wr_sent),
     .wr_ack     (wr_ack)
   );
 

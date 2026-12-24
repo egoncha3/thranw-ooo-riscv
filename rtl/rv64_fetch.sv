@@ -43,7 +43,9 @@
 // parcel instead of data and stops until the next redirect. The aligner
 // turns it into an instruction for EX (mtval = that parcel's address, which
 // for a 32-bit instruction can be its second half). Kinds:
-//   1  access fault (untranslated address above 4 GiB)
+//   1  access fault: the physical address isn't in cacheable RAM. Nothing is
+//      read there: wrong paths lead anywhere, and reading a device can change
+//      it. (The I$ prefetches only within the page of an allowed fetch)
 //   2  page fault (non-canonical pc, or the I-TLB entry forbids the fetch)
 //   3  I-TLB miss: EX runs the page-table walk, then either refetches from
 //      the instruction's pc (I-TLB filled) or raises the walk's fault
@@ -188,6 +190,9 @@ module rv64_fetch
   logic        itlb_hit, it_r, it_w, it_x, it_u, it_d;
   logic [19:0] itlb_ppn;
 
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic it_nc;                                    // (the I$ caches such pages all the same: FENCE.I)
+  /* verilator lint_on UNUSEDSIGNAL */
   rv64_tlb #(.ENTRIES(8)) u_itlb (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -195,18 +200,19 @@ module rv64_fetch
     .vpn        (pc[38:12]),
     .hit        (itlb_hit),
     .ppn        (itlb_ppn),
-    .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d),
+    .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d), .nc (it_nc),
     .fill       (itlb_fill),
     .fill_vpn   (itlb_fill_vpn),
     .fill_level (itlb_fill_level),
     .fill_ppn   (itlb_fill_ppn),
     .fill_r (itlb_fill_perm[0]), .fill_w (itlb_fill_perm[1]), .fill_x (itlb_fill_perm[2]),
-    .fill_u (itlb_fill_perm[3]), .fill_d (itlb_fill_perm[4])
+    .fill_u (itlb_fill_perm[3]), .fill_d (itlb_fill_perm[4]), .fill_nc (1'b0)
   );
 
   logic        canonical, it_ok;
   logic [1:0]  f_fault;
   logic [31:0] f_paddr;
+  logic        f_ram;                             // cacheable RAM, as for data (rv64_dmem)
   assign canonical = (pc[63:38] == {26{pc[38]}});
   // (package constants go through signals, not port expressions: Icarus)
   logic [1:0] acc_x;
@@ -215,13 +221,15 @@ module rv64_fetch
                         .r (it_r), .w (it_w), .x (it_x), .u (it_u), .a (1'b1), .d (it_d),
                         .ok (it_ok));
   always_comb begin
-    if (!itrans)        f_fault = (pc[63:32] != 32'b0) ? 2'd1 : 2'd0;
+    if (!itrans)        f_fault = (pc[63:32] != 32'b0 || !f_ram) ? 2'd1 : 2'd0;
     else if (!canonical) f_fault = 2'd2;
     else if (!itlb_hit) f_fault = 2'd3;
     else if (!it_ok)    f_fault = 2'd2;
+    else if (!f_ram)    f_fault = 2'd1;
     else                f_fault = 2'd0;
   end
   assign f_paddr = itrans ? {itlb_ppn, pc[11:0]} : pc[31:0];
+  assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);
 
   rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF)) u_icache (
     .clk        (clk),

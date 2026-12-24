@@ -7,7 +7,7 @@ One RISC-V machine with two interchangeable cores:
 | Issue | dual, in order; lane 1 is ALU only | 2 dispatched, up to 3 issued, 2 committed per cycle |
 | Window | - | 32-entry reorder buffer (`ROB`), 32 + ROB physical registers, 16-entry issue queue |
 | Branches | 1 unresolved | 8 unresolved, recovery in one cycle from any |
-| Memory | store buffer, hits under 2 misses | store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
+| Memory | store buffer, hits under 4 misses | store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
 
 Both have:
 - RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
@@ -16,6 +16,8 @@ Both have:
 - Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages)
   and a hardware page-table walker; A/D bits are managed by software
   (Svade-style page faults)
+- cache control for devices that access memory themselves: Zicbom (`cbo.clean`, `cbo.flush`,
+  `cbo.inval`) and uncached pages (Svpbmt)
 - CLINT timer, software and external interrupts; a PLIC and a 16550-compatible UART
 - **boots Linux** in simulation, on both cores, and runs Ubuntu 24.04's own programs
   ([linux/README.md](linux/README.md))
@@ -40,7 +42,7 @@ MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
-make mutation          # inject 542 realistic bugs, check every one is caught
+make mutation          # inject 600 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -74,10 +76,11 @@ instruction is compared with the reference ISS (see Verification).
 
 | Test group | Tests | Result (both cores) |
 |---|---:|---|
-| Unit (ALU incl. W/B forms, both register files, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive with and without FP, FPU, FP divide / square root, branch predictor, UART and PLIC vs models) | 15 | pass |
+| Unit (ALU incl. W/B forms, both register files, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive with and without FP, FPU, FP divide / square root, branch predictor, bus unit, UART and PLIC vs models) | 16 | pass |
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings with and without FP, expansion) | 3 | pass |
 | Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
 | Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
+| Jumps to devices and the end of RAM, in M mode and through Sv39 pages of every size: access faults, never a read | 2 | pass |
 | Interrupt programs, UART and PLIC | 5 | pass |
 | Swept corner cases: an interrupt in every cycle around a wrongly predicted jump (6 kinds) and around atomic / device accesses (2); a branch resolving in every cycle of a wrong-path page walk (3) | 11 | pass |
 | Random programs vs reference ISS (incl. cache misses, AMOs, LR/SC, explicit RVC) | 40 | pass |
@@ -85,14 +88,15 @@ instruction is compared with the reference ISS (see Verification).
 | Random programs in S or U mode under Sv39 (4 KiB or 2 MiB pages, faulting aliases, SFENCE.VMA, SUM/MXR), with and without interrupts | 24 | pass |
 | Memory stress: random loads, stores and atomics of every size to 12 lines of two cache sets, on fast and slow memories | 18 | pass |
 | Memory order: random loads, stores and atomics to overlapping locations, with late addresses and data | 18 | pass |
-| Memory corner cases (every one must occur), hit under miss, store miss | 3 | pass |
+| Memory corner cases (every one must occur), hit under miss, store misses | 4 | pass |
 | Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch, instruction page walks) | 22 | pass |
 | Cache checks: capacity, replacement, prefetch | 5 | pass |
+| Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost | 29 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
-| Out-of-order core only: timing, 12 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 31 | pass |
+| Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
-| FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 34 | pass |
+| FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 35 | pass |
 | Random programs with FP: plain, paged, with interrupts | 80 | pass |
 | FP in each core's pipeline: late results, wrong paths, the shared write port, timing | 6 in-order, 8 out-of-order | pass |
 | C benchmarks (2 ISAs × 2 memory latencies, branch-heavy kernels, and memory kernels on a slow memory; checksums + instruction counts vs ISS) | 6 | pass |
@@ -101,7 +105,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 542/542 bugs caught (139 in the out-of-order modules) | |
+| Mutation check | 600/600 bugs caught (152 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -166,27 +170,30 @@ Real programs: the first 45 million instructions of an Ubuntu 24.04 session (ker
 | **16 KiB, 4-way, I$ prefetches 2 lines** | **68.2** | **59.8** |
 | the same without prefetch | 80.1 | |
 | the same, 1 line ahead | 70.0 | |
+| + four write-backs in flight | 67.3 | 55.1 |
+| + refills started early for waiting stores | 65.1 | **50.9** |
+| + store buffer of 8 entries instead of 4 (in-order core) | **61.6** | |
 
-The I$ made most of the difference: 64 misses per 1000 instructions before, 4.5 now.
-What is left, in order (first 60 million): 18% of the cycles nothing is fetched, 18% the memory pipe stalls, 15%
-wait for a missed load.
+The I$ made most of the difference: 64 misses per 1000 instructions with 4 KiB, 4.5 now.
+What is left, in order: 18% of the cycles nothing is fetched, 16% wait for a missed load, 8% the
+memory pipe stalls.
 
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
-30 cycles before each read reaches the bus):
+30 cycles before each read reaches the bus). "Before": 16 KiB caches, but one write-back at a time
+and a refill for a store only when it is its turn:
 
-| Kernel | In-order | with 4 KiB caches | Out-of-order | with 4 KiB caches |
+| Kernel | In-order | before | Out-of-order | before |
 |---|---:|---:|---:|---:|
-| triad | 38557 | 38626 | 23139 | 23208 |
-| copy | 25766 | 25774 | 21068 | 21194 |
-| stride | 43623 | 43698 | 19071 | 23259 |
-| chase | 35231 | 38447 | 36125 | 39407 |
-| update | 42234 | 46946 | 19709 | 34087 |
-| histogram | 35082 | 35148 | 23833 | 23920 |
-| scatter | 90814 | 93687 | 90428 | 93368 |
+| triad | 33419 | 38557 | 24160 | 23139 |
+| copy | 25764 | 25766 | 16265 | 21068 |
+| stride | 42572 | 43623 | 19071 | 19071 |
+| chase | 35231 | 35231 | 36125 | 36125 |
+| update | 42197 | 42234 | 14391 | 19709 |
+| histogram | 35082 | 35082 | 23833 | 23833 |
+| scatter | 31992 | 90814 | 26958 | 90428 |
 
-The kernels start with a clean D$. A bigger cache can also hold more modified lines, and they are
-written back one at a time: right after the arrays were filled, `triad` took 11% (27% out of
-order) longer than with 4 KiB. For the same reason a `FENCE.I` can take 20,000 cycles here.
+The kernels start with a clean D$. `triad` got 4% slower out of order: early refills for its stores
+take MSHRs that its loads could use.
 
 - The in-order core gains nothing on cached code from the new memory pipe,
   and loses nothing either; it's 1.1-2.6x faster when loads and stores miss.
@@ -195,7 +202,7 @@ order) longer than with 4 KiB. For the same reason a `FENCE.I` can take 20,000 c
   mispredicted branches; chase is one long chain
   of dependent misses that nothing can hide. histogram and scatter compute
   store addresses from loaded values: histogram gains from loads that run ahead
-  of such stores, scatter is limited by its stores, which all miss.
+  of such stores; scatter's stores all miss, and depend on early refills.
 - `docs/ooo.md` breaks down where the out-of-order core's cycles go.
 - TLB hits add no cycles. A D-TLB miss costs a walk: up to 3 PTE reads
   through the D$, each a few cycles on a hit. An I-TLB miss costs the walk
@@ -250,6 +257,9 @@ order) longer than with 4 KiB. For the same reason a `FENCE.I` can take 20,000 c
   raises an access fault, a page fault, or (I-TLB miss) starts a walk.
   `xtval` is the faulting parcel's address, which for a 32-bit instruction
   can be its second half.
+  Only cacheable RAM can be executed. Any other physical address, also behind
+  a valid translation, is an access fault and never reaches the bus: a wrong
+  path can lead anywhere, and reading a device register can change it.
 
 ### Issue (asymmetric dual issue)
 - **Lane 0** executes everything. **Lane 1** executes ALU work only: OP,
@@ -345,7 +355,7 @@ instruction is known. All tables are LUT-RAM (read in the same cycle).
 - **D-TLB** (in EX, with its own address adder): same structure. EX is the commit
   point, so page faults are precise like every other exception, and M1/M2
   and the D$ only see physical addresses.
-- Entries keep R/W/X/U/D and are rechecked on every access (privilege, SUM
+- Entries keep R/W/X/U/D and whether the page is cached, and are rechecked on every access (privilege, SUM
   and MXR can change without SFENCE.VMA). SFENCE.VMA and `satp` writes flush
   both TLBs and refetch.
 - **Page-table walker** (`rv64_ptw.sv`): runs for a D-TLB miss in EX, or for
@@ -355,7 +365,8 @@ instruction is known. All tables are LUT-RAM (read in the same cycle).
   and ID waits during a walk, so interrupts wait for it to finish. A load or store is
   fetched again while its walk runs, a fetch miss after it.
 - **Faults:** page fault for a non-canonical address, V = 0, W without R,
-  bits 63:54 set (no Svnapot/Svpbmt), a non-leaf with D/A/U set, a
+  bits 63 or 60:54 set (no Svnapot), a memory type (bits 62:61) that is reserved, in a
+  non-leaf or with `menvcfg.PBMTE` = 0, a non-leaf with D/A/U set, a
   misaligned superpage, a permission failure, or **A = 0 / D = 0 on a write**
   (no hardware A/D update: software sets them, as Linux and riscv-tests'
   `vm.c` do). Access fault for a PTE outside cacheable RAM or a leaf beyond
@@ -367,11 +378,14 @@ the cache itself.
 
 - **D$:** 16 KiB, 4-way, 32-byte lines, tree pseudo-LRU (`rv64_plru.sv`), write-back + write-allocate,
   one bank per doubleword of the line. It has separate ports for loads,
-  stores, refills and special operations, `MSHRS` misses in flight (2 here,
-  4 in the out-of-order core) and a one-line write-back buffer.
-- **Stores** leave the pipe into a 4-entry **store buffer** and enter the D$
+  stores, refills and special operations, `MSHRS` misses in flight (4) and a
+  **write-back queue** of four lines: a modified line that gets replaced waits there until
+  memory has confirmed it, and a miss to that line waits as long.
+- **Stores** leave the pipe into an 8-entry **store buffer** and enter the D$
   from there, in order. A load compares with every entry and takes each byte
   from the youngest store that has it, the rest from the cache.
+  While the oldest store waits for its line, the D$ looks up the ones behind it every
+  other cycle and starts their refills.
 - **Loads** look up D$ and store buffer in M1.
   - *hit:* data in M2, as before
   - *miss:* the load leaves the pipe and waits in a 4-entry **load-miss
@@ -385,7 +399,11 @@ the cache itself.
   arrives. A miss whose way to replace is itself being refilled waits.
 - **Special operations** wait for the store buffer to drain and run alone:
   - *atomics:* refill first on a miss, then one read-modify-write cycle
-  - *uncached:* CLINT and `0xF…` single-beat accesses, strictly in order
+  - *uncached:* CLINT, `0xF…` and pages of type NC or IO (Svpbmt; no difference between
+    the two): single-beat accesses, strictly in order
+  - *`cbo.clean`, `cbo.flush`, `cbo.inval`:* one lookup. A modified line goes to the write-back
+    queue, and the instruction is done without waiting for memory: about 12 cycles per
+    line when cleaning a buffer. The next device access waits until memory has confirmed it all
   - *FENCE.I:* clean every dirty line (one cycle per set, and a write-back per dirty line)
 - **A extension:**
   - LR sets a reservation. SC succeeds only with a valid reservation for its
@@ -395,10 +413,19 @@ the cache itself.
     traps with cause 4 (LR) / 6 (SC/AMO). An uncached one traps with an
     access fault, cause 5 / 7. LR translates as a load (page fault 13), SC
     and AMOs as stores (15), SC even when it is going to fail.
-- **Ordering:** `FENCE`, `aq` and `rl` need nothing here. There is one hart,
-  uncached accesses are strictly ordered among themselves, and nothing else
-  masters the bus. A second master (DMA) would need `FENCE` to drain the
-  store buffer.
+- **Devices that access memory** don't go through the caches, and the caches don't notice them.
+  Software cleans a buffer before a device reads it. Before a device writes one, software
+  invalidates or flushes it, and once more afterwards if a load (also one on a wrong path) may have
+  brought a line back meanwhile. Or it maps the buffer as uncached. Linux does all this in its DMA functions
+  (`linux/copytest.c`).
+  - `cbo.*` works on the 32-byte line of any address in RAM, however the page is mapped, and
+    needs the permission to read it. Faults are those of a store (15, 7).
+  - Atomics on an uncached page: access fault. Instruction fetch ignores the type: FENCE.I.
+- **Ordering:** `FENCE` holds back later loads (if its successor set has R or I) until all
+  older loads have their data, so a program that waited for a device then sees what the
+  device wrote. Nothing else has to wait. Uncached accesses, `cbo.*` and atomics wait for everything older
+  and hold everything younger, so `aq` and `rl` need nothing. A store to the cache
+  is not visible to anyone else before a `cbo.*` or an eviction.
 
 ### I-cache, bus
 - **I$:** 16 KiB, 4-way, 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
@@ -412,7 +439,8 @@ the cache itself.
 - **BIU:** one AXI4 master port with independent reads and writes:
   - reads: AXI IDs 0-3 are the D$'s misses, 8-11 the I$'s, 15 uncached. All can
     be in flight together and their data may interleave.
-  - writes: one at a time, a 4-beat line or a single beat with byte strobes
+  - writes: a 4-beat line or a single beat with byte strobes, sent one after the other without
+    waiting for the responses, all with ID 0
 - The SoC has a 1→3 AXI interconnect: RAM, CLINT, test I/O.
 
 ### M extension and interrupts
@@ -443,7 +471,7 @@ the cache itself.
 | `mepc` `mcause` `mtval` `mscratch`, `sepc` `scause` `stval` `sscratch` | read/write (`xepc[0]` = 0) |
 | `satp` | Bare or Sv39, ASID read-only 0; other modes ignored |
 | `mcounteren` `scounteren` | gate `cycle`/`time`/`instret`/`hpmcounter*` below M |
-| `menvcfg` `senvcfg` | read-only 0 |
+| `menvcfg` `senvcfg` | CBIE, CBCFE (who may use `cbo.*`; CBIE = 2 becomes 0), FIOM (no effect: `FENCE` orders devices and memory alike); PBMTE in `menvcfg`; the rest 0 |
 | `mcycle` `minstret` `mcountinhibit` | 64-bit; a CSR write overrides the writer's own increment |
 | `mhpmcounter3` | branch mispredictions (incl. refetches) |
 | `mhpmcounter4` / `mhpmcounter5` | I-cache / D-cache misses (the D$ count includes PTE reads) |
@@ -459,7 +487,7 @@ in U and in S with TSR; MRET below M.
 
 | Cause | code | `xtval` |
 |---|---|---|
-| Instruction access fault (untranslated `pc` ≥ 4 GiB, PTE / leaf outside memory) | 1 | address of the faulting parcel |
+| Instruction access fault (physical address not in RAM, untranslated `pc` ≥ 4 GiB, PTE outside RAM) | 1 | address of the faulting parcel |
 | Illegal instruction | 2 | instruction bits (16-bit ones zero-extended) |
 | Breakpoint (EBREAK, C.EBREAK) | 3 | PC |
 | Load / store-AMO address misaligned | 4 / 6 | address |
@@ -495,7 +523,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_uart.sv`, `rv64_plic.sv` | 16550-compatible UART (registers and FIFOs), interrupt controller |
 | `linux/` | builds and boots Linux on the simulated SoC |
 | `rtl/rv64_axi_mem_sim.sv` | simulation RAM: random latency (`+mem_maxlat`, `+mem_minlat`, `+mem_seed`), 4 overlapping reads |
-| `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule |
+| `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule, or fetches from anything but RAM |
 | `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS` parameters) |
 | `docs/ooo.md` | design of the out-of-order core |
 | `docs/HANDOFF.md`, `CLAUDE.md` | setup, status, lessons, next steps; working notes for Claude Code |
@@ -512,6 +540,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `0xF000_0008` | W | SIGOUT (low word): each word written is streamed to the testbench |
 | `0xF000_0010` | W | IRQACK: tells the testbench's interrupt source to drop `ext_irq` |
 | `0xF000_1000` + 8 r | RW | UART register r (low byte), 16550 layout |
+| `0xF000_2000` | RW | a device that copies memory behind the caches: +0 from, +8 to, +16 how many doublewords (starts it), +24 a read that is answered when it is done |
 | `0xF400_0000` ... | RW | PLIC, standard layout, 32-bit accesses. Source 1 is the UART; context 0 is M, 1 is S |
 
 Physical addresses are 32 bits.
@@ -677,11 +706,12 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 542 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 600 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
 some files, `--shard I/N` splits it over several machines. New in v7:
+- **fetch:** from devices, with and without translation
 - **I$:** blocks used before they arrive, two refills in one set, an invalidation lost during a refill
 - **memory pipe:** forwarding order and bytes, queue overflows, atomics
   passing stores, refill/victim races, late writes and the scoreboard
@@ -716,8 +746,7 @@ From v6:
 ## Limitations / possible next steps
 
 * Linux boots in simulation (`linux/README.md`). Missing for more: storage and network
-  devices, and caches that notice what a device writes (`FENCE` does nothing yet, as there
-  is no other bus master); for speed Sstc and hardware A/D updates (Svadu).
+  devices; for speed Sstc and hardware A/D updates (Svadu). No `cbo.zero` (Zicboz).
 * Floating point: one operation at a time issues, divide and square root are iterative (two
   bits per cycle), and nothing is forwarded from inside the FP pipe.
 * 0 PMP entries (OpenSBI works without them, but warns); no ASIDs; no

@@ -47,6 +47,7 @@ module rv64_axi_regs (
   output logic        reg_re,
   output logic [63:0] reg_wdata,
   output logic [7:0]  reg_be,
+  input  logic        reg_wait,          // the register read isn't ready yet
   input  logic [63:0] reg_rdata
 );
 
@@ -65,7 +66,7 @@ module rv64_axi_regs (
   logic [7:0]  r_left, r_be;
 
   assign s_arready = !r_active;
-  assign s_rvalid  = r_active && !do_write;   // register port busy with a write
+  assign s_rvalid  = r_active && !do_write && !reg_wait;   // (do_write: port busy with a write)
   assign s_rresp   = 2'b00;
   assign s_rlast   = (r_left == 8'd0);
 
@@ -113,7 +114,7 @@ module rv64_axi_regs (
                     (s_arsize == 3'd1) ? 8'h03 << {s_araddr[2:1], 1'b0} :
                     (s_arsize == 3'd2) ? (s_araddr[2] ? 8'hF0 : 8'h0F) : 8'hFF;
         s_rid    <= s_arid;
-      end else if (r_active && s_rready && !do_write) begin
+      end else if (s_rvalid && s_rready) begin
         r_addr <= r_addr + 32'd8;
         r_left <= r_left - 8'd1;
         if (r_left == 8'd0) r_active <= 1'b0;

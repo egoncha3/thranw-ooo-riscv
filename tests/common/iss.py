@@ -49,6 +49,7 @@ TOHOST = 0xF000_0000                                 # low word of doubleword 0
 SIGOUT = 0xF000_0008                                 # low word of doubleword 1
 IRQACK = 0xF000_0010
 UART = 0xF000_1000                                   # 8 registers, 8 bytes apart
+DMA = 0xF000_2000                                     # the copying device
 PLIC = 0xF400_0000                                   # 64 MiB; source 1 is the UART
 MISA = (2 << 62) | 0x141107                          # MXL=2, I, M, A, B, C, S, U
 MISA_FD = 1 << 5 | 1 << 3                            # F, D (fpu=True)
@@ -556,6 +557,10 @@ class RV64:
         self.mip_sw = 0                               # SSIP / STIP / SEIP
         self.mcounteren = 0
         self.scounteren = 0
+        self.menvcfg = 0
+        self.senvcfg = 0
+        self.nc = False                               # last data translation: page not cached
+        self.dma = [0, 0]                             # the copying device: from, to
         self.stvec = 0
         self.sepc = 0
         self.scause = 0
@@ -607,7 +612,7 @@ class RV64:
 
     @staticmethod
     def _is_cacheable(addr: int) -> bool:
-        """Cacheable RAM: atomics and page-table walks are allowed only here."""
+        """Cacheable RAM: fetches, atomics and page-table walks are allowed only here."""
         return not addr >> PA_BITS and bool(addr >> 31) and (addr >> 28) != 0xF
 
     def translate(self, vaddr: int, access: str) -> int:
@@ -616,6 +621,7 @@ class RV64:
         applies to data) is below M; otherwise an address beyond the
         physical address space is an access fault. A/D bits are never
         written: A = 0, or D = 0 on a write, is a page fault (Svade)."""
+        self.nc = False
         priv = self.priv
         if access != "x" and self.mstatus & MS_MPRV:
             priv = (self.mstatus >> MS_MPP_SHIFT) & 3
@@ -635,7 +641,10 @@ class RV64:
             v, rr, ww, xx, uu = (pte & 1, pte >> 1 & 1, pte >> 2 & 1, pte >> 3 & 1, pte >> 4 & 1)
             aa, dd = pte >> 6 & 1, pte >> 7 & 1
             ppn = (pte >> 10) & SATP_PPN
-            if pte >> 54 or not v or (ww and not rr):
+            mtype = pte >> 61 & 3                     # Svpbmt: 0 as is, 1 NC, 2 IO
+            if pte >> 54 & ~0x180 or not v or (ww and not rr):
+                raise page_fault
+            if mtype and (mtype == 3 or not self.menvcfg >> 62 & 1 or not (rr or xx)):
                 raise page_fault
             if not (rr or xx):                        # pointer to the next level
                 if dd or aa or uu:
@@ -656,6 +665,7 @@ class RV64:
             pa = (ppn << 12) | (vaddr & ((1 << (12 + span)) - 1))
             if pa >> PA_BITS:
                 raise Trap(ACCESS_CAUSE[access], vaddr)
+            self.nc = mtype != 0
             return pa
         raise page_fault
 
@@ -693,6 +703,12 @@ class RV64:
                 self.plic.write(addr & 0x3FF_FFFF, value & MASK32)
             elif addr >> 6 == UART >> 6 and not addr & 7:
                 self.uart.write(addr >> 3 & 7, value & 0xFF)
+            elif addr in (DMA, DMA + 8):
+                self.dma[addr >> 3 & 1] = value & MASK32
+            elif addr == DMA + 16:                    # done at once: programs wait before they look
+                src, dst = (x & self.ram_mask for x in self.dma)
+                for i in range(0, 8 * (value & 0xFFFF), 8):
+                    self.ram[dst + i:dst + i + 8] = self.ram[src + i:src + i + 8]
             return
         a = addr & self.ram_mask
         self.ram[a:a + size] = value.to_bytes(size, "little")
@@ -707,7 +723,12 @@ class RV64:
         self.pstore(self._st[0], size, value)
 
     def fetch16(self, vaddr: int) -> int:
-        return self.pload(self.translate(vaddr, "x"), 2)
+        """One parcel. Only from RAM: anywhere else, also behind a valid translation,
+        is an access fault."""
+        pa = self.translate(vaddr, "x")
+        if not self._is_cacheable(pa):
+            raise Trap(CAUSE_FETCH_ACCESS, vaddr)
+        return self.pload(pa, 2)
 
     # -------------------------------------------------------------------- CSRs
     @staticmethod
@@ -759,6 +780,10 @@ class RV64:
             return self.mcounteren
         if a == 0x106:
             return self.scounteren
+        if a == 0x30A:
+            return self.menvcfg
+        if a == 0x10A:
+            return self.senvcfg
         if a == 0x104:
             return self.mie & self.mideleg
         if a == 0x144:
@@ -822,6 +847,13 @@ class RV64:
             self.mcounteren = v & MASK32
         elif a == 0x106:
             self.scounteren = v & MASK32
+        elif a in (0x30A, 0x10A):                     # FIOM, CBIE (2 is reserved: 0), CBCFE; PBMTE
+            v &= 0x71 | (1 << 62 if a == 0x30A else 0)
+            v = v & ~0x30 if v >> 4 & 3 == 2 else v
+            if a == 0x30A:
+                self.menvcfg = v
+            else:
+                self.senvcfg = v
         elif a == 0x344:
             self.mip_sw = v & MIP_SW
         elif a == 0x104:
@@ -1164,7 +1196,7 @@ class RV64:
             # even when it is going to fail)
             pa = self.translate(addr, "r" if is_lr else "w")
             # atomics are supported in cacheable RAM only
-            if not self._is_cacheable(pa):
+            if not self._is_cacheable(pa) or self.nc:
                 raise Trap(CAUSE_LOAD_ACCESS if is_lr else CAUSE_STORE_ACCESS, addr)
             old = self.pload(pa, size)
             val = b & ((1 << bits) - 1)
@@ -1183,9 +1215,25 @@ class RV64:
                 self.pstore(pa, size, new)
                 self._st = (pa, size, new)
                 result = sext(old, bits)
-        elif opcode == 0b0001111:                     # FENCE / FENCE.I
-            if f3 not in (0, 1):
+        elif opcode == 0b0001111:                     # FENCE / FENCE.I / CBO (Zicbom)
+            if f3 not in (0, 1, 2) or f3 == 2 and (rd or inst >> 20 > 2):
                 illegal()
+            if f3 == 2:
+                # INVAL has a two-bit enable (CBIE), CLEAN and FLUSH share one (CBCFE)
+                field = 0x40 if inst >> 20 else 0x30
+                if self.priv < PRV_M and not self.menvcfg & field or \
+                        self.priv == PRV_U and not self.senvcfg & field:
+                    illegal()
+                # It needs what a load needs, but reports a store's faults. Memory is
+                # always up to date here, so there is nothing to do: programs must not
+                # INVAL a line that they have written to
+                try:
+                    pa = self.translate(a, "r")
+                except Trap as t:
+                    raise Trap({CAUSE_LOAD_PAGE: CAUSE_STORE_PAGE,
+                                CAUSE_LOAD_ACCESS: CAUSE_STORE_ACCESS}[t.cause], a) from None
+                if not self._is_cacheable(pa):
+                    raise Trap(CAUSE_STORE_ACCESS, a)
         elif opcode == 0b1110011:                     # SYSTEM
             if f3 == 0:
                 ms = self.mstatus

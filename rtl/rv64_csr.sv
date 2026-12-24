@@ -13,7 +13,7 @@
 //               mcycle, minstret, mhpmcounter3..31, mhpmevent3..31
 //               pmpcfg0,2,..14, pmpaddr0..63   (read-only zero: no PMP)
 //   Supervisor: sstatus, sie, sip, stvec (direct), sepc, scause, stval,
-//               sscratch, scounteren, senvcfg (reads zero), satp (Bare or
+//               sscratch, scounteren, senvcfg, satp (Bare or
 //               Sv39; ASIDLEN = 0)
 //   User:       cycle, time, instret, hpmcounter3..31 (gated by
 //               mcounteren / scounteren below M; time reads the CLINT)
@@ -96,6 +96,12 @@ module rv64_csr
   output logic        tw_o,
   output logic        tsr_o,
   output logic        sv39_o,      // satp.MODE = Sv39
+  output logic        pbmte_o,     // menvcfg.PBMTE: page-based memory types
+  // CBO instructions at the present privilege: allowed (INVAL; CLEAN and FLUSH),
+  // and INVAL writes back too
+  output logic        cbo_inval_ok,
+  output logic        cbo_cf_ok,
+  output logic        cbo_inval_flush,
   output logic [43:0] satp_ppn_o
 );
 
@@ -119,6 +125,10 @@ module rv64_csr
   logic [4:0]  fflags;
   logic [31:0] mcounteren, scounteren;
   logic        satp_sv39;
+  // menvcfg, senvcfg: FIOM (no effect: FENCE treats device and memory accesses
+  // alike), CBIE, CBCFE; menvcfg.PBMTE
+  logic        me_fiom, se_fiom, me_cbcfe, se_cbcfe, me_pbmte;
+  logic [1:0]  me_cbie, se_cbie;
   logic [43:0] satp_ppn;
   logic [63:0] mcycle, minstret, mhpm3, mhpm4, mhpm5;
   logic        inhibit_cy, inhibit_ir, inhibit_h3, inhibit_h4, inhibit_h5;
@@ -143,6 +153,13 @@ module rv64_csr
   assign tsr_o       = st_tsr;
   assign sv39_o      = satp_sv39;
   assign satp_ppn_o  = satp_ppn;
+  assign pbmte_o     = me_pbmte;
+  logic below_m, is_u;
+  assign below_m         = (priv != PRV_M);
+  assign is_u            = (priv == PRV_U);
+  assign cbo_cf_ok       = !below_m || (me_cbcfe && (!is_u || se_cbcfe));
+  assign cbo_inval_ok    = !below_m || (me_cbie != 2'b00 && (!is_u || se_cbie != 2'b00));
+  assign cbo_inval_flush = below_m && (me_cbie == 2'b01 || (is_u && se_cbie == 2'b01));
 
   // ------------------------------------------------------------ interrupts
   logic [11:0] mip_r, pending, m_int, s_int;
@@ -217,7 +234,8 @@ module rv64_csr
       12'h343: rdata = mtval;
       12'h340: rdata = mscratch;
       12'h306: rdata = {32'b0, mcounteren};
-      12'h30A, 12'h10A: rdata = 64'b0;               // menvcfg / senvcfg
+      12'h30A: rdata = {1'b0, me_pbmte, 55'b0, me_cbcfe, me_cbie, 3'b0, me_fiom};
+      12'h10A: rdata = {57'b0, se_cbcfe, se_cbie, 3'b0, se_fiom};
       12'h100: rdata = sstatus_r;
       12'h104: rdata = {52'b0, mie_bits & mideleg};
       12'h144: rdata = {52'b0, mip_r & mideleg};
@@ -278,6 +296,8 @@ module rv64_csr
       mcounteren <= 32'b0;
       scounteren <= 32'b0;
       satp_sv39  <= 1'b0;
+      {me_fiom, me_cbie, me_cbcfe, me_pbmte} <= '0;
+      {se_fiom, se_cbie, se_cbcfe} <= '0;
       satp_ppn   <= 44'b0;
       mcycle     <= 64'b0;
       minstret   <= 64'b0;
@@ -385,6 +405,17 @@ module rv64_csr
           12'h140: sscratch <= wdata;
           12'h306: mcounteren <= wdata[31:0];
           12'h106: scounteren <= wdata[31:0];
+          12'h30A: begin                             // (CBIE = 2 is reserved)
+            me_fiom  <= wdata[0];
+            me_cbie  <= {wdata[5] && wdata[4], wdata[4]};
+            me_cbcfe <= wdata[6];
+            me_pbmte <= wdata[62];
+          end
+          12'h10A: begin
+            se_fiom  <= wdata[0];
+            se_cbie  <= {wdata[5] && wdata[4], wdata[4]};
+            se_cbcfe <= wdata[6];
+          end
           12'h180: begin                             // other modes: write ignored
             if (wdata[63:60] == 4'h0 || wdata[63:60] == 4'h8) begin
               satp_sv39 <= wdata[63];
