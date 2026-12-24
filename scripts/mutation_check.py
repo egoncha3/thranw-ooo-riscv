@@ -2473,6 +2473,36 @@ MUTATIONS = {
     "icache_prefetch_second_line_missing": (
         "rv64_icache.sv",
         "pf_n    <= 3'd2;", "pf_n    <= 3'd7;"),
+    "itlb2_tag_ignored": (
+        "rv64_itlb2.sv",
+        "rd_v && rd_tag == vpn_q[26:IW];", "rd_v;"),
+    "itlb2_empty_entry_hits": (
+        "rv64_itlb2.sv",
+        "assign same  = rd_v && ", "assign same  = "),
+    "itlb2_not_flushed": (
+        "rv64_itlb2.sv",
+        "if (flush)     valid <= '0;", "if (1'b0)      valid <= '0;"),
+    "itlb2_never_filled": (
+        "rv64_itlb2.sv",
+        "else if (fill) valid[", "else if (1'b0) valid["),
+    "itlb2_none_kept_after_redirect": (
+        "rv64_itlb2.sv",
+        "(s2 && !same)) && !stop;", "(s2 && !same));"),
+    "itlb2_lookup_survives_redirect": (
+        "rv64_itlb2.sv",
+        "s2   <= s1 && !stop && !flush;", "s2   <= s1 && !flush;"),
+    "itlb2_compares_too_early": (
+        "rv64_itlb2.sv",
+        "assign hit   = s2 && same;", "assign hit   = s1 && same;"),
+    "itlb2_walk_doesnt_wait": (
+        "rv64_fetch.sv",
+        "assign t2_wait = (f_fault == 2'd3) && !t2_none;", "assign t2_wait = 1'b0;"),
+    "itlb2_level_lost": (
+        "rv64_fetch.sv",
+        "itlb_fill ? itlb_fill_level : t2_level;", "itlb_fill ? itlb_fill_level : 2'd0;"),
+    "itlb2_fills_the_walkers_page": (
+        "rv64_fetch.sv",
+        "itlb_fill ? itlb_fill_vpn   : t2_vpn;", "itlb_fill_vpn;"),
     "biu_icache_beats_shared_between_ids": (
         "rv64_biu.sv",
         "assign i_rbeat      = i_cnt[i_rid];", "assign i_rbeat      = i_cnt[0];"),

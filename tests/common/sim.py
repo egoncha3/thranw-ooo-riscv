@@ -69,6 +69,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_dcache.sv",
     "rv64_dmem.sv",
     "rv64_tlb.sv",
+    "rv64_itlb2.sv",
     "rv64_pte_perm.sv",
     "rv64_ptw.sv",
     "rv64_fetch.sv",

@@ -103,6 +103,8 @@ async def icache(dut, f, seen: Counter) -> None:
     """The same for the I$ of the fetch unit `f`, on either core."""
     u = f.u_icache
     model = None
+    asked = None                              # the page looked up in the second-level I-TLB
+    t2 = f.g_itlb2.u_itlb2 if int(f.ITLB2.value) else None
     jump = queued = renewed = False           # the prefetch candidate is a jump target; one was waiting last cycle
 
     def i(h):
@@ -139,6 +141,16 @@ async def icache(dut, f, seen: Counter) -> None:
         seen["jump target waits for a new line"] += i(u.jp_v) and i(u.look)
         seen["jump target in another page"] += jump and i(u.pf_go) and i(u.pf_line) >> 7 != i(u.pf_base) >> 7
         queued, renewed = i(u.jp_v) and i(u.pf_next) and not i(u.look), i(u.look) or i(u.pf_next)
+        if t2 is not None:
+            look, late = i(t2.s1), i(t2.s2)
+            if look:
+                asked = i(t2.vpn_q)
+            assert not i(t2.none) or asked == i(t2.vpn), "a page walk for a page the second-level I-TLB wasn't asked for"
+            seen["I-TLB: found in the second level"] += i(t2.hit)
+            seen["I-TLB: not there either"] += late and not i(t2.same) and not i(t2.stop)
+            seen["I-TLB: another page in its place"] += late and i(t2.rd_v) and not i(t2.same)
+            seen["I-TLB: superpage in the second level"] += i(t2.hit) and i(t2.h_level) != 0
+            seen["I-TLB: redirect during the lookup"] += (look or late) and i(t2.stop)
         seen["next line already there"] += i(u.pf_v) and i(u.pf_there)
         seen["last line of a page"] += want and i(u.line) & 127 == 127
         seen["fetch outside RAM"] += i(f.fpush) and i(f.f_fault) == 1 and not i(f.redirect)

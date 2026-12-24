@@ -1552,6 +1552,66 @@ def test_paged(name):
     check_vs_iss(f"paged_{name}", programs.wrap(body, paged=cfg), min_traps=1)
 
 
+ITLB2_EVENTS = [
+    "I-TLB: found in the second level", "I-TLB: not there either", "I-TLB: another page in its place",
+    "I-TLB: redirect during the lookup", "I-TLB: superpage in the second level",
+]
+
+
+def test_itlb_second_level():
+    """Functions in more pages than the I-TLB holds, called in turn: 4 KiB pages, megapages, and
+    pages that share a place in the second level. Then some are mapped elsewhere."""
+    leaf = programs.PTE_V | programs.PTE_R | programs.PTE_W | programs.PTE_X | programs.PTE_A | programs.PTE_D
+    n = 12
+    alias = lambda k, page: f"8f + {page} * 4096 + {programs.ALIAS_VA + (k << 21) - 0x8000_0000:#x}"  # noqa: E731
+    calls = [f"8f + {k} * 4096" for k in range(n)] + [alias(20 + k, n + k) for k in range(n)]
+    calls += [alias(40, 0), alias(41, 1)]                 # the place of pages 0 and 1
+    body = """
+        la   x5, pt_alias
+        li   x6, 0x80000000
+        srli x6, x6, 2
+        ori  x6, x6, %d
+""" % leaf + "".join(f"        sd   x6, {8 * k}(x5)\n" for k in [*range(20, 20 + n), 40, 41]) + f"""
+        la   x7, 8f                 # x7: PTE of page 0
+        li   x6, 0x80000000
+        sub  x7, x7, x6
+        srli x7, x7, 12
+        slli x7, x7, 3
+        la   x6, pt_l0
+        add  x7, x7, x6
+        sfence.vma
+        li   x9, 16                 # rounds: 8, then 8 with other pages
+1:      la   x20, 7f
+        li   x8, {len(calls)}
+2:      ld   x5, 0(x20)
+        addi x20, x20, 8
+        jalr x1, 0(x5)
+        addi x8, x8, -1
+        bnez x8, 2b
+        addi x9, x9, -1
+        li   x6, 8
+        bne  x9, x6, 3f
+        ld   x5, 32(x7)             # page 3 becomes page 4
+        sd   x5, 24(x7)
+        sfence.vma
+3:      bnez x9, 1b
+        j    9f
+        .balign 8
+7:      .dword {", ".join(calls)}
+        .option push
+        .option norvc
+        .balign 4096
+8:
+""" + "".join(f"        addi x11, x11, {k + 1}\n        slli x12, x11, {k % 7}\n        xor  x13, x13, x12\n"
+              f"        beqz x0, 6f\n5:      jalr x0, 0(x1)\n        .space 4096 - 20 - {4 * k + 4}\n"
+              # (a branch near the end of the page: until it is known, fetch runs into the next one)
+              f"6:      beqz x0, 5b\n        .balign 4096\n" for k in range(2 * n)) + "9:      .option pop\n"
+    res = check_vs_iss("itlb2", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), mem_check=True)
+    seen = res["mem_seen"]
+    assert all(seen[what] >= 1 for what in ITLB2_EVENTS), {what: seen[what] for what in ITLB2_EVENTS}
+    assert seen["I-TLB: found in the second level"] > 16 * (2 * n) * 3 // 4, seen
+
+
 # --------------------------------------------------------- fetch from RAM only
 # Reading a device may change it, so nothing but RAM is ever fetched from: anything else is
 # an access fault. rv64_axi_check ends the simulation if fetch puts such a read on the bus.
