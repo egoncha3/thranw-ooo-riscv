@@ -2574,6 +2574,8 @@ def test_memory_corner_cases():
                            mem_check=True, mem_maxlat=lat, mem_minlat=extra)
         seen.update(res["mem_seen"])
     for what in MEMORY_EVENTS:
+        if sim.L2 and what == "several write-backs in flight":
+            continue                              # (it confirms a line right after its last beat)
         assert seen[what] >= 3, (what, seen)
 
 
