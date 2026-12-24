@@ -147,6 +147,8 @@ module rv64_ooo_core
 
   logic [1:0]  priv, mpp, d_priv;
   logic        mprv, sum, mxr, tvm, tw, tsr, sv39, itrans, dtrans, tlb_flush;
+  logic        tlb_flush_pg;                     // only one page: SFENCE.VMA with an address
+  logic [26:0] tlb_flush_vpn;
   logic [43:0] satp_ppn;
   assign d_priv = mprv ? mpp : priv;
   assign itrans = sv39 && priv != PRV_M;
@@ -203,6 +205,8 @@ module rv64_ooo_core
     .itrans            (itrans),
     .priv              (priv),
     .itlb_flush        (tlb_flush),
+    .itlb_flush_pg     (tlb_flush_pg),
+    .itlb_flush_vpn    (tlb_flush_vpn),
     .itlb_fill         (itlb_fill),
     .itlb_fill_vpn     (fill_vpn),
     .itlb_fill_level   (fill_level),
@@ -978,6 +982,8 @@ module rv64_ooo_core
     .satp_ppn     (satp_ppn),
     .pbmte        (pbmte),
     .tlb_flush    (tlb_flush),
+    .tlb_flush_pg (tlb_flush_pg),
+    .tlb_flush_vpn (tlb_flush_vpn),
     .sq_alloc     ({1'b0, fire[0] && d_st[0]} + {1'b0, fire[1] && d_st[1]}),
     .d_fire       (fire),
     .d_rob        (d_rob),
@@ -1187,6 +1193,8 @@ module rv64_ooo_core
   assign fl_req     = sy_v && (sy_st == Y_FLUSH);
   assign icache_inv = sy_commit && sy_fencei;
   assign tlb_flush  = sy_commit && (sy_sfence || satp_wr);
+  assign tlb_flush_pg  = sy_sfence && sy_inst[19:15] != 5'd0;
+  assign tlb_flush_vpn = sy_op[38:12];
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

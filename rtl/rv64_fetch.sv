@@ -75,6 +75,8 @@ module rv64_fetch
   input  logic         itrans,         // Sv39 applies to fetch
   input  logic [1:0]   priv,
   input  logic         itlb_flush,
+  input  logic         itlb_flush_pg,          // only the page of itlb_flush_vpn
+  input  logic [26:0]  itlb_flush_vpn,
   input  logic         itlb_fill,
   input  logic [26:0]  itlb_fill_vpn,
   input  logic [1:0]   itlb_fill_level,
@@ -198,6 +200,8 @@ module rv64_fetch
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (itlb_flush),
+    .flush_pg   (itlb_flush_pg),
+    .flush_vpn  (itlb_flush_vpn),
     .vpn        (pc[38:12]),
     .hit        (itlb_hit),
     .ppn        (itlb_ppn),

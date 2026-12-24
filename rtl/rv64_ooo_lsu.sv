@@ -82,6 +82,8 @@ module rv64_ooo_lsu
   input  logic [43:0]   satp_ppn,
   input  logic          pbmte,
   input  logic          tlb_flush,
+  input  logic          tlb_flush_pg,            // only the page of tlb_flush_vpn
+  input  logic [26:0]   tlb_flush_vpn,
 
   // Dispatch: stores entering this cycle
   input  logic [1:0]    sq_alloc,
@@ -242,6 +244,8 @@ module rv64_ooo_lsu
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (tlb_flush),
+    .flush_pg   (tlb_flush_pg),
+    .flush_vpn  (tlb_flush_vpn),
     .vpn        (va[38:12]),
     .hit        (tl_hit),
     .ppn        (tl_ppn),
@@ -362,8 +366,12 @@ module rv64_ooo_lsu
   // A walk reads committed memory only: with a wrong-path store's PTE it would
   // leave a translation in the TLB that never existed. So it first waits for
   // the older stores to commit.
-  assign pt_start = !pt_busy && !pt_done &&
-                    (iw_req || (a_live && need_walk && !walk_v && a_old && a_sq == sq_cmt));
+  // Until then, and for accesses that aren't the oldest, the walker only looks into its second-level TLB (pt_look).
+  // Whatever is there was put there by a walk that was meant to happen, and a wrong path may use it like any
+  // translation in the first level. The access itself goes on as if nothing had been asked: it tries again.
+  logic pt_look;
+  assign pt_start = !pt_busy && !pt_done && (iw_req || (a_live && need_walk && !walk_v));
+  assign pt_look  = !iw_req && !(a_old && a_sq == sq_cmt);
   assign pt_acc   = iw_req ? ACC_X : a_acc;
   assign pt_priv  = iw_req ? iw_priv : d_priv;
   assign walk_v   = walk_q || (pt_done && pt_own);
@@ -377,6 +385,10 @@ module rv64_ooo_lsu
     .clk        (clk),
     .rst_n      (rst_n),
     .start      (pt_start),
+    .look       (pt_look),
+    .flush      (tlb_flush),
+    .flush_pg   (tlb_flush_pg),
+    .flush_vpn  (tlb_flush_vpn),
     .vpn        (iw_req ? iw_vpn : va[38:12]),
     .acc        (pt_acc),
     .priv       (pt_priv),
@@ -406,7 +418,7 @@ module rv64_ooo_lsu
     end else begin
       if (pt_start) begin
         pt_fetch  <= iw_req;
-        pt_own    <= !iw_req;
+        pt_own    <= !iw_req && !pt_look;
         pt_nofill <= tlb_flush;
       end else begin
         if (a_kill || pt_done) pt_own <= 1'b0;

@@ -2769,7 +2769,7 @@ def test_timing_store_misses_overlap():
     assert per_line < 20, per_line               # about 38 one by one
 
 
-with_dpf = pytest.mark.skipif(sim.OOO or not sim.CACHES["DPF"], reason="needs the data prefetcher (in-order core)")
+with_dpf = pytest.mark.skipif(sim.OOO or not sim.CACHES["DPF"], reason="needs the data prefetcher and the in-order core's monitor")
 
 
 @with_dpf
@@ -2844,7 +2844,7 @@ def test_cache_dcache_capacity():
     fits = cycles_of("dc_fits", sweep(16384))
     over = cycles_of("dc_over", sweep(32768))
     # Measured pass is warm. (The data prefetcher runs a few lines past the end: they push out some of the array)
-    assert fits["dmiss"] <= (16 if not sim.OOO and sim.CACHES["DPF"] else 0), fits
+    assert fits["dmiss"] <= (16 if sim.CACHES["DPF"] else 0), fits
     assert over["dmiss"] == 32768 // LINE, over     # each line evicted before reuse
 
 

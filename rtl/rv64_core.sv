@@ -174,6 +174,8 @@ module rv64_core
 
   // TLB maintenance and walker results
   logic        tlb_flush, itlb_fill, dtlb_fill;
+  logic        tlb_flush_pg;                     // only one page: SFENCE.VMA with an address
+  logic [26:0] tlb_flush_vpn;
   logic [26:0] ptw_fill_vpn;
   logic [1:0]  ptw_fill_level;
   logic [19:0] ptw_fill_ppn;
@@ -239,6 +241,8 @@ module rv64_core
     .itrans            (itrans),
     .priv              (priv),
     .itlb_flush        (tlb_flush),
+    .itlb_flush_pg     (tlb_flush_pg),
+    .itlb_flush_vpn    (tlb_flush_vpn),
     .itlb_fill         (itlb_fill),
     .itlb_fill_vpn     (ptw_fill_vpn),
     .itlb_fill_level   (ptw_fill_level),
@@ -762,6 +766,8 @@ module rv64_core
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (tlb_flush),
+    .flush_pg   (tlb_flush_pg),
+    .flush_vpn  (tlb_flush_vpn),
     .vpn        (mem_va[38:12]),
     .hit        (dtlb_hit),
     .ppn        (dtlb_ppn),
@@ -994,7 +1000,9 @@ module rv64_core
     else                                              ex_target = ex1_seq;   // mispredict1
   end
 
-  assign tlb_flush = sfence_take || satp_take;
+  assign tlb_flush     = sfence_take || satp_take;
+  assign tlb_flush_pg  = ex0_sfence && ex0_inst[19:15] != 5'd0;
+  assign tlb_flush_vpn = ex0_rs1_val[38:12];
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -1037,6 +1045,10 @@ module rv64_core
     .clk        (clk),
     .rst_n      (rst_n),
     .start      (ptw_start),
+    .look       (1'b0),
+    .flush      (tlb_flush),
+    .flush_pg   (tlb_flush_pg),
+    .flush_vpn  (tlb_flush_vpn),
     .vpn        (x_tval[38:12]),
     .acc        (ptw_acc),
     .priv       (ptw_priv),
