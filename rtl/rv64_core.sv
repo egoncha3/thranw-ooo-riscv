@@ -68,6 +68,7 @@ module rv64_core
   parameter int          DC_MSHRS    = 4,         // D$ misses in flight
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
+  parameter int          DPF         = 2,         // rv64_dpf: loads in equal steps fetched so many ahead (0: none)
   parameter int          BP_CKPTS    = 16         // branch predictor checkpoints (2^n, >= 4)
 )(
   input  logic        clk,
@@ -1318,12 +1319,14 @@ module rv64_core
     else if (m2_late) lq_over[m2_lid] <= m2_over && !m2a_fld;
   end
 
-  rv64_dmem #(.ID_W(13), .MSHRS(DC_MSHRS), .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS)) u_dmem (
+  rv64_dmem #(.ID_W(13), .MSHRS(DC_MSHRS), .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF)) u_dmem (
     .clk          (clk),
     .rst_n        (rst_n),
     .m1_req       ((m1a_valid && (m1a_mem_re || m1a_mem_we)) || m1a_ptw),
     .m1_we        (m1a_mem_we),
     .m1_addr      (m1a_result[31:0]),
+    .m1_pc        (m1a_pc[16:1]),
+    .m1_ptw       (m1a_ptw),
     .m1_wdata     (st_wdata),
     .m1_be        (st_be),
     .m1_flush     (m1a_valid && m1a_fencei),

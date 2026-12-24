@@ -43,7 +43,7 @@ BP_SMALL = os.environ.get("BP_SMALL") == "1"
 assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be inorder or ooo"
 ROB = int(os.environ.get("ROB", "32"))
 FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and D
-_CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 2, "IC_MSHRS": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 2}
+_CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 2, "IC_MSHRS": 4, "DPF": 2, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 2}
 CACHES = {k: int(os.environ.get(k, v)) for k, v in _CACHES.items()}
 CACHES_TAG = "".join(f"_{k.lower()}{v}" for k, v in CACHES.items() if v != _CACHES[k])
 L2 = CACHES["L2_KB"] != 0
@@ -67,6 +67,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_plru.sv",
     "rv64_icache.sv",
     "rv64_dcache.sv",
+    "rv64_dpf.sv",
     "rv64_dmem.sv",
     "rv64_tlb.sv",
     "rv64_pte_perm.sv",
