@@ -29,6 +29,58 @@ ROOT = Path(__file__).resolve().parents[1]
 # name: (file, original text, mutated text)
 MUTATIONS = {
     # ------------------------------------------------------ out-of-order core
+    "ooo_iq_slot1_not_after_slot0": (
+        "rv64_ooo_iq.sv",
+        "older[g] <= v | take[0];",
+        "older[g] <= v;"),
+    "ooo_iq_age_of_former_entry": (
+        "rv64_ooo_iq.sv",
+        "older[g] <= older[g] & ~(take[0] | take[1]);",
+        "older[g] <= older[g] & ~take[0];"),
+    "ooo_iq_load_in_lookup_forgotten": (
+        "rv64_ooo_iq.sv",
+        "assign n1[g]    = ln_go ? (ln_tag == s1[g]) : (l1[g] && ln_hold);",
+        "assign n1[g]    = ln_go && (ln_tag == s1[g]);"),
+    "ooo_iq_load_left_lookup": (
+        "rv64_ooo_iq.sv",
+        "assign n2[g]    = ln_go ? (ln_tag == s2[g]) : (l2[g] && ln_hold);",
+        "assign n2[g]    = ln_go ? (ln_tag == s2[g]) : l2[g];"),
+    "ooo_iq_dispatch_misses_load_entering_lookup": (
+        "rv64_ooo_iq.sv",
+        "assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);",
+        "assign dl1[k] = !ln_go && ln_hold && ld_tag == d_s1[k];"),
+    "ooo_iq_dispatch_misses_load_staying_in_lookup": (
+        "rv64_ooo_iq.sv",
+        "assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);",
+        "assign dl1[k] = ln_go && (ln_tag == d_s1[k]);"),
+    "ooo_iq_hit_doesnt_wake": (
+        "rv64_ooo_iq.sv",
+        "assign w1[g]    = (m1 != '0) || (l1[g] && ld_hit);",
+        "assign w1[g]    = (m1 != '0);"),
+    "ooo_iq_wakes_without_result": (
+        "rv64_ooo_iq.sv",
+        "i_valid[0] && (pk[0] & fast) != '0};",
+        "i_valid[0]};"),
+    "ooo_iq_mul_wait_ignored": (
+        "rv64_ooo_iq.sv",
+        "!(kmul[g] && p0_wait[1]) && ",
+        ""),
+    "ooo_dispatch_misses_last_wakeup": (
+        "rv64_ooo_core.sv",
+        "assign m1[w] = (wk_v[w] && wk_tag[w] == d_s1[g]) || (wq_v[w] && wq_tag[w] == d_s1[g]);",
+        "assign m1[w] = (wk_v[w] && wk_tag[w] == d_s1[g]);"),
+    "ooo_store_address_missed_by_waiting_load": (
+        "rv64_ooo_lsu.sv",
+        "      else if (sq_wr[g]) sq_same[g] <= wr_same;\n",
+        ""),
+    "ooo_store_address_always_matches_waiting_load": (
+        "rv64_ooo_lsu.sv",
+        "sq_same[g] <= wr_same;",
+        "sq_same[g] <= 1'b1;"),
+    "ooo_lookup_compares_walk_with_agu_address": (
+        "rv64_ooo_lsu.sv",
+        "assign nx_dw   = pt_req ? pt_addr[31:3] : pa[31:3];",
+        "assign nx_dw   = pa[31:3];"),
     "ooo_ren_slot1_rs1_stale": (
         'rv64_ooo_rename.sv',
         "assign rs1_p[1] = dep1 ? new0 : PW'(rat_r[rs1[1]]);",
@@ -105,8 +157,8 @@ MUTATIONS = {
         ';'),
     "ooo_iq_divider_busy_ignored": (
         "rv64_ooo_iq.sv",
-        "&& !p0_wait[rob[g]];",
-        ";"),
+        "!(kdiv[g] && p0_wait[0]) && ",
+        ""),
     "ooo_iq_two_go_to_one_slot": (
         'rv64_ooo_iq.sv',
         "else if (space == 2'd1) begin f1 = EW'(i); space = 2'd2; end",
@@ -229,12 +281,12 @@ MUTATIONS = {
         "dv_ready;"),
     "ooo_div_wakes_too_early": (
         "rv64_ooo_core.sv",
-        "!c0[17] && !c0[16] && !rb_fp[i_rob[0]] && i_d[0]",
-        "!c0[16] && !rb_fp[i_rob[0]] && i_d[0]"),
+        "assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];",
+        "assign d_fast[g]  = d_rdwe[g] && !d_kind[g][1] && !d_fp[g];"),
     "ooo_mul_wakes_too_early": (
         "rv64_ooo_core.sv",
-        "!c0[17] && !c0[16] && !rb_fp[i_rob[0]] && i_d[0]",
-        "!c0[17] && !rb_fp[i_rob[0]] && i_d[0]"),
+        "assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];",
+        "assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_fp[g];"),
     "ooo_instret_counts_one": (
         'rv64_ooo_core.sv',
         "({1'b0, commit[0]} + {1'b0, commit[1]}),\n    .mispredict_inc",
@@ -1540,7 +1592,7 @@ MUTATIONS = {
     # ------------------------------------------------ floating point, out-of-order core
     "ooo_fp_third_operand_not_waited": (
         "rv64_ooo_iq.sv",
-        "assign ok3[g]   = r3[g] || (ld_v && ld_tag == s3[g]);",
+        "assign ok3[g]   = r3[g] || l3[g];",
         "assign ok3[g]   = 1'b1;"),
     "ooo_fp_third_operand_miss_not_cancelled": (
         "rv64_ooo_iq.sv",
@@ -1564,8 +1616,8 @@ MUTATIONS = {
         "assign x0_op3 = x0_r3;"),
     "ooo_fp_wakes_too_early": (
         "rv64_ooo_core.sv",
-        "!c0[16] && !rb_fp[i_rob[0]] && i_d[0]",
-        "!c0[16] && i_d[0]"),
+        "!d_kind[g][1] && !d_fp[g];",
+        "!d_kind[g][1];"),
     "ooo_fp_done_at_issue": (
         "rv64_ooo_core.sv",
         "assign x0_wr = x0_v && !x0_mul && !x0_div && !x0_fp;",

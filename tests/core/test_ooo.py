@@ -287,6 +287,33 @@ def test_ooo_memory_order_paged():
     assert res["ooo_seen"]["retry when oldest: page walk"] >= 4, res["ooo_seen"]
 
 
+# Four misses take all MSHRs, so the fifth load stays in the lookup stage. While it is
+# there an older store finds out that it writes the same doubleword (or another one: every
+# second round), and more users of the load's result are dispatched.
+_STAYS = "".join(f"""
+        addi x9, x9, {k + 1}
+        {{late}}
+        sd   x9, {160 + 8 * (k % 2)}(x7)
+        ld   x10, 0(x20)
+        ld   x11, 32(x20)
+        ld   x12, 64(x20)
+        ld   x13, 96(x20)
+        ld   x14, 160(x20)
+        add  x15, x14, x9
+""" + "        addi x16, x16, 3\n" * 16 + """
+        add  x17, x14, x15
+        sd   x17, 176(x20)
+        addi x20, x20, 256
+""" for k in range(6))
+
+
+def test_ooo_load_stays_in_lookup():
+    res = check_vs_iss("order_stays", programs.wrap(_order(_STAYS)), bp_check=True, mem_minlat=60, mem_maxlat=0)
+    seen = res["ooo_seen"]
+    assert seen["store gets its address while a load stays in lookup"] >= 6, seen
+    assert seen["load stays in lookup, its result wanted"] >= 40, seen
+
+
 # ------------------------------------------------- wrong paths and recovery
 # A branch on the result of three slow divides: about 100 cycles during which
 # the wrong path runs. {wp} is that path (at most one ROB full).
@@ -388,6 +415,7 @@ def test_ooo_corner_cases():
         _wrong_path(*WRONG_PATH[w], rounds=4) for w in ("csr", "exceptions", "misses", "registers"))))
     # more unresolved branches than checkpoints, all behind a slow divide
     run("misses", programs.wrap(_MANY_MISSES), mem_minlat=40, mem_maxlat=0)
+    run("stays", programs.wrap(_order(_STAYS)), mem_minlat=60, mem_maxlat=0)
     run("faults", programs.wrap(_order((ORDER["older_fault"] + ORDER["late_data"]) * 4)))
     run("branches", programs.wrap(_wrong_path("nop", "".join(
         f"beq x13, x{1 + k % 3}, 2f\n    addi x{5 + k % 3}, x5, 1\n2:  " for k in range(12)) + "nop")))

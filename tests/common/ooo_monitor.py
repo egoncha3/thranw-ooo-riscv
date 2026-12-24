@@ -36,6 +36,8 @@ EVENTS = [
     "store data from load align stage", "store data before its address", "late load",
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
+    "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
+    "dispatch needs the last cycle's wakeup",
     "mispredict squashes fetch outside RAM",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
@@ -94,10 +96,29 @@ async def monitor(dut, seen: Counter) -> None:
             assert got == expect_bp[0], f"{expect_bp[1]}: predictor state {got}, expected {expect_bp[0]}"
             expect_bp = None
 
+        # What is found out a cycle ahead and kept: ages, who waits for the load in
+        # the lookup stage, which stores have its address
+        idx = {e[0]: k for k, e in enumerate(rob)}      # position by ROB index
+        v, rows, before = i(iq.v), fields(i(iq.older), 16, 16), 0
+        robs = fields(i(iq.rob), len(c.h0.value), 16)
+        for g in sorted((g for g in range(16) if v >> g & 1), key=lambda g: idx.get(robs[g], 999)):
+            assert rows[g] & v == before, "ages in the issue queue"
+            before |= 1 << g
+        want = i(lsu.m1_d) if i(lsu.lk_v) else 0
+        waits = 0
+        for src, bits in ((iq.s1, iq.l1), (iq.s2, iq.l2), (iq.s3, iq.l3)):
+            now = sum(1 << g for g, s in enumerate(fields(i(src), pw, 16)) if want and s == want)
+            assert (i(bits) ^ now) & v == 0, "sources that wait for the load in the lookup stage"
+            waits |= now & v
+        same = [a == i(lsu.m1_addr) >> 3 for a in fields(i(lsu.sq_addr), 29, 8)]
+        assert i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
+        stays = i(lsu.m1_v) and not i(lsu.nx_in) and not i(lsu.m1_acc)
+        seen["store gets its address while a load stays in lookup"] += stays and i(lsu.sq_wr) != 0
+        seen["load stays in lookup, its result wanted"] += i(lsu.ln_hold) and waits != 0
+
         # -------------------------------------------- what this cycle will do
         kill, flush, fire, commit = i(c.kill), i(c.flush), i(c.fire), i(c.commit)
         h0 = i(c.h0)
-        idx = {e[0]: k for k, e in enumerate(rob)}      # position by ROB index
         k0 = idx.get(i(c.x0_rob)) if i(c.x0_v) else None
         inside = lambda r: idx.get(r, 999) > (k0 if k0 is not None else 999)  # noqa: E731
 
@@ -148,6 +169,10 @@ async def monitor(dut, seen: Counter) -> None:
             qv >> k & 1 and idx.get(q_rob[k], 999) < idx.get(i(c.x1_rob), -1) for k in range(8))
         seen["divide waits for write port"] += i(c.dv_v) and i(c.dv_ready) and i(c.mu_v)
         seen["special access"] += i(lsu.a_go_sp)
+        if fire and i(c.wq_v):
+            last = {q for k, q in enumerate(fields(i(c.wq_tag), pw, 7)) if i(c.wq_v) >> k & 1}
+            src = [s for h in (c.d_s1, c.d_s2) for k, s in enumerate(fields(i(h), pw, 2)) if fire >> k & 1]
+            seen["dispatch needs the last cycle's wakeup"] += any(s in last and not i(c.prdy) >> s & 1 for s in src)
         seen["load-miss queue full"] += not i(lsu.lq_room)
         seen["TLB flush during a squashed walk"] += i(c.tlb_flush) and i(lsu.pt_busy)
 
@@ -157,11 +182,9 @@ async def monitor(dut, seen: Counter) -> None:
             want_mul = i(iq.v) & i(iq.ready)
             seen["five FP operations in flight"] += fs_v == 31
             seen["MUL held back for an FP result"] += not i(c.mul_ok) and any(
-                want_mul >> k & 1 and i(c.pl_mul) >> r & 1
-                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+                want_mul >> k & 1 and i(iq.kmul) >> k & 1 for k in range(16))
             seen["FP divide waits for FP divide"] += i(fp.fd_busy) and any(
-                want_mul >> k & 1 and i(c.pl_fdiv) >> r & 1
-                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+                want_mul >> k & 1 and i(iq.kfdiv) >> k & 1 for k in range(16))
             seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
             seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
             seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)

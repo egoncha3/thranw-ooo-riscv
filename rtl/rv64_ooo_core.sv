@@ -126,7 +126,7 @@ module rv64_ooo_core
   localparam int AW    = $clog2(NA);
   localparam int PW    = $clog2(NA + ROB);       // physical register number
   localparam int IXW   = $clog2(IQ);             // issue-queue entry
-  localparam int NWK   = 6;                      // wakeup tags
+  localparam int NWK   = 7;                      // wakeup tags
 
   // ===========================================================================
   // Global control
@@ -425,17 +425,18 @@ module rv64_ooo_core
     .c_old    (c_old)
   );
 
-  // Ready table, wakeups
+  // Ready table. A wakeup reaches it one cycle later, so dispatch looks at the tags of this
+  // cycle and the last one, too. (No register is handed out again that soon.)
   logic [NA+ROB-1:0]          prdy;
-  logic [NWK-1:0]       wk_v;
-  logic [NWK-1:0][PW-1:0]  wk_tag;
+  logic [NWK-1:0]       wk_v, wq_v;
+  logic [NWK-1:0][PW-1:0]  wk_tag, wq_tag;
   logic [1:0]           d_r1, d_r2, d_r3;
   for (genvar g = 0; g < 2; g++) begin : g_rdy
     logic [NWK-1:0] m1, m2, m3;
     for (genvar w = 0; w < NWK; w++) begin : g_w
-      assign m1[w] = wk_v[w] && (wk_tag[w] == d_s1[g]);
-      assign m2[w] = wk_v[w] && (wk_tag[w] == d_s2[g]);
-      assign m3[w] = wk_v[w] && (wk_tag[w] == d_s3[g]);
+      assign m1[w] = (wk_v[w] && wk_tag[w] == d_s1[g]) || (wq_v[w] && wq_tag[w] == d_s1[g]);
+      assign m2[w] = (wk_v[w] && wk_tag[w] == d_s2[g]) || (wq_v[w] && wq_tag[w] == d_s2[g]);
+      assign m3[w] = (wk_v[w] && wk_tag[w] == d_s3[g]) || (wq_v[w] && wq_tag[w] == d_s3[g]);
     end
     // slot 1's sources may be slot 0's result, just allocated
     assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) && !(g == 1 && dep[0]);
@@ -443,9 +444,12 @@ module rv64_ooo_core
     assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !(g == 1 && dep[2]);
   end
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) prdy <= '1;
-    else begin
-      for (int w = 0; w < NWK; w++) if (wk_v[w]) prdy[wk_tag[w]] <= 1'b1;
+    if (!rst_n) begin
+      prdy <= '1;  wq_v <= '0;  wq_tag <= '0;
+    end else begin
+      wq_v   <= wk_v;
+      wq_tag <= wk_tag;
+      for (int w = 0; w < NWK; w++) if (wq_v[w]) prdy[wq_tag[w]] <= 1'b1;
       for (int s = 0; s < 2; s++)   if (fire[s] && d_rdwe[s]) prdy[d_new[s]] <= 1'b0;
     end
   end
@@ -497,7 +501,6 @@ module rv64_ooo_core
   logic [31:0]      pl_ctl  [ROB];
   logic [SW+KW:0]   pl_pos  [ROB];                // {store-queue tail, rename checkpoint}
   logic [9:0]       pl_arch [ROB];                // {rs1, rd}: branch training hints
-  logic [ROB-1:0]      pl_div, pl_mul, pl_fdiv;     // port 0 may have to wait
   logic [ROB-1:0]      pl_box;                      // FLW
   logic [8:0]       pl_fp   [ROB];                // {fp, fdiv, fsqrt, double, op}
 
@@ -508,13 +511,15 @@ module rv64_ooo_core
   assign d_sqpos[1] = sq_tail + (SW+1)'(d_st[0]);
   logic [1:0][31:0] d_raw, d_imm32;
   logic [1:0][9:0]  d_arch;
-  logic [1:0]       d_isdiv;
+  logic [1:0][2:0]  d_kind;                       // port 0 may have to wait: {FP divide, MUL, DIV}
+  logic [1:0]       d_fast;                       // result one cycle after issue
   logic [1:0][8:0]  d_fpc;
   for (genvar g = 0; g < 2; g++) begin : g_ctl
     assign d_raw[g]   = q_c[g] ? {16'b0, q_raw[g]} : q_inst[g];
     assign d_imm32[g] = d_imm[g][31:0];
     assign d_arch[g]  = {q_inst[g][19:15], d_rd[g]};
-    assign d_isdiv[g] = d_muldiv[g] && q_inst[g][14];
+    assign d_kind[g]  = {d_fdiv[g], d_muldiv[g] && !q_inst[g][14], d_muldiv[g] && q_inst[g][14]};
+    assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];
     assign d_fpc[g]   = {d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fop[g]};
     assign d_cbop[g]  = !d_cbo[g] ? 2'b00 : {q_inst[g][21:20] != 2'd0 || cbo_inval_flush, q_inst[g][21:20] != 2'd1};
     // {cbo, fence, amo_op, amo or fence, we, funct3, word, div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
@@ -550,8 +555,8 @@ module rv64_ooo_core
     if (!rst_n) begin
       rob_head <= '0;  rob_tail <= '0;
       rb_done <= '0;  rb_we <= '0;  rb_st <= '0;  rb_amo <= '0;  rb_sys <= '0;  rb_fa <= '0;
-      rb_c <= '0;  rb_pthi <= '0;  pl_div <= '0;  rb_rp <= '0;
-      rb_fp <= '0;  pl_mul <= '0;  pl_fdiv <= '0;  pl_box <= '0;
+      rb_c <= '0;  rb_pthi <= '0;  rb_rp <= '0;
+      rb_fp <= '0;  pl_box <= '0;
     end else begin
       rb_rp <= rb_rp | viol;
       if (x0_wr)                      rb_done[x0_rob]  <= 1'b1;
@@ -574,9 +579,6 @@ module rv64_ooo_core
           rb_fa[d_rob[s]]   <= q_pt[s] && !d_cf[s] && !d_sys[s];
           rb_c[d_rob[s]]    <= q_c[s];
           rb_pthi[d_rob[s]] <= q_pthi[s];
-          pl_div[d_rob[s]]  <= d_isdiv[s];
-          pl_mul[d_rob[s]]  <= d_muldiv[s] && !d_isdiv[s];
-          pl_fdiv[d_rob[s]] <= d_fdiv[s];
           pl_box[d_rob[s]]  <= d_box[s];
           rb_fp[d_rob[s]]   <= d_fp[s];
         end
@@ -599,20 +601,23 @@ module rv64_ooo_core
   logic [IXW-1:0]  i_ix, ag_ix, lk_ix;
   logic            iq_ag_done, iq_ag_retry, iq_lk_done, iq_lk_retry, iq_st_data, old_v;
   logic [RW-1:0]   old_rob;
-  logic            div_ok, mem_ok, lk_v, lk_hit, fdiv_ok, mul_ok, i_s3_ld;
+  logic            div_ok, mem_ok, lk_hit, fdiv_ok, mul_ok, i_s3_ld;
   logic [PW-1:0]   i_s3;
-  logic [ROB-1:0]  p0_wait;
-  assign p0_wait = (pl_div & {ROB{!div_ok}}) | (pl_mul & {ROB{!mul_ok}}) | (pl_fdiv & {ROB{!fdiv_ok}});
+  logic            ln_go, ln_hold;
+  logic [PW-1:0]   ln_tag;
+  logic [1:0]      i_wk;
   logic [PW-1:0]      lk_tag;
   logic [63:0]     ld_val;                       // load align stage: EX bypass
 
-  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK)) u_iq (
+  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1)) u_iq (
     .clk       (clk),
     .rst_n     (rst_n),
     .rob_head  (h0),
     .d_valid   ({fire[1], fire[0] && !d_sys[0]}),
     .d_rob     (d_rob),
     .d_cls     (d_cls),
+    .d_kind    (d_kind),
+    .d_fast    (d_fast),
     .d_st      (d_st),
     .d_amo     (d_amo | d_fence),
     .d_wait    (d_wait),
@@ -624,12 +629,15 @@ module rv64_ooo_core
     .d_r3      (d_r3),
     .d_d       (d_new),
     .space     (iq_space),
-    .wk_v      (wk_v),
-    .wk_tag    (wk_tag),
-    .ld_v      (lk_v),
+    .wk_v      (wk_v[NWK-2:0]),                  // (all but load hits: it knows those)
+    .wk_tag    (wk_tag[NWK-2:0]),
     .ld_tag    (lk_tag),
+    .ln_go     (ln_go),
+    .ln_tag    (ln_tag),
+    .ln_hold   (ln_hold),
     .ld_hit    (lk_hit),
-    .p0_wait   (p0_wait),
+    .p0_wait   ({!fdiv_ok, !mul_ok, !div_ok}),
+    .i_wk      (i_wk),
     .mem_ok    (mem_ok),
     .i_valid   (i_v),
     .i_rob     (i_rob),
@@ -925,8 +933,9 @@ module rv64_ooo_core
   // Memory
   // ===========================================================================
   logic              irq_pending, sp_lock, fa_pend, c_any;
-  logic [1:0]        c_store, lw_v;
-  logic [1:0][PW-1:0]   lw_tag;
+  logic [1:0]        c_store;
+  logic [2:0]        lw_v;
+  logic [2:0][PW-1:0]   lw_tag;
   logic [PW-1:0]        wbm_d;
   logic [63:0]       wbm_data, lsu_tval;
   logic              lsu_exc;
@@ -1012,9 +1021,11 @@ module rv64_ooo_core
     .s_size       (s_ctl[20:19]),
     .s_op         (pr_rd[8]),
     .s_op_ld      (i_s2_ld[3]),
-    .lk_v         (lk_v),
     .lk_tag       (lk_tag),
     .lk_hit       (lk_hit),
+    .ln_go        (ln_go),
+    .ln_tag       (ln_tag),
+    .ln_hold      (ln_hold),
     .ld_val       (ld_val),
     .wb_v         (wbm_v),
     .wb_rob       (wbm_rob),
@@ -1121,7 +1132,7 @@ module rv64_ooo_core
   // ---- CSR access and legality, as in the in-order core's EX
   logic [11:0] csr_addr;
   logic [63:0] csr_rdata, csr_rmw, csr_src, csr_wdata, trap_vec, mepc, sepc;
-  logic        csr_ok, csr_wr, sy_bad, satp_wr;
+  logic        csr_ok, csr_wr, sy_bad, sy_bad_n, satp_wr;
   assign csr_addr = sy_inst[31:20];
   assign csr_src  = sy_inst[14] ? {59'b0, sy_inst[19:15]} : sy_op;
   assign csr_wr   = (sy_inst[13:12] == 2'b01) || (sy_inst[19:15] != 5'd0);
@@ -1133,11 +1144,16 @@ module rv64_ooo_core
       default: csr_wdata = csr_rmw & ~csr_src;
     endcase
   end
-  assign sy_bad = sy_illegal || (sy_csr && !csr_ok) ||
-                  (sy_mret   && priv != PRV_M) ||
-                  (sy_sret   && (priv == PRV_U || (priv == PRV_S && tsr))) ||
-                  (sy_wfi    && (priv == PRV_U || (priv == PRV_S && tw))) ||
-                  (sy_sfence && (priv == PRV_U || (priv == PRV_S && tvm)));
+  // Is it legal? Decided in Y_WAIT: nothing that it depends on changes from then on
+  assign sy_bad_n = sy_illegal || (sy_csr && !csr_ok) ||
+                    (sy_mret   && priv != PRV_M) ||
+                    (sy_sret   && (priv == PRV_U || (priv == PRV_S && tsr))) ||
+                    (sy_wfi    && (priv == PRV_U || (priv == PRV_S && tw))) ||
+                    (sy_sfence && (priv == PRV_U || (priv == PRV_S && tvm)));
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) sy_bad <= 1'b0;
+    else        sy_bad <= sy_bad_n;
+  end
 
   always_comb begin
     sy_commit = 1'b0;
@@ -1334,18 +1350,20 @@ module rv64_ooo_core
   assign pr_wa = {mu_v ? mu_d : fp_v ? fp_d : dv_fin ? dv_d : fd_fin ? fd_d : sy_d, wbm_d, x1_d, x0_d};
   assign pr_wd = {mu_v ? mu_q : fp_v ? fp_y : dv_fin ? dv_y : fd_fin ? fd_y : csr_rdata, wbm_data, x1_y, x0_link ? x0_seq : x0_y};
 
-  assign wk_v[0]   = i_v[0] && !c0[17] && !c0[16] && !rb_fp[i_rob[0]] && i_d[0] != '0;   // ALU: next cycle
+  assign wk_v[0]   = i_wk[0];                    // ALU operations and links: next cycle
   assign wk_tag[0] = i_d[0];
-  assign wk_v[1]   = i_v[1] && i_d[1] != '0;
+  assign wk_v[1]   = i_wk[1];
   assign wk_tag[1] = i_d[1];
   assign wk_v[2]   = fp_wk ? (fp_wk_d != '0) : (x0_v && x0_mul && x0_d != '0);      // (never both)
   assign wk_tag[2] = fp_wk ? fp_wk_d : x0_d;
   assign wk_v[3]   = (dv_fin && dv_d != '0) || (fd_fin && fd_d != '0) || (sy_commit && sy_rdwe);
   assign wk_tag[3] = dv_fin ? dv_d : fd_fin ? fd_d : sy_d;
-  assign wk_v[4]   = lw_v[0];
-  assign wk_tag[4] = lw_tag[0];
-  assign wk_v[5]   = lw_v[1];
-  assign wk_tag[5] = lw_tag[1];
+  assign wk_v[4]   = lw_v[1];
+  assign wk_tag[4] = lw_tag[1];
+  assign wk_v[5]   = lw_v[2];
+  assign wk_tag[5] = lw_tag[2];
+  assign wk_v[6]   = lw_v[0];
+  assign wk_tag[6] = lw_tag[0];
 
   // ===========================================================================
   // CSR file
