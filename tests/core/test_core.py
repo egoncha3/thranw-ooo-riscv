@@ -2883,6 +2883,26 @@ def test_random_fetch(seed):
                  mem_minlat=(0, 0, 25, 0)[seed % 4], mem_maxlat=(None, 0, 3, 8)[seed % 4])
 
 
+@pytest.mark.parametrize("latency", [0, 30])
+def test_fencei_waits_for_the_last_write(latency):
+    """The instruction behind FENCE.I is the patched one, and its line is the last that the flush
+    writes back (the highest set). FENCE.I isn't done before memory has it."""
+    body = "        .option push\n        .option norvc\n        j    1f\n"
+    for k in range(4):
+        body += f"""
+        .balign 4096
+        .space 4096 - 32
+{k + 1}:      la   x14, 7f
+        li   x15, {0x00028293 | (0x100 << k & 0x7FF) << 20:#x}    # addi x5, x5, {0x100 << k & 0x7FF}
+        sw   x15, 0(x14)
+        fence.i
+7:      addi x5, x5, 1
+        j    {f"{k + 2}f" if k < 3 else "9f"}
+"""
+    body += "9:      .option pop\n"
+    check_vs_iss(f"fencei_last_write_{latency}", programs.wrap(body), mem_maxlat=0, mem_minlat=latency)
+
+
 @default_caches
 def test_icache_corner_cases():
     """The stress programs do reach every corner case of the I$."""
