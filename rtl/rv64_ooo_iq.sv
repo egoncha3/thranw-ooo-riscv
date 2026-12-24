@@ -174,6 +174,9 @@ module rv64_ooo_iq #(
   // The oldest of each group is the one with no older one in it. The choice stays one-hot
   // up to the reads.
   // a1 / a2 / a3: oldest, second and third oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
+  localparam int LV = $clog2(ENTRIES);
+  localparam int TR = 1 << LV;
+  logic [ENTRIES-1:0][2*TR-1:0][2:0] ct;                   // counts (below): node n is the sum of nodes 2n and 2n + 1
   logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
   logic [ENTRIES-1:0]              a1, a2, a3, al, bo, mo, so;
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
@@ -184,14 +187,20 @@ module rv64_ooo_iq #(
     assign sdt[g] = v[g] && st[g] && !dd[g] && ok2[g];
     assign ahead  = alu & older[g];
     assign a1[g]  = alu[g] && (ahead == '0);
-    assign a2[g]  = alu[g] && (ahead != '0) && ((ahead & (ahead - 1'b1)) == '0);  // exactly one
-    if (W == 3) begin : g_a3                               // exactly two
-      logic [ENTRIES-1:0] a_rest;                          // without the first (by number) of them
-      assign a_rest = ahead & (ahead - 1'b1);
-      assign a3[g]  = alu[g] && (a_rest != '0) && ((a_rest & (a_rest - 1'b1)) == '0);
-    end else begin : g_no_a3
-      assign a3[g]  = 1'b0;
+    // How many are ahead, up to three, as a thermometer, summed in a tree ({3 or more, 2 or more, 1 or more})
+    assign ct[g][0] = 3'b000;
+    for (genvar n = 1; n < 2 * TR; n++) begin : g_ct
+      if (n >= TR + ENTRIES) begin : g_no assign ct[g][n] = 3'b000; end
+      else if (n >= TR)      begin : g_lf assign ct[g][n] = {2'b00, ahead[n-TR]}; end
+      else begin : g_sum
+        logic [2:0] a, b;
+        assign a = ct[g][2*n];
+        assign b = ct[g][2*n+1];
+        assign ct[g][n] = {a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]), a[1] | b[1] | (a[0] & b[0]), a[0] | b[0]};
+      end
     end
+    assign a2[g]  = alu[g] && ct[g][1][0] && !ct[g][1][1];       // exactly one
+    assign a3[g]  = alu[g] && ct[g][1][1] && !ct[g][1][2] && W == 3;       // exactly two
     assign bo[g]  = own[g] && ((own & older[g]) == '0);
     assign mo[g]  = may[g] && ((may & older[g]) == '0);
     assign so[g]  = sdt[g] && ((sdt & older[g]) == '0);
@@ -270,15 +279,34 @@ module rv64_ooo_iq #(
   end
 
   // ------------------------------------------------------------- allocate
+  // Free entries before each one, up to three, as a thermometer: {3 or more, 2 or more, 1 or more}.
+  // Summed in a tree, not one after the other
   logic [W-1:0][ENTRIES-1:0] fr;                 // the first W free entries, one-hot
-  always_comb begin
-    space = 2'd0;
-    fr    = '0;
-    for (int i = 0; i < ENTRIES; i++)
-      if (!v[i] && space != 2'(W)) begin
-        for (int k = 0; k < W; k++) if (space == 2'(k)) fr[k][i] = 1'b1;
-        space = space + 2'd1;
+  logic [LV:0][ENTRIES:0][2:0] nf;               // [l][i]: among the 2^l entries before i
+  for (genvar i = 0; i <= ENTRIES; i++) begin : g_nf0
+    if (i == 0) begin : g_f assign nf[0][i] = 3'b000; end
+    else        begin : g_l assign nf[0][i] = {2'b00, !v[i-1]}; end
+  end
+  for (genvar l = 0; l < LV; l++) begin : g_nf
+    for (genvar i = 0; i <= ENTRIES; i++) begin : g_i
+      if (i > (1 << l)) begin : g_two
+        logic [2:0] a, b;
+        assign a = nf[l][i];
+        assign b = nf[l][i - (1 << l)];
+        assign nf[l+1][i] = {a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]), a[1] | b[1] | (a[0] & b[0]), a[0] | b[0]};
       end
+      else              begin : g_one assign nf[l+1][i] = nf[l][i]; end
+    end
+  end
+  for (genvar i = 0; i < ENTRIES; i++) begin : g_fr
+    assign fr[0][i] = !v[i] && !nf[LV][i][0];
+    assign fr[1][i] = !v[i] &&  nf[LV][i][0] && !nf[LV][i][1];
+    if (W == 3) begin : g_3
+      assign fr[2][i] = !v[i] && nf[LV][i][1] && !nf[LV][i][2];
+    end
+  end
+  always_comb begin
+    space = (nf[LV][ENTRIES][2] && W == 3) ? 2'd3 : nf[LV][ENTRIES][1] ? 2'd2 : {1'b0, nf[LV][ENTRIES][0]};
   end
 
   // Sources that are the load in the lookup stage next cycle

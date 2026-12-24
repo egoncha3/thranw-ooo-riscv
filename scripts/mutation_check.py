@@ -208,8 +208,8 @@ MUTATIONS = {
         ""),
     "ooo_iq_two_go_to_one_slot": (
         "rv64_ooo_iq.sv",
-        "if (space == 2'(k)) fr[k][i] = 1'b1;",
-        "if (space == 2'(k) || (k == 2 && space == 2'd1)) fr[k][i] = 1'b1;",
+        "assign fr[2][i] = !v[i] && nf[LV][i][1] && !nf[LV][i][2];",
+        "assign fr[2][i] = !v[i] && nf[LV][i][0] && !nf[LV][i][2];",
     ),
     "ooo_dispatch_misses_wakeup": (
         'rv64_ooo_core.sv',
@@ -3137,8 +3137,8 @@ MUTATIONS = {
     ),
     "ooo_iq_third_alu_is_also_second": (
         "rv64_ooo_iq.sv",
-        "assign a3[g]  = alu[g] && (a_rest != '0) && ",
-        "assign a3[g]  = alu[g] && (ahead != '0) && ",
+        "assign a3[g]  = alu[g] && ct[g][1][1] && !ct[g][1][2] && W == 3;",
+        "assign a3[g]  = alu[g] && ct[g][1][0] && !ct[g][1][2] && W == 3;",
     ),
     "ooo_iq_port4_not_cancelled": (
         "rv64_ooo_iq.sv",
@@ -3230,32 +3230,32 @@ MUTATIONS = {
         "          d  = wd[s];",
         "          d  = wd[0];",
     ),
-    "fetch_c_pc_of_first_group": (
+    "ooo_fetch_c_pc_of_first_group": (
         "rv64_fetch.sv",
         "assign gc    = e2 ? hgr[2]  : e3 ? hgr[3]  : hgr[4];",
         "assign gc    = hgr[2];",
     ),
-    "fetch_c_stray_not_dropped": (
+    "ooo_fetch_c_stray_not_dropped": (
         "rv64_fetch.sv",
         "assign c_used  = {1'b0, c_end} + {3'b0, c_stray};",
         "assign c_used  = {1'b0, c_end};",
     ),
-    "fetch_c_behind_taken_branch": (
+    "ooo_fetch_c_behind_taken_branch": (
         "rv64_fetch.sv",
         "&& (!bi_pt || lo_tg) && (c16",
         "&& (c16",
     ),
-    "fetch_c_takes_marker": (
+    "ooo_fetch_c_takes_marker": (
         "rv64_fetch.sv",
         "b_ok && lo_v && !lo_fl &&",
         "b_ok && lo_v &&",
     ),
-    "fetch_c_joined_across_jump": (
+    "ooo_fetch_c_joined_across_jump": (
         "rv64_fetch.sv",
         "(hi_v && !hi_tg && !hi_fl));\n    assign c_pt",
         "(hi_v && !hi_fl));\n    assign c_pt",
     ),
-    "fetch_c_target_of_first_half": (
+    "ooo_fetch_c_target_of_first_half": (
         "rv64_fetch.sv",
         "assign gct   = lo_pt ? gc : gc1;",
         "assign gct   = gc;",
@@ -3275,7 +3275,7 @@ MUTATIONS = {
         "assign u_half = (HB == 1) ? HB'(1) : HB'(1) << u_pc[3];",
         "assign u_half = HB'(1);",
     ),
-    "icache_half_a_block_early": (
+    "ooo_icache_half_a_block_early": (
         "rv64_icache.sv",
         "got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}]",
         "got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b0}]",
@@ -3312,13 +3312,13 @@ def ordered_tests() -> list[str]:
 
 
 TESTS: list[str] = []
-_PREDICTOR = ("test_unit[rv64_bpu]", "test_bpu_sizes", "test_ooo_table", "test_predictor_tagged", "test_predictor_checkpoints", "test_timing_predictor")
+_PREDICTOR = ("test_unit[rv64_bpu]", "test_bpu_sizes", "test_predictor_tagged", "test_predictor_checkpoints", "test_timing_predictor")
 _FPU = ("test_unit[rv64_fpu]", "test_unit[rv64_fdivsqrt]")
 _MEMORY = ("test_random_memory", "test_memory_corner_cases", "test_timing_store", "test_timing_hit",
            "test_cache_")
 
 
-_OOO = ("test_ooo_wrong_path", "test_ooo_memory_order", "test_ooo_viol", "test_random_order",
+_OOO = ("test_ooo_groups", "test_ooo_wrong_path", "test_ooo_memory_order", "test_ooo_viol", "test_random_order",
         "test_random_memory", "test_squashed_walk", "test_false_jump",
         "test_interrupt_around", "test_paged[", "test_ooo_many", "test_ooo_corner", "test_random[",
         "test_random_irq", "test_random_paged", "test_directed[", "test_ooo")
@@ -3345,8 +3345,8 @@ def tests_for(name: str) -> list[str]:
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
         core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)
-        own = [t for t in TESTS if "test_unit[rv64_ooo_prf]" in t]
-        return own + core if MUTATIONS[name][0] == "rv64_ooo_prf.sv" else core
+        own = {"rv64_ooo_prf.sv": "test_unit[rv64_ooo_prf]", "rv64_ooo_table.sv": "test_ooo_table"}.get(MUTATIONS[name][0], "-")
+        return [t for t in TESTS if own in t] + core
     if MUTATIONS[name][0] == "rv64_bpu.sv" or name.startswith("bp_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _PREDICTOR))
     if name.startswith("fp_") or name in ("rvc_fsd_wrong_offset", "rvc_fldsp_as_cl", "regfile_f0_is_zero"):

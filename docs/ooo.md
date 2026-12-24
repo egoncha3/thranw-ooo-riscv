@@ -45,7 +45,7 @@ decided at dispatch: the instruction before it in the decode register may still 
   write port and can be LUT RAM.
 - **Commit** takes up to three, too. Alone go: whatever isn't an ordinary finished instruction (an
   exception, a system instruction, a load to be run again), and everything beside a wrongly predicted "jump".
-- What brought how much, before it was built: `scripts/widthmodel` (below).
+- What brought how much, before it was built: "Why three wide" below.
 
 ## Rename
 
@@ -231,6 +231,28 @@ Dispatch slots of the 2-wide version, from `OOO_PROFILE=1`:
 - Loads ahead of unknown stores change nothing above: those kernels compute their
   addresses from counters, so they are always ready. It pays off where an address
   comes from memory: `histogram` 29379 -> 24855 cycles (-15%).
+
+## Why three wide, and why just this
+
+`scripts/widthmodel` is a trace-driven timing model of this core (`trace.sh` records the traces, `sweep.py` runs
+many configurations). For the 2-wide core it was within 0.2% of the RTL's cycles on CoreMark and the C kernels, 1.3% on
+the memory kernels, 2.8% on Linux starting. Its gains in instructions per cycle, against that core:
+
+| | CoreMark | C kernels | branch kernels | Linux starting | Ubuntu, user mode |
+|---|---:|---:|---:|---:|---:|
+| 16-byte fetch, 3 dispatched and committed, third ALU | +24.0% | +9.8% | +21.5% | +17.6% | +8.9% |
+| ... built (RTL) | +23.1% | +9.9% | +20.7% | | |
+| store queue of 16 alone | 0 | 0 | 0 | +4.1% | +3.1% |
+| both | | | | +23.2% | +12.3% |
+| + `ROB=64`, issue queue of 24 | +25.4% | +10.1% | +23.6% | +24.4% | +14.2% |
+| both + a second load port | | | | | +17.5% |
+
+"Linux starting" is the first 45 million instructions of the Ubuntu image, all of them the kernel's; "user mode"
+the 45 million from the first program on. Both with a 256 KiB second-level cache and a memory 30 cycles away.
+
+Not built: a second branch port (1%), fusion of instruction pairs (GCC schedules them apart: 1 in
+1000 on CoreMark), ports chosen at dispatch (costs 2 to 4%; the fallback if picking the third-oldest ALU
+op ever limits the clock).
 
 ## Next steps, not in this version
 

@@ -20,7 +20,7 @@ import sim  # noqa: E402
 from ooo_monitor import FP_EVENTS  # noqa: E402
 from test_core import check_vs_iss, cycles_of  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only")
+pytestmark = pytest.mark.skipif(not sim.OOO or not sim.FPU, reason="out-of-order core with F and D only")
 
 SETUP = """
     li   x7, 3
