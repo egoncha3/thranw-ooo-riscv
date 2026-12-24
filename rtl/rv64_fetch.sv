@@ -91,7 +91,7 @@ module rv64_fetch
   output logic         q_pthi0,        // ... by a BTB entry at its 2nd parcel
   output logic [63:0]  q_ptgt0,        // predicted target
   output logic [CK_IW-1:0] q_ck0,      // predictor checkpoint of its fetch group
-  output logic         q_after0,       // ... it follows the group's not-taken branch
+  output logic         q_after0,       // always 0: the predictor no longer needs to know what follows a not-taken branch
   output logic         q_refetch0,     // incomplete: redirect to q_pc0
   output logic [1:0]   q_fault0,       // fetch fault kind (0 = none)
   output logic [63:0]  q_ftval0,       // ... at this address
@@ -108,7 +108,9 @@ module rv64_fetch
 
   // Predictor recovery (with redirect) and checkpoint release
   input  logic [CK_IW-1:0] rec_ck,
-  input  logic         rec_after,
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic         rec_after,      // (unused: see q_after0)
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic         rec_apply,
   input  logic         rel_valid,
   input  logic [CK_IW-1:0] rel_ck,
@@ -155,7 +157,6 @@ module rv64_fetch
   logic [PB-1:0][3:0]        pb_grp;               // fetch group
   logic [PB-1:0]             pb_pt, pb_tgt;
   logic [PB-1:0][1:0]        pb_flt;               // fault kind
-  logic [PB-1:0]             pb_after;
   logic [3:0]                head;
   logic [4:0]                count;
   logic [3:0]                ppop;                // parcels popped this cycle
@@ -255,15 +256,23 @@ module rv64_fetch
   assign p = ic_blk;
 
   // ----------------------------------------------------------- predictor
-  logic              bp_taken, bp_nt, bp_c, spec_valid;
+  logic              bp_taken, bp_c, spec_valid;
   logic [1:0]        bp_off;
   logic [63:0]       bp_target, spec_link;
   logic [CK_IW-1:0]  ck_id;
 
+`ifdef BP_SMALL                                    // tests: tiny tables, where everything collides
+  rv64_bpu #(.CKPTS(BP_CKPTS), .BTB_SETS(16), .STAMP_UNIT(3), .BIM_ENTRIES(16), .TAGE_ENTRIES(16), .ITT_ENTRIES(8),
+             .RAS_DEPTH(4)) u_bpu (
+`else
   rv64_bpu #(.CKPTS(BP_CKPTS)) u_bpu (
+`endif
     .clk         (clk),
     .rst_n       (rst_n),
     .if_pc       (pc),
+    .nx_valid    (nx_valid),
+    .nx_pc       (nx_pc),
+    .nx_group    (!pend),
     .alloc       (push),
     .spec_valid  (spec_valid),
     .spec_link   (spec_link),
@@ -271,12 +280,10 @@ module rv64_fetch
     .ck_full     (ck_full),
     .rec_valid   (redirect),
     .rec_ck      (rec_ck),
-    .rec_after   (rec_after),
     .rec_apply   (rec_apply),
     .rel_valid   (rel_valid),
     .rel_ck      (rel_ck),
     .pred_taken  (bp_taken),
-    .pred_nt     (bp_nt),
     .pred_off    (bp_off),
     .pred_c      (bp_c),
     .pred_target (bp_target),
@@ -315,6 +322,15 @@ module rv64_fetch
   assign spec_valid = push && !fpush && !pend;
   assign spec_link  = {pc[63:3], bp_off, 1'b0} + (bp_c ? 64'd2 : 64'd4);
 
+  // Where the next group starts. The predictor reads its tables with this address
+  logic        nx_valid;
+  logic [63:0] nx_pc, pc_seq;
+  assign pc_seq   = {pc[63:3] + 61'd1, 3'b000};
+  assign nx_valid = redirect || (push && !fpush);
+  assign nx_pc    = redirect             ? redirect_pc :
+                    pend                 ? pend_tgt :
+                    (taken && !straddle) ? bp_target : pc_seq;
+
   // ------------------------------------------------------- ID: aligner
   // Up to five head parcels are inspected (2 + 2 + one stray). Plain assigns
   // per element so Icarus tracks every change.
@@ -324,7 +340,6 @@ module rv64_fetch
   logic [4:0][3:0]        hgr;
   logic [4:0]             hpt;
   logic [4:0][1:0]        hfl;
-  logic [4:0]             haf;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [4:0]             hv, htg;
   for (genvar i = 0; i < 5; i++) begin : g_head
@@ -335,7 +350,6 @@ module rv64_fetch
     assign hpt[i]  = pb_pt[head + 4'(i)];
     assign htg[i]  = pb_tgt[head + 4'(i)];
     assign hfl[i]  = pb_flt[head + 4'(i)];
-    assign haf[i]  = pb_after[head + 4'(i)];
   end
 
   // Instruction A at parcel 0
@@ -411,7 +425,7 @@ module rv64_fetch
   assign q_pthi0    = a_pthi;
   assign q_ptgt0    = g_tgt[gat];
   assign q_ck0      = g_ck[ga];
-  assign q_after0   = haf[0];
+  assign q_after0   = 1'b0;
   assign q_refetch0 = a_ref;
   assign q_fault0   = a_flt_lo ? hfl[0] : a_flt_hi ? hfl[1] : 2'd0;
   assign q_ftval0   = {g_blk[gf], (a_flt_lo ? hoff[0] : hoff[1]), 1'b0};
@@ -424,7 +438,7 @@ module rv64_fetch
   assign q_raw1     = b_lo;
   assign q_ptgt1    = g_tgt[gbt];
   assign q_ck1      = g_ck[gb];
-  assign q_after1   = a16 ? haf[1] : haf[2];
+  assign q_after1   = 1'b0;
 
   // Parcels consumed by this cycle's issue (pop = 0, 1 or 2 instructions)
   assign ppop = (pop == 2'd0) ? 4'd0 :
@@ -449,8 +463,12 @@ module rv64_fetch
     end
 
   always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)        pc <= RESET_PC;
+    else if (nx_valid) pc <= nx_pc;
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      pc          <= RESET_PC;
       after_taken <= 1'b0;
       pend        <= 1'b0;
       pend_tgt    <= 64'b0;
@@ -464,9 +482,7 @@ module rv64_fetch
       pb_pt        <= '0;
       pb_tgt       <= '0;
       pb_flt       <= '0;
-      pb_after     <= '0;
     end else if (redirect) begin
-      pc          <= redirect_pc;
       after_taken <= 1'b0;
       pend        <= 1'b0;
       fault_hold  <= 1'b0;
@@ -487,7 +503,6 @@ module rv64_fetch
           pb_pt[i]    <= !fpush && taken && (w_o[i] == bp_off);
           pb_tgt[i]   <= (w_k[i] == 4'd0) && after_taken;
           pb_flt[i]   <= f_fault;
-          pb_after[i] <= !fpush && bp_nt && !pend && (w_o[i] > bp_off);
         end
       end
       if (fpush) begin
@@ -496,10 +511,6 @@ module rv64_fetch
         after_taken <= pend || (taken && !straddle);
         pend        <= straddle;
         if (straddle) pend_tgt <= bp_target;
-        if (pend || (taken && !straddle))
-          pc <= pend ? pend_tgt : bp_target;
-        else
-          pc <= {pc[63:3] + 61'd1, 3'b000};
       end
     end
   end
