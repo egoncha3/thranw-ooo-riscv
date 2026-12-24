@@ -2766,8 +2766,8 @@ MUTATIONS = {
         "else if (1'b0) pa_n ="),
     "l2_prefetch_beyond_4k": (
         'rv64_l2.sv',
-        "? 2'(PREFETCH) : pa_max[1:0];",
-        "? 2'(PREFETCH) : 2'(PREFETCH);"),
+        "? 3'(PREFETCH) : pa_max[2:0];",
+        "? 3'(PREFETCH) : 3'(PREFETCH);"),
     "l2_prefetched_flag_stays": (
         'rv64_l2.sv',
         't_tag   <= go_miss || go_write || first_use;',
@@ -2778,8 +2778,8 @@ MUTATIONS = {
         't_pf    <= op_kind == FETCH || (was_pf && op_kind == WRITE);'),
     "l2_prefetch_job_lost": (
         'rv64_l2.sv',
-        "begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end",
-        "begin pf_n0 <= 2'd0; end"),
+        "begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 3'd0; end",
+        "begin pf_n0 <= 3'd0; end"),
     "l2_prefetch_same_line_again": (
         'rv64_l2.sv',
         "pf_line[6:0] <= pf_line[6:0] + 7'd1; end",

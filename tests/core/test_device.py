@@ -79,9 +79,13 @@ def test_timing_fence_between_missing_loads():
     """Four loads that miss overlap, unless FENCEs order them. One that only stores follow
     costs nothing."""
     def cycles(name, fence):
-        body = "        mv   x5, x19\n        li   x6, 16\n1:\n" + "".join(
+        # (16 blocks in an order without equal steps, which the data prefetcher would follow)
+        body = "        mv   x5, x19\n        li   x6, 16\n        li   x12, 0\n1:\n" + "".join(
             f"        ld   x{rd}, {32 * i}(x5)\n        {fence}\n" for i, rd in enumerate((7, 8, 10, 11))) + """
-        addi x5, x5, 128
+        add  x12, x12, x6
+        andi x12, x12, 15
+        slli x5, x12, 7
+        add  x5, x5, x19
         addi x6, x6, -1
         bnez x6, 1b
 """

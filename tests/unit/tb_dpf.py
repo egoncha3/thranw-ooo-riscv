@@ -79,7 +79,7 @@ async def dpf_random(dut):
         load = None
         if rng.random() < (0.9 if cycle // 1000 % 2 else 0.3):
             w = rng.choice(walks)
-            w[1] = (w[1] + (w[2] if rng.random() < 0.97 else rng.randrange(-300, 300))) & 0xFFFF_FFFF
+            w[1] = (w[1] + (0 if rng.random() < 0.1 else w[2] if rng.random() < 0.97 else rng.randrange(-300, 300))) & 0xFFFF_FFFF
             load = (w[0], w[1])
         clear = rng.random() < 0.01
         dut.ld_v.value, dut.clear.value = load is not None, clear

@@ -33,7 +33,7 @@ module rv64_soc #(
   parameter int          ROB            = 32,       // its reorder buffer entries
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
-  parameter int          L2_PF          = 2         // ... lines it prefetches ahead
+  parameter int          L2_PF          = 4         // ... lines it prefetches ahead
 )(
   input  logic        clk,
   input  logic        rst_n,

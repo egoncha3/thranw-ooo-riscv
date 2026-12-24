@@ -37,7 +37,7 @@ module rv64_l2 #(
   parameter int KB       = 256,
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
-  parameter int PREFETCH = 2                     // lines ahead (0..7; 0: none)
+  parameter int PREFETCH = 4                     // lines ahead (0..7; 0: none)
 )(
   input  logic        clk,
   input  logic        rst_n,
