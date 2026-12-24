@@ -2884,6 +2884,28 @@ def test_cache_icache_jumps():
     assert per_jump < 32, per_jump                  # (without jump prefetch: 35)
 
 
+@default_caches
+def test_cache_icache_jumps_far_apart():
+    """A line that has a jump target in the table is left after one cycle, for one 64 KB away (another
+    tag). The target is asked for all the same."""
+    # near -> far -> c -> d -> five lines of one set, which throw each other out; the first of
+    # them is stored under `near`
+    order = ["near", "far", "c", "d"] + [f"m{k}" for k in range(5)]
+    place = {"near": 0, "c": 0x40, "d": 0x80, **{f"m{k}": 0x1100 + 0x1000 * k for k in range(5)}, "far": 0x11020}
+    code, at = "", 0
+    for name in sorted(place, key=place.get):
+        code += f"    .space {place[name] - at}\n{name}:"
+        if name == "m4":
+            code += "    addi x6, x6, -1\n    bnez x6, near\n    j    29f\n"
+            at = place[name] + 12
+        else:
+            code += f"    j    {order[order.index(name) + 1]}\n"
+            at = place[name] + 4
+    body = f"    li   x6, 60\n    j    near\n    .balign 4096\n    .option push\n    .option norvc\n{code}    .option pop\n29:  nop\n"
+    res = check_vs_iss("ic_jumps_far", programs.wrap(body), mem_check=True, mem_maxlat=0, mem_minlat=10)
+    assert res["mem_seen"]["jump target of a line left at once for a far one"] >= 20, res["mem_seen"]
+
+
 ICACHE_EVENTS = [
     "miss", "prefetch starts", "fetch from a line being refilled", "fetch waits for a line on its way",
     "miss waits: no free MSHR", "miss waits: set being refilled", "miss waits: prefetch goes first",
