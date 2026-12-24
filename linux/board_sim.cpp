@@ -7,9 +7,22 @@
 // transaction on the simulated bus, and the clock runs only during accesses and pauses. So the ARM thinks in no
 // time, but every access takes what it takes. "--net sim" is a small network of its own: 10.0.0.1 answers ARP and ping.
 // +type is typed on the console (\n for enter), a line each time +after has been printed.
+// +talk=FILE instead: lines "WAIT<tab>TEXT". When the console has shown WAIT, TEXT and enter are typed; an empty TEXT only waits.
+// "--net NAME" with any other name is a real TAP interface of this machine (fpga/rfsoc4x2/host/net.sh makes one): ssh works, slowly.
+//
+// Checkpoints: +save=NAME +save_every=CLOCKS writes NAME.N.model (the whole simulated chip and its RAM), .host and .img (the disk) at the next quiet
+// moment, and once more when the talk is over. "attach --no-enter --disk COPY-OF-NAME.N.img +load=NAME.N" goes on from there, with the same simulator.
+// +stop=1: end when the talk is over.
 // \] in it is Ctrl-]: rv64host leaves, and with +leave comes back so many clocks later, as "attach".
 
+#include <fcntl.h>
+#include <linux/if.h>
+#include <linux/if_tun.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <verilated_save.h>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -23,6 +36,8 @@ static Vrv64_board_sim* top;
 static uint64_t cyc, cyc_max;
 static std::string type_, after, seen;
 static size_t typed; static bool typing;
+static std::vector<std::pair<std::string, std::string>> talk; static size_t said;
+static std::string save_name, disk_name; static uint64_t save_every, save_next; static int saves; static bool talk_over;
 
 [[noreturn]] static void end(const char* why) {
     fflush(stdout);
@@ -97,12 +112,26 @@ void mem_wr(uint32_t a, const void* from, size_t n) {
         await_(top->h_bvalid, top->h_bready); clock_(); top->h_bready = 0;
     }
 }
-void idle(int busy) { for (int i = busy ? 200 : 2000; i; i--) clock_(); }
+static void save() {
+    std::string n = save_name + "." + std::to_string(saves++);
+    { VerilatedSave os; os.open((n + ".model").c_str()); os << *top; }
+    std::ofstream(n + ".host") << cyc << " " << typed << " " << typing << " " << said << "\n";
+    fflush(nullptr);
+    if (!disk_name.empty() && system(("cp --sparse=always '" + disk_name + "' '" + n + ".img'").c_str())) fprintf(stderr, "can't copy the disk\n");
+    fprintf(stderr, "\n--- saved %s at %llu clocks\n", n.c_str(), (unsigned long long)cyc);
+}
+void idle(int busy) {                                   // (no access is under way here, and every request served)
+    if (!save_name.empty() && !busy && (cyc >= save_next || talk_over)) { save(); save_next = cyc + save_every; }
+    if (!busy && talk_over && strlen(arg("stop=", "").c_str())) end("the talk is over");
+    if (!busy) talk_over = false;
+    for (int i = busy ? 200 : 2000; i; i--) clock_();
+}
 double seconds(void) { return cyc / 100e6; }
 uint64_t today(void) { return strtoull(arg("date=", "1798106400").c_str(), nullptr, 0) * 1000000 + cyc / 100; }     // (always the same: every run is alike)
 
 int key(void) {
     if (!typing || typed >= type_.size()) return -1;
+    if (!talk.empty() && typed + 1 == type_.size()) { typing = false; typed = 0; said++; talk_over = said == talk.size(); return '\n'; }
     char c = type_[typed++];
     if (c == '\n') typing = false;                      // one line per prompt
     if (c == '\x1d') return -2;
@@ -110,6 +139,19 @@ int key(void) {
 }
 void put(const void* text, size_t n) {
     fwrite(text, 1, n, stdout); fflush(stdout);
+    if (!talk.empty()) {
+        for (size_t i = 0; i < n; i++) {
+            if (typing || said >= talk.size()) { seen.clear(); continue; }
+            seen += ((const char*)text)[i];
+            const std::string& w = talk[said].first;
+            if (seen.size() > w.size()) seen.erase(0, 1);
+            if (seen != w) continue;
+            seen.clear();
+            if (talk[said].second.empty()) { said++; talk_over = said == talk.size(); }
+            else { type_ = talk[said].second + "\n"; typed = 0; typing = true; }
+        }
+        return;
+    }
     for (size_t i = 0; i < n; i++) {
         seen += ((const char*)text)[i]; if (seen.size() > after.size()) seen.erase(0, 1);
         if (seen == after && typed < type_.size()) { typing = true; seen.clear(); }
@@ -119,15 +161,24 @@ void put(const void* text, size_t n) {
 // --- a network with one other machine
 static std::deque<std::vector<uint8_t>> inbox;
 static const uint8_t MAC[6] = {2, 0, 0, 0, 0, 1}, IP[4] = {10, 0, 0, 1};
-static unsigned pings;
-int net_open(const char* name) { if (strcmp(name, "sim")) { fprintf(stderr, "only --net sim here\n"); return 1; } return 0; }
+static unsigned pings; static int tap = -1;
+int net_open(const char* name) {
+    if (!strcmp(name, "sim")) return 0;
+    struct ifreq r; memset(&r, 0, sizeof r);
+    strncpy(r.ifr_name, name, IFNAMSIZ - 1); r.ifr_flags = IFF_TAP | IFF_NO_PI;
+    tap = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
+    if (tap >= 0 && !ioctl(tap, TUNSETIFF, &r)) return 0;
+    perror(name); return 1;
+}
 int net_rd(void* f, size_t max) {
+    if (tap >= 0) { ssize_t n = read(tap, f, max); return n > 0 ? n : 0; }
     if (inbox.empty()) return 0;
     size_t n = inbox.front().size(); if (n > max) n = max;
     memcpy(f, inbox.front().data(), n); inbox.pop_front();
     return n;
 }
 void net_wr(const void* f, size_t n) {
+    if (tap >= 0) { if (write(tap, f, n) < 0) return; return; }
     std::vector<uint8_t> p((const uint8_t*)f, (const uint8_t*)f + n);
     if (n < 34) return;
     auto swap = [&](size_t a, size_t b, size_t k) { for (size_t i = 0; i < k; i++) std::swap(p[a + i], p[b + i]); };
@@ -154,10 +205,25 @@ int main(int argc, char** argv) {
         if (raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == 'n') { type_ += '\n'; i++; }
         else if (raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == ']') { type_ += '\x1d'; i++; }
         else type_ += raw[i];
+    if (std::string f = arg("talk=", ""); !f.empty()) {
+        std::ifstream in(f); std::string l;
+        if (!in) { perror(f.c_str()); return 2; }
+        while (std::getline(in, l)) if (size_t t = l.find('\t'); t != std::string::npos) talk.push_back({l.substr(0, t), l.substr(t + 1)});
+    }
+    save_name = arg("save=", ""); save_every = strtoull(arg("save_every=", "1000000000000").c_str(), nullptr, 0);
+    for (size_t i = 0; i + 1 < mine.size(); i++) if (!strcmp(mine[i], "--disk")) disk_name = mine[i + 1];
     top = new Vrv64_board_sim;
     top->rst_n = 0; top->clk = 0; top->eval();
     for (int i = 0; i < 5; i++) clock_();
     top->rst_n = 1; top->eval();
+    if (std::string f = arg("load=", ""); !f.empty()) {
+        std::ifstream in(f + ".host");
+        if (!in) { perror(f.c_str()); return 2; }
+        in >> cyc; size_t t, s; bool b; in >> t >> b >> s;              // (another talk may follow: it starts at its beginning)
+        VerilatedRestore os; os.open((f + ".model").c_str()); os >> *top;
+        cyc_max += cyc;
+    }
+    save_next = cyc + save_every;
     int r;
     mine.push_back(nullptr);
     r = host_main(mine.size() - 1, mine.data());

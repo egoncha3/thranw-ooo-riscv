@@ -2,7 +2,7 @@
 """Boots a disk in QEMU (linux/qemu.sh) and types: linux/qemu_talk.py DISK.img [--limit S] [--icount] WAIT TEXT [WAIT TEXT ...]
 
 Waits until the console shows WAIT, then types TEXT and enter. Everything the console says goes to standard output.
---icount: QEMU counts instructions, one per nanosecond, so times in the guest are 10^9 instructions; idle time is skipped.
+--icount: QEMU counts instructions, one per nanosecond, so 1 s of processor time in the guest is 10^9 instructions.
 The disk isn't changed (--write: it is).
 """
 import argparse
@@ -20,7 +20,7 @@ ap.add_argument("--icount", action="store_true")
 ap.add_argument("--write", action="store_true")
 ap.add_argument("talk", nargs="*")
 a = ap.parse_args()
-extra = (["-icount", "shift=0,sleep=off"] if a.icount else []) + ([] if a.write else ["-snapshot"])
+extra = (["-icount", "shift=0"] if a.icount else []) + ([] if a.write else ["-snapshot"])
 p = subprocess.Popen([str(Path(__file__).with_name("qemu.sh")), a.disk, *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 talk, end, seen = list(zip(a.talk[::2], a.talk[1::2])), time.time() + a.limit, b""
 while time.time() < end:

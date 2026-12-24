@@ -150,7 +150,7 @@ enum { RX = 0, TX = 1 };
 struct queue { int ready; uint32_t num, desc, drv, dev; uint16_t seen; };
 struct piece { uint32_t addr, len; int write; };
 static struct queue queues[DEVICES][2];
-static int disk = -1, disk_ro, net_on;
+static int disk = -1, disk_ro, net_on, no_enter;
 static uint64_t disk_size;
 static struct { unsigned long reads, writes, sent, received, bad; } stats;
 
@@ -440,6 +440,7 @@ static const char *usage =
     "  --mem MiB       RAM for Linux (default 1792: all)\n"
     "  --append TEXT   kernel command line instead of the device tree's\n"
     "  --limit S       give up after so many seconds\n"
+    "  --no-enter      attach: without pressing enter for a new prompt\n"
     "Ctrl-] leaves the console; the processor goes on until `stop`.\n";
 
 int host_main(int argc, char **argv) {
@@ -450,6 +451,7 @@ int host_main(int argc, char **argv) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--ro")) { disk_ro = 1; continue; }
         if (!strcmp(a, "--no-disk")) { no_disk = 1; continue; }
+        if (!strcmp(a, "--no-enter")) { no_enter = 1; continue; }
         if (!strcmp(a, "-v")) { verbose = 1; continue; }
         if (strncmp(a, "--", 2)) { arg = a; continue; }
         if (!v) return fail("%s: what?", a);
@@ -500,7 +502,7 @@ int host_main(int argc, char **argv) {
         if (!(reg_rd(STATUS) & ON)) return fail("the processor isn't running");
         memset(queues, 0, sizeof queues);
         reg_wr(CTRL, RUN | CON_WAIT);
-        reg_wr(CON_RX, '\r');
+        if (!no_enter) reg_wr(CON_RX, '\r');
         /* requests that nobody answered meanwhile */
         serve_devices(0xFF00);
         for (int d = 0; d < DEVICES; d++) for (int q = 0; q < 2; q++) if (!(d == NET && q == RX)) serve_queue(d, q);
