@@ -125,6 +125,14 @@ Verilator comes first on `PATH`.
   store reaching the TLB through a page walk, was found that way, not by a test.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
 
+## Measuring
+
+- `bench/coremark/run.sh`: CoreMark/MHz of both cores (3 minutes). No memory in it.
+- `scripts/measure_ubuntu.sh NAME ooo`: 45 million instructions of Ubuntu (10 minutes; the image
+  first: `linux/ubuntu.sh`). The number that counts for caches, predictor and memory.
+- `scripts/bpmodel/`: branch traces and a predictor model, to try ideas before writing RTL.
+- `fpga/paths.py`: the longest logic paths of a netlist.
+
 ## Debugging
 
 - Test output: `build/core/<test>/` (assembly, ELF, `result.json` with commits,
