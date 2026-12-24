@@ -47,11 +47,15 @@ async def monitor(dut, seen: Counter) -> None:
             seen["prefetch: line already there"] += i(c.pf_hw) and (i(c.p1_h) != 0 or i(c.p1_mm))
             seen["prefetch can't start"] += i(c.pf_hw) and not i(c.p1_h) and not i(c.p1_mm) and not i(c.go1)
             seen["prefetch waits for MSHRs"] += i(c.hp_req) and not i(c.two_free)
-            seen["prefetch goes before a store"] += i(c.pf_hw) and i(c.st_req)
+            seen["prefetch goes before a store"] += i(c.hp_go) and i(c.st_req)
             seen["prefetch forgotten: cache control, atomic, device"] += i(p.clear) and i(p.q_v) != 0
             seen["prefetch forgotten: queue full"] += i(p.push) and i(p.q_v) >> i(p.q_wr) & 1
             line = i(c.hp_line)
             assert not i(c.pf_hw) or 0x8000_0000 <= 32 * line < 0xF000_0000, f"prefetch from {32 * line:#x}"
+            if i(c.hp_go):
+                assert bin(i(c.m_v)).count("1") <= len(c.m_v) - 2, "a prefetch takes the last free MSHR"
+                assert not i(c.sp_req), "a prefetch goes before cache control, an atomic or a device access"
+            assert not i(c.pf_done) or i(c.p1_line) == i(c.pf_addr) >> 5, "a later store's line counts as fetched, but another was looked up"
         seen["operand wait"] += i(core.ex_opwait)
         seen["late write, lane 0"] += i(core.take0)
         seen["late write, lane 1"] += i(core.take1)

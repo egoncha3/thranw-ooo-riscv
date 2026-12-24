@@ -74,13 +74,17 @@ async def dpf_random(dut):
     walks = []                                    # [PC, address, step]
     for cycle in range(30000):
         if len(walks) < 5 or rng.random() < 0.01:
-            step = rng.choice([1, 2, 4, 8, 8, -8, 24, 32, -32, 40, 64, -64, 256, 1000, 2040, -2048, 2048, 5000, 0, -1])
+            step = rng.choice([1, 2, 4, 8, 8, -8, 24, 32, -32, 40, 64, -64, 256, 1000, 2040, -2048, 2048, 4096, -8192, 5000, 0, -1])
             walks = walks[-6:] + [[rng.choice([rng.randrange(1, 1 << 16), 64 * rng.randrange(1, 1000) + 5]), rng.randrange(0x8000_0000, 0x8800_0000), step]]
         load = None
         if rng.random() < (0.9 if cycle // 1000 % 2 else 0.3):
             w = rng.choice(walks)
             w[1] = (w[1] + (0 if rng.random() < 0.1 else w[2] if rng.random() < 0.97 else rng.randrange(-300, 300))) & 0xFFFF_FFFF
-            load = (w[0], w[1])
+            pc = w[0]
+            if w[2] & 8 and rng.random() < 0.3:   # another load with the same place in the table takes this step
+                pc ^= 64
+                seen["shared place"] += 1
+            load = (pc, w[1])
         clear = rng.random() < 0.01
         dut.ld_v.value, dut.clear.value = load is not None, clear
         dut.ld_pc.value, dut.ld_addr.value = load or (rng.randrange(1 << 16), rng.randrange(1 << 32))
@@ -96,4 +100,4 @@ async def dpf_random(dut):
         m.step(load, clear, done, seen)
         await FallingEdge(dut.clk)
     dut._log.info(f"{dict(seen)}")
-    assert all(seen[k] > 20 for k in ("push", "leaves the page", "asked for already", "queue full", "clear", "step too big")), seen
+    assert all(seen[k] > 20 for k in ("push", "leaves the page", "asked for already", "queue full", "clear", "step too big", "shared place")), seen
