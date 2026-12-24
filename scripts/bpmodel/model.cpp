@@ -66,6 +66,7 @@ struct Look {                                                    // what a group
     u64 pc; Hist h;                                              // before the group
     u64 ppc; Hist ph;                                            // the group before it, and its history
     u32 ix[MAXT], tg[MAXT], iix[MAXT], itg[MAXT];
+    signed char bim[4]; Ent e[MAXT][4]; int way[4];          // (snap=1)
 };
 struct Train { long at; Look l; Rec r; int kind; bool ind, taken; };
 
@@ -79,16 +80,22 @@ struct Model {
     int ib = p("itb", 8), itmode = p("itt", 1);
     int NT = p("tage", 0), tb = p("tb", 9), tt = p("tt", 9), ahead = p("ahead", 1);
     int hl[MAXT], ubits = p("ubits", 1), uperiod = p("uperiod", 18), nalloc = p("nalloc", 1), usealt = p("usealt", 1);
+    int tagh = p("tagh", 0);         // history in the tags: 0: up to this group, 1: only up to the one before, one fold
+    int snap = p("snap", 0);         // 1: training works from what the prediction read (no second read port)
     int cbits = p("cbits", 3);
     int NI = p("ittage", 0), itb = p("ittb", 7), ittt = p("ittt", 9), ihl[MAXT];
     int l2 = p("l2sets", 0), l2ways = p("l2ways", 2);
+    int lru1 = p("lru1", 0);         // replace by 1: a bit per set (indexed like way 0), 2: a bit per entry, set when it trains, which clears the
+                                     // other way's, 3: a time stamp per entry (stampb bits, in units of 1 << stampu trainings), instead of real ages
+    int stampb = p("stampb", 6), stampu = p("stampu", 10);
+    int ittlast = p("ittlast", 0);   // tagged indirect targets: 1: the last one, no confidence, 2: one 2-bit confidence per entry
     int hash = p("hash", 0);         // BTB set: 1: way 1 hashed with the tag (skewed), 2: both
     int jal = p("jaldec", 0);
     int place = p("place", 0);       // direction by the branch's place in the block, not by its BTB way: a bimodal counter
                                      // per parcel, tagged tables with a bank per 1: odd / even parcel, 2: half of the block
     int stale = p("stale", 0);       // the group fetched right after a mispredict doesn't see what that one taught yet
     // --- state
-    vector<Btb> btb, btb2; vector<u32> age, age2; u32 now = 0;
+    vector<Btb> btb, btb2; vector<u32> age, age2; vector<u8> mru; u32 now = 0;
     vector<signed char> bim[4], gsh[4], cho[4];
     vector<pair<int, u64>> itt; vector<Ent> T[MAXT][4]; vector<IEnt> I[MAXT];
     Hist h, ph; u64 ppc = 0; vector<u64> ras; int alt = 0; u32 rnd = 1; long upd = 0, br_mp = 0;
@@ -96,7 +103,7 @@ struct Model {
     long resync = 0, mp = 0, ovr = 0, ovr_good = 0, cls[8] = {0}, l2hit = 0, jalfix = 0, prov[MAXT + 1] = {0}, provbad[MAXT + 1] = {0};
 
     Model() {
-        btb.resize(sets * ways); age.assign(sets * ways, 0);
+        btb.resize(sets * ways); age.assign(sets * ways, 0); mru.assign(sets, 0);
         if (l2) { btb2.resize(l2 * l2ways); age2.assign(l2 * l2ways, 0); }
         for (int w = 0; w < 4; w++) { bim[w].assign(1 << bb, 1); gsh[w].assign(1 << gb, 1); cho[w].assign(1 << gb, 1); }
         itt.assign(1 << ib, {-1, 0});
@@ -113,11 +120,11 @@ struct Model {
         const Hist& hi = ahead ? l.ph : l.h; u64 b = (ahead ? l.ppc >> 1 : l.pc >> 3), c = l.pc >> 3;
         for (int t = 0; t < NT; t++) {
             l.ix[t] = (mix(b, tb) ^ hi.fold(hl[t], tb) ^ (t * 0x55)) & ((1 << tb) - 1);
-            l.tg[t] = (mix(c, tt) ^ l.h.fold(hl[t], tt) ^ l.h.fold(hl[t], tt - 1) << 1) & ((1 << tt) - 1);
+            l.tg[t] = (mix(c, tt) ^ (tagh ? l.ph.fold(hl[t], tt) : l.h.fold(hl[t], tt) ^ l.h.fold(hl[t], tt - 1) << 1)) & ((1 << tt) - 1);
         }
         for (int t = 0; t < NI; t++) {
             l.iix[t] = (mix(b, itb) ^ hi.fold(ihl[t], itb)) & ((1 << itb) - 1);
-            l.itg[t] = (mix(c, ittt) ^ l.h.fold(ihl[t], ittt) ^ l.h.fold(ihl[t], ittt - 1) << 1) & ((1 << ittt) - 1);
+            l.itg[t] = (mix(c, ittt) ^ (tagh ? l.ph.fold(ihl[t], ittt) : l.h.fold(ihl[t], ittt) ^ l.h.fold(ihl[t], ittt - 1) << 1)) & ((1 << ittt) - 1);
         }
     }
     u32 gx(const Look& l) const { return (l.pc >> 3 ^ l.h.w[0]) & ((1 << gb) - 1); }
@@ -144,7 +151,7 @@ struct Model {
     }
     u64 btag(u64 pc, int n) const { return (pc >> 3) / n & ((1ull << tagw) - 1); }
     int ent(u64 pc, int w) const {
-        u64 b = pc >> 3; if (hash > 1 || (hash && (w & 1))) b ^= b / sets ^ b / sets / sets * 5;
+        u64 b = pc >> 3; if (hash > 1 || (hash && (w & 1))) b ^= b / sets;                  // (the tag stays as it is: no two blocks look the same)
         return int(b % sets) * ways + w;
     }
     int find(u64 pc, int off) const {
@@ -152,6 +159,12 @@ struct Model {
         return -1;
     }
     int victim1(u64 pc) const {
+        if (lru1 == 1) return !mru[(pc >> 3) % sets];
+        if (lru1 == 3) {                                          // the older one; (an entry not used for too long looks new)
+            u32 m = (1 << stampb) - 1, t = now >> stampu;
+            return ((t - age[ent(pc, 0)]) & m) < ((t - age[ent(pc, 1)]) & m);
+        }
+        if (lru1 == 2) return age[ent(pc, 0)] && !age[ent(pc, 1)];
         int v = 0; for (int w = 0; w < ways; w++) { if (!btb[ent(pc, w)].v) return w; if (age[ent(pc, w)] < age[ent(pc, v)]) v = w; }
         return v;
     }
@@ -162,13 +175,18 @@ struct Model {
     void bump(signed char& c, bool up, int lo, int hi) { if (up) { if (c < hi) c++; } else if (c > lo) c--; }
 
     void train(const Train& u) {
-        const Rec& r = u.r; int off = r.pc >> 1 & 3, w = find(r.pc, off); bool fresh = false;
+        const Rec& r = u.r; int off = r.pc >> 1 & 3, w = snap ? u.l.way[off] : find(r.pc, off); bool fresh = false;
+        if (snap && u.kind == BRANCH) {
+            bim[off][(r.pc >> 3) & ((1 << bb) - 1)] = u.l.bim[off];
+            for (int t = 0; t < NT; t++) T[t][off >> 1][u.l.ix[t]] = u.l.e[t][off >> 1];
+        }
         now++; upd++;
         if (w < 0) {
             if (!u.taken) return;
             w = victim1(r.pc); fresh = true;
         }
-        age[ent(r.pc, w)] = now;
+        if (lru1 == 2) { age[ent(r.pc, 0)] = w == 0; age[ent(r.pc, 1)] = w == 1; } else age[ent(r.pc, w)] = lru1 == 3 ? now >> stampu : now;
+        mru[(r.pc >> 3) % sets] = w;
         if (u.taken) {
             btb[ent(r.pc, w)] = {true, btag(r.pc, sets), u8(off), u8(u.kind), r.len, u.ind, r.next};
             if (l2) {
@@ -210,7 +228,11 @@ struct Model {
                 if (uperiod && upd % (1l << uperiod) == 0) for (int t = 0; t < NT; t++) for (int k = 0; k < 4; k++) for (Ent& e : T[t][k]) e.u >>= 1;
             }
         }
-        if (u.ind) {
+        if (u.ind && ittlast == 2) for (int t = 0; t < NI; t++) {
+            IEnt& e = I[t][u.l.iix[t]]; bool hit = e.tag == u.l.itg[t], good = hit && e.tgt == r.next;
+            if (good) { if (e.c < 3) e.c++; } else if (e.c) e.c--; else e = {u.l.itg[t], r.next, 0, 0};
+        } else if (u.ind && ittlast) { for (int t = 0; t < NI; t++) I[t][u.l.iix[t]] = {u.l.itg[t], r.next, 1, 0}; }
+        else if (u.ind) {
             if (itmode) { auto x = ittx(u.l); itt[x.first] = {x.second, r.next}; }
             int pr = -1; for (int t = 0; t < NI; t++) if (I[t][u.l.iix[t]].tag == u.l.itg[t]) pr = t;
             bool good = false;
@@ -244,6 +266,10 @@ struct Model {
             while (!q.empty() && q.front().at + delay <= grp) { train(q.front()); q.pop_front(); }
             u64 blk = pc >> 3; int o0 = pc >> 1 & 3;
             Look l; l.pc = pc; l.h = h; l.ppc = ppc; l.ph = ph; index(l);
+            if (snap) for (int o = 0; o < 4; o++) {
+                l.bim[o] = bim[o][blk & ((1 << bb) - 1)]; l.way[o] = find(pc, o);
+                for (int t = 0; t < NT; t++) l.e[t][o] = T[t][o & 1][l.ix[t]];
+            }
             // ---- L2 BTB: what the first level lacks (counted: a bubble each)
             if (l2) for (int x = 0; x < l2ways; x++) {
                 Btb& e = btb2[blk % l2 * l2ways + x];
