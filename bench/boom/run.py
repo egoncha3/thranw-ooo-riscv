@@ -6,14 +6,14 @@ Adds to build/boom/results.json; --table prints what is there as Markdown. Check
 must be the same on every core that runs the same binary.
 """
 import argparse, json, math, re, subprocess, sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 W = Path(__file__).resolve().parents[2] / "build" / "boom"
 KERNELS = {"bench": ["matmul", "qsort", "crc32", "sieve"],
            "branchbench": ["lexer", "interp", "bsearch", "tree", "recurse", "match", "lz", "calls"],
            "mem": ["triad", "copy", "stride", "chase", "update", "histogram", "scatter"]}
-KERNELS["membig"] = KERNELS["mem"]
+KERNELS |= {"membig": KERNELS["mem"], "benchw": KERNELS["bench"], "branchbenchw": KERNELS["branchbench"]}
 STORE = W / "results.json"
 
 
@@ -60,7 +60,8 @@ res = json.loads(STORE.read_text()) if STORE.exists() else {}
 if a.what:
     sims, progs, lats = (x.split(",") for x in a.what)
     with ThreadPoolExecutor(a.jobs) as ex:
-        for key, r in ex.map(run, [(s, q, l) for q in progs for l in lats for s in sims]):
+        for f in as_completed([ex.submit(run, j) for j in [(s, q, l) for q in progs for l in lats for s in sims]]):
+            key, r = f.result()
             if "error" in r:
                 print("FAILED", key, r["error"]); continue
             res[key] = r; STORE.write_text(json.dumps(res, indent=0, sort_keys=True))

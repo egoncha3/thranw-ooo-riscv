@@ -7,7 +7,9 @@
 # Needs git, a JDK (17 or 21), Maven, curl.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd); w=$root/build/boom; g=$w/chipyard/generators; mkdir -p "$w/dl"
-L2_KB=${L2_KB:-256}; sizes=${*:-medium large mega}
+# FPGA=1: for synthesis -> build/boom/fpga_<size>_<L2_KB>: memories with asynchronous reads marked "distributed"
+# (firtool's own workaround for a Vivado bug); nothing else differs
+L2_KB=${L2_KB:-256}; FPGA=${FPGA:-0}; kind=rtl; [ "$FPGA" = 0 ] || kind=fpga; sizes=${*:-medium large mega}
 
 if [ ! -d "$w/chipyard" ]; then
     git clone -q --depth 1 -b 1.13.0 https://github.com/ucb-bar/chipyard "$w/chipyard"
@@ -30,12 +32,12 @@ if [ ! -e "$w/classes/.done" ] || [ "$root/bench/boom/BoomGen.scala" -nt "$w/cla
     touch "$w/classes/.done"
 fi
 one() {
-    local s=$1 o=$w/rtl_$1_$L2_KB; rm -rf "$o"; mkdir -p "$o"
+    local s=$1 o=$w/${kind}_$1_$L2_KB; rm -rf "$o"; mkdir -p "$o"
     java -Xmx4500m -Xss64m -cp "$jars$w/macros:$w/classes" boomcmp.BoomGen "$s" "$L2_KB" "$o" > "$o/elaborate.log" 2>&1
     # Memories stay behavioural Verilog (block RAM or LUT-RAM is up to the tool). Assertions are inside `ifndef SYNTHESIS
     "$firtool" --format=fir --split-verilog --disable-annotation-unknown --disable-all-randomization --strip-debug-info \
         --lowering-options=disallowLocalVariables,disallowPackedArrays,locationInfoStyle=none \
-        "$o/BoomTop.fir" -o "$o" > "$o/firtool.log" 2>&1 || { tail -5 "$o/firtool.log"; return 1; }
+        $([ "$FPGA" = 0 ] || echo --add-vivado-ram-address-conflict-synthesis-bug-workaround) "$o/BoomTop.fir" -o "$o" > "$o/firtool.log" 2>&1 || { tail -5 "$o/firtool.log"; return 1; }
     rm "$o/BoomTop.fir"
     echo "$o: $(ls "$o" | grep -c 'v$') files, $(cat "$o"/*.sv | wc -l) lines"
 }

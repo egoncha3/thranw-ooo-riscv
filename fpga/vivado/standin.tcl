@@ -10,7 +10,7 @@ set windows [expr {[lindex $argv 0] eq "windows"}]                 ;# splits at 
 if {$windows} { set argv [split [join [lrange $argv 1 end] =] =] }
 set part_missing [expr {[info exists env(NO_ZU48DR)]}]
 set F [dict create]; set nets [dict create]; set cells [dict create]; set runs [dict create]
-set segs {}; set validated 0; set routed 0
+set segs {}; set validated 0; set routed 0; set synthesised 0
 proc fail {text} { puts stderr "STAND-IN: $text"; exit 3 }
 proc flag {args_ name} { set i [lsearch -exact $args_ $name]; if {$i < 0} { return "" }; lindex $args_ $i+1 }
 proc must_exist {files} { foreach f $files { if {![file exists $f]} { fail "no file $f" } } }
@@ -141,7 +141,7 @@ proc launch_runs {n args} {
 proc wait_on_run {n} {}
 proc get_runs {n} { return $n }
 proc open_run {n} { set ::routed 1 }
-proc synth_design {args} {
+proc synth_design {args} { set ::synthesised 1
     set top [flag $args -top]; set g [flag $args -generic]
     set f [lsearch -inline $::files */$top.sv]; if {$f eq ""} { fail "no file for the module $top" }
     set h [open $f]; set t [read $h]; close $h
@@ -151,8 +151,8 @@ foreach c {opt_design place_design phys_opt_design write_checkpoint} { proc $c {
 proc route_design {args} { set ::routed 1 }
 proc get_clocks {args} { return clk_out1_rv64sys_clk_0 }
 proc get_timing_paths {args} { if {!$::routed} { fail "no routed design" }; return [expr {[flag $args -max_paths] > 1 ? {p1 p2 p3} : "p1"}] }
-foreach c {report_timing_summary report_timing report_utilization report_design_analysis report_drc report_clock_interaction report_cdc} {
-    proc $c {args} { if {!$::routed} { fail "no routed design" }
+foreach c {report_timing_summary report_timing report_utilization report_design_analysis report_ram_utilization report_drc report_clock_interaction report_cdc} {
+    proc $c {args} { if {!$::routed && !($::synthesised && [string match "*_synth*" $args])} { fail "no routed design" }
         set f [open [flag $args -file] w]; puts $f "| CLB LUTs                   | 71234 |     0 |\n| Block RAM Tile | 88.5 |"; close $f }
 }
 if {[info commands "::tcl::dict::getdef"] eq ""} {                  ;# Tcl 8.6
