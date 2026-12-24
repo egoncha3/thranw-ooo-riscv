@@ -2,6 +2,8 @@
 #
 #   vivado -mode batch -source fpga/vivado/timing.tcl -tclargs [name=value ...]
 #
+# or in Vivado's Tcl console: set argv {core=ooo mhz=60}; source .../fpga/vivado/timing.tcl
+#
 #   core=inorder|ooo   which core                                  (default ooo)
 #   fpu=0|1            with F and D                                (default 1)
 #   mhz=<n>            clock to aim for                            (default 125)
@@ -17,6 +19,7 @@
 #
 # Not run yet: written without access to Vivado.
 
+if {![info exists argv]} { set argv {} }
 set opt [dict create core ooo fpu 1 mhz 125 part "" effort fast]
 foreach a $argv {
     if {![regexp {^(\w+)=(.*)$} $a -> k v] || ![dict exists $opt $k]} { error "unknown option $a" }
