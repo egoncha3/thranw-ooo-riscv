@@ -88,6 +88,9 @@ def check_vs_iss(name: str, asm: str, min_traps: int = 0, min_irqs: int = 0,
     return res
 
 
+no_l2 = pytest.mark.skipif(sim.L2, reason="for a slow memory right behind the first-level caches")
+
+
 # ---------------------------------------------------------------------------
 # 1. Directed programs
 # ---------------------------------------------------------------------------
@@ -2607,6 +2610,7 @@ def test_timing_fetch_walk():
 
 
 @in_order_only
+@no_l2
 def test_timing_hit_under_miss():
     # A load that misses every time (a new line each iteration), then work
     # that doesn't need it: the work must go on during the miss

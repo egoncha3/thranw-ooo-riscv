@@ -2626,7 +2626,7 @@ MUTATIONS = {
         "assign ar_free = 1'b1;"),
     "l2_no_prefetch_after_miss": (
         'rv64_l2.sv',
-        'else if (go_miss && op_kind == READ) pa_n =',
+        'else if (pa_miss) pa_n =',
         "else if (1'b0) pa_n ="),
     "l2_prefetch_beyond_4k": (
         'rv64_l2.sv',

@@ -98,7 +98,7 @@ class Master:
         k = self.beat if self.w_on else 0
         v["wvalid"].append(self.w_on); v["wdata"].append(beats[k][0]); v["wstrb"].append(beats[k][1])
         v["wlast"].append(k == len(beats) - 1)
-        v["rready"].append(r.random() < p["take"]); v["bready"].append(r.random() < p["take"])
+        v["rready"].append(r.random() < p["take"]); v["bready"].append(r.random() < p.get("ack", p["take"]))
         self.ready = v["rready"][-1], v["bready"][-1]
 
     def sample(self, s, done):
@@ -196,6 +196,7 @@ async def l2_random(dut):
               dict(base, read=.9, write=.1, near=0, send=1, take=1, sets=1, more=12),        # misses, all in one set
               dict(base, read=.9, write=.9, whole=1, near=.1, send=1, take=1, more=8),       # both, as fast as it goes
               dict(base, read=.3, write=.2, near=.8, end=1),
+              dict(base, read=.2, write=.9, send=1, ack=.03),                               # responses are taken late
               dict(base, read=.3, write=.3, near=.6, send=1, take=1, more=12)]              # misses in pairs
     n = int(os.environ.get("N_L2", "1200"))
     seed = int(os.environ.get("L2_SEED", "0"))
@@ -215,7 +216,7 @@ async def l2_random(dut):
             for m in masters:
                 m.ask()
             await step(dut, masters, model, s, done)
-        for _ in range(20000):
+        for _ in range(6000):
             if all(m.idle() for m in masters):
                 break
             await step(dut, masters, model, s, done)
@@ -224,8 +225,11 @@ async def l2_random(dut):
     rd = Master(0, rng, model, lines, dict(base, take=1))
     for a in sorted(used):
         rd.ar = (8, a, 3)
-        while not rd.idle():
+        for _ in range(1000):
             await step(dut, [rd, masters[1]], model, s, done)
+            if rd.idle():
+                break
+        assert rd.idle(), "the last reads hang"
     dut._log.info(f"{dict(done)}")
     dut._log.info(f"{dict(seen)}")
     assert done["reads"] > n / 4 and done["writes"] > n / 4 and done["beats of different IDs mixed"] > 10, done

@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 import programs  # noqa: E402
 import sim  # noqa: E402
 from programs import ENV_CBCFE, ENV_FLUSH, ENV_INVAL, MENV_PBMTE, WAY, cbo  # noqa: E402
-from test_core import SIG_X24, UNMODELLED, check_vs_iss, timed  # noqa: E402
+from test_core import SIG_X24, UNMODELLED, check_vs_iss, no_l2, timed  # noqa: E402
 
 N_DEVICE = int(os.environ.get("N_DEVICE", "16"))
 ALL = MENV_PBMTE | ENV_CBCFE | ENV_INVAL
@@ -74,6 +74,7 @@ def test_fence_after_waiting_for_a_device():
     check_vs_iss("device_fence", programs.wrap(body), mem_maxlat=0)
 
 
+@no_l2
 def test_timing_fence_between_missing_loads():
     """Four loads that miss overlap, unless FENCEs order them. One that only stores follow
     costs nothing."""

@@ -44,6 +44,7 @@ FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and 
 _CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 2, "IC_MSHRS": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 2}
 CACHES = {k: int(os.environ.get(k, v)) for k, v in _CACHES.items()}
 CACHES_TAG = "".join(f"_{k.lower()}{v}" for k, v in CACHES.items() if v != _CACHES[k])
+L2 = CACHES["L2_KB"] != 0
 SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
            + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}") + CACHES_TAG)
 

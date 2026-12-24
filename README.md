@@ -25,6 +25,8 @@ Both have:
   a chooser, a history-indexed table for indirect jumps, and a return stack
 - 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next two
   lines, the D$ is non-blocking
+- optional second-level cache in block RAM, in front of the memory (`L2_KB`, 0 = none; 256 KiB
+  recommended): devices see it too, so software doesn't have to know about it
 - a 64-bit AXI4 master port (32-bit physical addresses)
 
 They share the fetch unit, predictor, decoder, execution units, CSR file,
@@ -429,6 +431,7 @@ the cache itself.
   (`linux/copytest.c`).
   - `cbo.*` works on the 32-byte line of any address in RAM, however the page is mapped, and
     needs the permission to read it. Faults are those of a store (15, 7).
+  - A second-level cache changes nothing here: devices go through it.
   - Atomics on an uncached page: access fault. Instruction fetch ignores the type: FENCE.I.
 - **Ordering:** `FENCE` holds back later loads (if its successor set has R or I) until all
   older loads have their data, so a program that waited for a device then sees what the
@@ -451,6 +454,32 @@ the cache itself.
   - writes: a 4-beat line or a single beat with byte strobes, sent one after the other without
     waiting for the responses, all with ID 0
 - The SoC has a 1→3 AXI interconnect: RAM, CLINT, test I/O.
+
+### Second-level cache
+`rv64_l2.sv`, on the memory side: behind the interconnect and in front of the memory controller, AXI4
+slave to one and master to the other. Every access to RAM goes through it, a device's too
+(`rv64_axi_merge.sv`). So nobody can see it, cleaning a line to it is enough (`cbo.clean`), and
+nothing in the core or in software changes. `L2_KB` sets the size (0: none), `L2_WAYS` 4 or 8 ways.
+
+- 32-byte lines like the first-level caches, write-back, tree pseudo-LRU. Tags, data and the LRU
+  tree are block RAMs with registered reads, one read and one write port each. After reset it clears
+  its tags (a cycle per set) and accepts nothing meanwhile.
+- **Hit:** the first doubleword is on the bus in the third cycle after its address was taken, the others
+  follow one per cycle, also from one line to the next. All ways are read together with the tags.
+- **One operation at a time looks up the RAMs**, 4 cycles each, as a line has 4 beats. The next one sees
+  everything the last one did, so there are no hazards between them, with one exception: a read that
+  starts in the upper half of a line waits for a doubleword that is still being written.
+- **Misses:** 8 in flight. A beat from memory goes to whoever waits for it and into the RAM at the same
+  time. Hits and other misses go on; answers with different IDs overtake each other.
+  What can't be done yet (the line is on its way, its write-back isn't confirmed, no free register) goes back and
+  is tried again when something changes.
+- **Writes** are confirmed as soon as all their data is in the write queue (4 entries); a read
+  looks for its line there first. A line written whole replaces another one without reading memory.
+  Part of a line that isn't there: the line is fetched first.
+- **Prefetch:** a read that misses also fetches the next two lines, and the first read of a prefetched line
+  the one two further on, within 4 KiB. A program that reads on finds everything there.
+- **Limits:** a burst has to stay within a 32-byte line, and an ID can have one read in flight. Both hold for the
+  core. A real device with longer bursts needs an adapter that splits them in front of it.
 
 ### M extension and interrupts
 - **Multiply** (`rv64_mul.sv`):
@@ -529,11 +558,14 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_decoder.sv`, `rv64_imm_gen.sv`, `rv64_branch_unit.sv`, `rv64_lsu.sv` | datapath pieces |
 | `rtl/rv64_mul.sv`, `rv64_div.sv`, `rv64_csr.sv`, `rv64_clint.sv` | M extension, CSRs and privilege state, CLINT |
 | `rtl/rv64_axi_xbar.sv`, `rv64_axi_regs.sv` | 1→3 interconnect, AXI→register adapter |
+| `rtl/rv64_l2.sv` | second-level cache in front of the RAM |
+| `rtl/rv64_axi_merge.sv` | 2→1: the core and a device share the RAM |
+| `rtl/rv64_axi_copy.sv` | simulation: a device that copies memory, with an AXI4 master of its own |
 | `rtl/rv64_uart.sv`, `rv64_plic.sv` | 16550-compatible UART (registers and FIFOs), interrupt controller |
 | `linux/` | builds and boots Linux on the simulated SoC |
 | `rtl/rv64_axi_mem_sim.sv` | simulation RAM: random latency (`+mem_maxlat`, `+mem_minlat`, `+mem_seed`), 4 overlapping reads |
-| `rtl/rv64_axi_check.sv` | ends the simulation if the core breaks an AXI rule, or fetches from anything but RAM |
-| `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS` parameters) |
+| `rtl/rv64_axi_check.sv` | ends the simulation if a master (core, device, second-level cache) breaks an AXI rule, or the core fetches from anything but RAM |
+| `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS`, `L2_KB` parameters) |
 | `docs/ooo.md` | design of the out-of-order core |
 | `docs/HANDOFF.md`, `CLAUDE.md` | setup, status, lessons, next steps; working notes for Claude Code |
 | `fpga/` | synthesizable SoC (AXI BRAM), estimate script, v4 results |
@@ -627,6 +659,13 @@ and results that are overwritten before they arrive, on memories from
 zero-wait to 30 cycles. `tests/common/mem_monitor.py` counts 18 corner cases
 (partial forwarding on a miss, a beat taken off the bus, a miss waiting for
 the write-back of its own line, ...) and a test fails if any stops occurring.
+
+**Second-level cache.** A unit test (`tests/unit/tb_l2.py`) sends random reads and writes from a core's and a device's
+port through it, whole lines, parts and byte strobes, to lines that compete for the same
+sets, on the same unhelpful memory as everything else. A model knows every version of each doubleword: a read may
+return the one that was confirmed before the read was sent, or a newer one, never an older one
+than somebody has already seen. `tests/common/l2_monitor.py` counts 33 corner cases that must occur
+and checks each decision. `L2_KB=4` runs every other test with a cache so small that it evicts all the time.
 
 **Out-of-order core.** `tests/common/ooo_monitor.py` is a shadow model of the
 bookkeeping. It follows every dispatch, commit and squash, and checks each

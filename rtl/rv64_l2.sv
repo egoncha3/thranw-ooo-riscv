@@ -327,15 +327,18 @@ module rv64_l2 #(
   end
   assign first_use = (go_hit || go_join) && op_kind == READ && was_pf;
 
-  // What to prefetch: from which line on, how many (up to the end of the 4 KiB)
+  logic [26:0] line_q;                           // of the operation whose beats are under way (to ph 0)
+
+  // What to prefetch (ph 2): from which line on, how many (up to the end of the 4 KiB)
+  logic        pa_first, pa_miss;                // the operation was a first use / a miss of a read
   logic [6:0]  pa_at, pa_max;
   logic [1:0]  pa_n;
   always_comb begin
-    pa_at  = op_line[6:0] + (first_use ? 7'(PREFETCH) : 7'd1);
-    pa_max = 7'd127 - op_line[6:0];              // lines after this one
+    pa_at  = line_q[6:0] + (pa_first ? 7'(PREFETCH) : 7'd1);
+    pa_max = 7'd127 - line_q[6:0];              // lines after this one
     pa_n   = 2'd0;
-    if (first_use)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'd1 : 2'd0;
-    else if (go_miss && op_kind == READ) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'(PREFETCH) : pa_max[1:0];
+    if (pa_first)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'd1 : 2'd0;
+    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'(PREFETCH) : pa_max[1:0];
     if (PREFETCH == 0) pa_n = 2'd0;
   end
 
@@ -353,7 +356,7 @@ module rv64_l2 #(
   logic            b_read, b_evict, b_write;
   logic [1:0]      b_n, b_at;                    // which beat of the operation; its place in the line
   logic            b_v;
-  logic [63:0]     b_data;
+  logic [63:0]     b_data, e_data;               // of the way that hits; of the one that is replaced
   assign b_v     = op_v && ph != 2'd0;
   logic            b_last_q;                     // the fourth one comes while the next operation starts
   assign b_n     = b_last_q ? 2'd3 : ph - 2'd1;
@@ -366,11 +369,15 @@ module rv64_l2 #(
   assign b_at    = off_q + b_n;
   always_comb begin
     b_data = '0;
-    for (int w = 0; w < WAYS; w++) if (b_way[w]) b_data = b_data | data_q[w*64 +: 64];
+    e_data = '0;
+    for (int w = 0; w < WAYS; w++) begin
+      if (dec ? hit_w[w] : way_q[w]) b_data = b_data | data_q[w*64 +: 64];
+      if (dec ? vic_w[w] : way_q[w]) e_data = e_data | data_q[w*64 +: 64];
+    end
   end
 
   always_ff @(posedge clk) begin
-    if (b_evict) eq_data[{eq_f[1:0], b_at}] <= b_data;
+    if (b_evict) eq_data[{eq_f[1:0], b_at}] <= e_data;
   end
 
   // Writing: one register between the write queue and the RAM
@@ -378,7 +385,6 @@ module rv64_l2 #(
   logic [IW+1:0]   wr_addr;
   logic [7:0]      wr_be;
   logic [63:0]     wr_data;
-  logic [26:0]     line_q;                       // of the operation whose beats these are
   logic [31:0]     be_now;
   assign be_now  = wq_be[wq_ap[1:0]];
   assign wr_done = b_write_q && b_last_q;        // (its last beat is being read from the queue)
@@ -413,11 +419,12 @@ module rv64_l2 #(
   logic [68:0] h_beat, b_beat;                   // {last, ID, data}
   assign b_beat  = {b_n == len_q, id_q, b_data};
   assign h_beat  = (of_n != 4'd0) ? of_data[of_rd] : b_beat;
-  logic        b_out;
+  logic        b_out, h_may;                     // (h_may: before it is known whether a read hits)
+  assign h_may   = of_n != 4'd0 || (dec ? op_kind == READ : b_out);
   assign b_out   = b_read && b_n <= len_q;
   assign h_v     = of_n != 4'd0 || b_out;
   assign o_ld    = !s_rvalid || s_rready;
-  assign o_fill  = o_ld && fr_v && fr_out && !wr_v && (!h_v || turn);
+  assign o_fill  = o_ld && fr_v && fr_out && !wr_v && (!h_may || turn);
   assign of_pop  = of_n != 4'd0 && o_ld && !o_fill;
   assign of_push = b_out && !(of_n == 4'd0 && o_ld && !o_fill);
   assign s_rresp = 2'b00;
@@ -485,6 +492,7 @@ module rv64_l2 #(
       b_last_q <= 1'b0;
       way_q    <= '0;
       b_read_q <= 1'b0;  b_evict_q <= 1'b0;  b_write_q <= 1'b0;
+      pa_first <= 1'b0;  pa_miss <= 1'b0;
       t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_pf <= 1'b0;  t_tree <= '0;
       wr_v     <= 1'b0;  wr_way <= '0;  wr_addr <= '0;  wr_be <= '0;  wr_data <= '0;
       rq_n     <= '0;  rq_v <= '0;  rq_w <= '0;
@@ -523,8 +531,8 @@ module rv64_l2 #(
       b_last_q <= ph == 2'd3;
       // --- what to prefetch: the job under way, and one more. A third replaces the second
       if (pa_n != 2'd0) begin
-        if (pf_v) begin pf_n1 <= pa_n;  pf_line1 <= {op_line[26:7], pa_at}; end
-        else      begin pf_n0 <= pa_n;  pf_line  <= {op_line[26:7], pa_at}; end
+        if (pf_v) begin pf_n1 <= pa_n;  pf_line1 <= {line_q[26:7], pa_at}; end
+        else      begin pf_n0 <= pa_n;  pf_line  <= {line_q[26:7], pa_at}; end
       end else if (start && st_kind == FETCH) begin
         if (pf_n0 == 2'd1) begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end
         else               begin pf_n0 <= pf_n0 - 2'd1;  pf_line[6:0] <= pf_line[6:0] + 7'd1; end
@@ -532,6 +540,8 @@ module rv64_l2 #(
       if (dec) begin
         way_q <= use_w;  b_read_q <= go_read;  b_evict_q <= go_evict;  b_write_q <= go_write;
       end
+      pa_first <= first_use;
+      pa_miss  <= go_miss && op_kind == READ;
       t_tag   <= go_miss || go_write || first_use;   // (a prefetched line isn't dirty before its first use)
       t_lru   <= go_miss || (go_hit && op_kind != FETCH);
       t_way   <= use_w;
@@ -628,7 +638,7 @@ module rv64_l2 #(
       if (o_ld) begin
         s_rvalid <= h_v || o_fill;
         {s_rlast, s_rid, s_rdata} <= o_fill ? {fr_last, ms_id[fr_ms], fr_data} : h_beat;
-        turn <= h_v && !o_fill;
+        turn <= h_may && !o_fill;
       end
       if (of_push) of_wr <= of_wr + 3'd1;
       if (of_pop)  of_rd <= of_rd + 3'd1;

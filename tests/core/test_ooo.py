@@ -16,7 +16,7 @@ import programs  # noqa: E402
 import sim  # noqa: E402
 from ooo_monitor import EVENTS  # noqa: E402
 from test_core import (DIRECTED, SIG_X24, UNMODELLED, check_vs_iss, cycles_of,  # noqa: E402
-                       slope, squashed_walk, timed)
+                       no_l2, slope, squashed_walk, timed)
 
 pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only (CORE=ooo)")
 
@@ -47,6 +47,7 @@ def test_ooo_hides_divide():
     assert both - only < 8 * 6, (both, only)
 
 
+@no_l2
 def test_ooo_hides_load_miss():
     # A load that always misses, a use of its result, and 24 other
     # instructions. In order, the use blocks the rest.
@@ -69,6 +70,7 @@ def test_ooo_hides_load_miss():
     assert miss - hit < 64 * 12, (miss, hit)
 
 
+@no_l2
 def test_ooo_misses_overlap():
     # Independent misses run in parallel, dependent ones can't
     par = "".join(f"    ld x{5 + k}, {32 * k}(x20)\n" for k in range(4)) + "    addi x20, x20, 128\n"

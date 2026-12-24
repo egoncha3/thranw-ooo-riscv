@@ -24,6 +24,7 @@ async def monitor(dut, u, seen: Counter) -> None:
 
     ways = len(u.hit_w)
     unread: set[int] = set()                      # prefetched lines that nobody has read yet
+    prefetch = None                               # what the operation just decided should start
     while True:
         await RisingEdge(dut.clk)
         await ReadOnly()
@@ -43,7 +44,11 @@ async def monitor(dut, u, seen: Counter) -> None:
         seen["younger read goes first"] += i(u.start) and i(u.st_kind) == READ and i(u.rq_sel) > 0
         seen["read waits for a doubleword being written"] += i(u.behind) and i(u.ph) == 0 and i(u.can_rd) and i(u.st_kind) == READ
         seen["writes first"] += i(u.start) and i(u.st_kind) == WRITE and i(u.w_first)
-        if not i(u.dec):
+        if not i(u.dec):                                      # (the cycle after a decision: what gets prefetched)
+            n, at = i(u.pa_n), i(u.pa_at)
+            assert [at + k for k in range(n)] == (prefetch or []), f"prefetches {n} lines from {at}, not {prefetch}"
+            seen["a second prefetch job waits"] += i(u.pf_v) and n > 0
+            prefetch = None
             continue
         # ------------------------------------------------------ an operation is decided
         kind, h = i(u.op_kind), i(u.hit_w)
@@ -67,15 +72,10 @@ async def monitor(dut, u, seen: Counter) -> None:
             unread.discard(line)
         ahead = u.PREFETCH.value.to_unsigned()
         if kind == READ and ahead and (first or go_miss):
-            line = i(u.op_line) % 128                         # (128 lines are 4 KiB)
-            want = [line + ahead] if first else [line + k for k in range(1, ahead + 1)]
-            inside = [x for x in want if x < 128]
-            n, at = i(u.pa_n), i(u.pa_at)
-            assert [at + k for k in range(n)] == inside, f"line {line}, first use {first}: prefetches {n} from {at}"
-            seen["prefetch stops at the end of 4 KiB"] += len(inside) < len(want)
-            seen["a second prefetch job waits"] += i(u.pf_v) and n > 0
-        else:
-            assert not i(u.pa_n)
+            at = line % 128                                   # (128 lines are 4 KiB)
+            want = [at + ahead] if first else [at + k for k in range(1, ahead + 1)]
+            prefetch = [x for x in want if x < 128]
+            seen["prefetch stops at the end of 4 KiB"] += len(prefetch) < len(want)
         assert not (first and i(u.vic_dirty) and h & i(u.vic_w)), "a prefetched line is dirty before it is used"
         seen["dirty victim"] += i(u.go_evict)
         if kind == READ:

@@ -14,7 +14,7 @@
 #
 # Options:  CORE=inorder|ooo   SIM=verilator|icarus   JOBS=N   WAVES=1   N_RANDOM=100
 #           N_RANDOM_IRQ=50   MEM_MAXLAT=15 (random memory latency, default 6)
-#           FPU=0 (cores without F and D)
+#           FPU=0 (cores without F and D)   L2_KB=256 (second-level cache, also for linux-boot)
 
 SIM      ?= verilator
 JOBS     ?= $(shell nproc 2>/dev/null || echo 2)
