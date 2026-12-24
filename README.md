@@ -4,10 +4,10 @@ One RISC-V machine with two interchangeable cores:
 
 | | `rv64_core` (default) | `rv64_ooo_core` (`OOO=1`) |
 |---|---|---|
-| Issue | dual, in order; lane 1 is ALU only | 2 dispatched, up to 3 issued, 2 committed per cycle |
+| Issue | dual, in order; lane 1 is ALU only | 3 dispatched, up to 4 issued and store data, 3 committed per cycle (`WIDTH=2`: two) |
 | Window | - | 32-entry reorder buffer (`ROB`), 32 + ROB physical registers, 16-entry issue queue |
 | Branches | 1 unresolved | 8 unresolved, recovery in one cycle from any |
-| Memory | store buffer, hits under 4 misses | store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
+| Memory | store buffer, hits under 4 misses | 16-entry store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
 
 Both have:
 - RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
@@ -42,6 +42,7 @@ CORE=ooo make          # same on the out-of-order core
 make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
+WIDTH=2 CORE=ooo make  # out-of-order core with two instructions per cycle instead of three
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
@@ -176,8 +177,8 @@ Branch-heavy kernels (`bench/branchbench.c`). "Before": bimodal and gshare count
 | small calls | 7537 | 8522 | 6159 | 7218 |
 | mispredicts, whole program | 8655 | 10207 | 8846 | 10631 |
 
-Real programs: the first 45 million instructions of an Ubuntu 24.04 session (kernel, `ls`,
-`perl`, part of `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
+Real programs: the first 45 million instructions of an Ubuntu 24.04 boot (all of them in the kernel: the first
+program starts later), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
 
 | | In-order | Out-of-order |
 |---|---:|---:|
@@ -279,7 +280,7 @@ take MSHRs that its loads could use.
 ```
 
 ### Fetch and RVC
-- IF looks up the aligned 8-byte block holding `pc` (four 16-bit parcels) in
+- IF looks up the aligned 8-byte block holding `pc` (four 16-bit parcels; 16 bytes on the out-of-order core) in
   the I$ (even/odd word banks per way) and the predictor, and pushes the
   parcels from `pc` on into a **16-entry parcel buffer**. It fetches whenever
   the buffer has room for a whole block, not counting what ID takes that cycle.
@@ -358,7 +359,7 @@ take MSHRs that its loads could use.
   cycle.
 
 ### Predictor
-Looked up by the address of the 8-byte block that is being fetched, before any
+Looked up by the address of the block that is being fetched (8 bytes, or 16 on the out-of-order core: each half has its own banks), before any
 instruction is known.
 
 | Table | Size | What for |
@@ -872,7 +873,7 @@ From v6:
 * Out-of-order core: CSR accesses serialise, one dirty line is written back at
   a time, and the issue queue and register file are written for
   clarity rather than FPGA speed. Next steps are in `docs/ooo.md`.
-* The BTB holds two branches or jumps per 8-byte block. Direct jumps are only predicted
+* The BTB holds two branches or jumps per 8 bytes of a block. Direct jumps are only predicted
   once they are in it; decode could redirect the others.
 * FPGA numbers in `fpga/README.md` are still from v4 (RV32, no MMU). The FPGA
   top takes either core (`OOO` parameter).

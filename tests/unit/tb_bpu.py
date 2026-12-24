@@ -77,7 +77,7 @@ class Model:
         """Where the block's entries are, those of each half (one BTB bank each) in two ways."""
         sets = self.sets // self.hb
         i = (pc >> self.at) % sets
-        return (i, i ^ (pc >> self.at + self.btb_w) % sets) * self.hb
+        return (i, i ^ (pc >> 3 + self.btb_w) % sets) * self.hb
 
     def half(self, pc):
         return pc >> 3 & self.hb - 1

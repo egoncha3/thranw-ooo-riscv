@@ -30,13 +30,13 @@ def test_ooo_ipc():
     assert slope("ooo_mul_dep", "    mul x1, x1, x2\n") == 2.0
     assert slope("ooo_ld_dep", "    andi x5, x5, 0\n    add x5, x5, x31\n    lw x5, 0(x5)\n") == 4.0
     # ... and two and more per cycle otherwise, whatever the pairing
-    assert slope("ooo_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == 1.0
+    assert slope("ooo_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == pytest.approx(2 / sim.WIDTH, abs=0.05)
     assert slope("ooo_mul_alu", "    mul x1, x3, x2\n    add x2, x13, x14\n") == 1.0
     assert slope("ooo_ld_alu", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 1.0
     assert slope("ooo_br_alu", "    bne x0, x0, .+4\n    add x2, x11, x12\n") == 1.0
     # an in-order pipe can't start the second chain during the first one's stalls
     assert slope("ooo_two_chains", "    lw x1, 0(x31)\n    add x1, x1, x1\n    add x1, x1, x1\n"
-                                   "    lw x2, 0(x31)\n    add x2, x2, x2\n    add x2, x2, x2\n") == 3.0
+                                   "    lw x2, 0(x31)\n    add x2, x2, x2\n    add x2, x2, x2\n") == 6 / sim.WIDTH
 
 
 @wide
@@ -373,6 +373,8 @@ _GROUPS = """
         sd   x8, 0(x31)
         sd   x9, 8(x31)
         sd   x10, 16(x31)
+        sw   x9, 24(x31)
+        sb   x8, 28(x31)
         ld   x12, 8(x31)
         beq  x0, x5, 1f
         beq  x5, x5, 1f

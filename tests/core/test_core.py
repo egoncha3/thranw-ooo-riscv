@@ -2048,11 +2048,12 @@ def slope(name: str, unit: str) -> float:
 
 
 def test_timing_dual_issue_ipc():
-    # Independent ALU ops pair up: 2 per cycle. A dependent chain can't.
-    assert slope("ipc_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == 1.0
+    # Independent ALU ops pair up: 2 per cycle (out of order 3: `per`). A dependent chain can't.
+    per = lambda n: pytest.approx(n / sim.WIDTH, abs=0.05)  # noqa: E731
+    assert slope("ipc_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == per(2)
     assert slope("ipc_dep", "    add x1, x1, x2\n    add x1, x1, x2\n") == 2.0
     # LUI/AUIPC/OP-IMM are lane-1 capable too
-    assert slope("ipc_mix", "    addi x1, x11, 1\n    lui x2, 5\n    auipc x3, 0\n    xori x4, x12, 3\n") == 2.0
+    assert slope("ipc_mix", "    addi x1, x11, 1\n    lui x2, 5\n    auipc x3, 0\n    xori x4, x12, 3\n") == per(4)
     # Only lane 0 does loads and multiplies: they pair with an ALU op, not each other
     assert slope("ipc_ld_alu", "    lw x1, 0(x31)\n    add x2, x3, x3\n") == 1.0
     assert slope("ipc_ld_ld", "    lw x1, 0(x31)\n    lw x2, 4(x31)\n") == 2.0
@@ -2091,14 +2092,14 @@ def test_timing_cold_branches():
 
 
 def test_timing_rvc_fetch():
-    # The parcel buffer keeps two instructions per cycle flowing for 16-bit
+    # The parcel buffer keeps two instructions per cycle (out of order three) flowing for 16-bit
     # and mixed 16/32-bit code, including 32-bit instructions that straddle
     # 8-byte fetch blocks
     rvc = ".option rvc\n"
     assert slope("rvc16", rvc + "    c.addi x1, 1\n    c.addi x2, 1\n") == 1.0
     assert slope("rvc_mix", rvc + "    addi x1, x1, 1\n    c.addi x2, 1\n") == 1.0
     assert slope("rvc_mix2", rvc + "    c.addi x1, 1\n    addi x2, x2, 1\n"
-                 "    addi x3, x3, 1\n    c.addi x4, 1\n") == 2.0
+                 "    addi x3, x3, 1\n    c.addi x4, 1\n") == pytest.approx(4 / sim.WIDTH, abs=0.05)
 
 
 @in_order_only
@@ -2238,6 +2239,7 @@ def test_timing_predictor_history_recovery():
         nop
 3:      nop
         nop
+""" + "        nop\n" * (4 * sim.OOO) + f"""       # (the first block after a redirect isn't looked up by history: 16 bytes out of order)
         {second}
         addi x3, x3, 1
         nop

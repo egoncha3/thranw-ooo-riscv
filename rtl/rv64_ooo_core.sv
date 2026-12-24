@@ -39,7 +39,7 @@ module rv64_ooo_core
   parameter int          W           = 3,         // decoded, dispatched, committed per cycle; ALUs: 2 or 3
   parameter int          FB          = 16,        // bytes per fetch: 8 or 16
   parameter int          IQ          = 16,        // issue queue entries
-  parameter int          SQ          = 8,         // store queue (power of two)
+  parameter int          SQ          = 16,        // store queue (power of two)
   parameter int          LMQ         = 8,         // load-miss queue
   parameter int          MSHRS       = 4,         // D$ misses in flight
   parameter int          RCK         = 8,         // rename checkpoints

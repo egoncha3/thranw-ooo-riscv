@@ -85,8 +85,7 @@ Verilator comes first on `PATH`.
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
    Page walks took 2.6% of the cycles at most: the 8-entry TLBs can wait.
-5. Size, if it matters again: the payload arrays in `rv64_ooo_core` have two write ports; split into
-   odd and even ROB entries each bank needs one. A register file of their own for f registers.
+5. Size, if it matters again: a register file of their own for f registers (`rv64_ooo_prf` has 13 read and 5 write ports now).
 6. The predictor is done for now: 2 mispredicts per 1000 instructions of Ubuntu. Left, in thousands (model): direction 54,
    branches and jumps never seen or forgotten 23, indirect targets 5. Direct jumps redirected at decode would save 7.
    Clean-up: the cores still carry an "after" bit for the old predictor (`q_after`, `rec_after`; always 0).

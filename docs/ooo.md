@@ -10,18 +10,18 @@ first version, whose priority is correctness.
 
 ```
  IF        DECODE      DISPATCH           ISSUE            EX                      COMMIT
- fetch --> decode  --> rename, ROB    --> select, PRF --> ALU0 + branch, MUL, DIV --> 2 per cycle,
- + BPU     (2 slots)   + queue entries    read            ALU1                        in order
-                       (2 per cycle)      (3 per cycle)   AGU + D-TLB -> D$ -> align
+ fetch --> decode  --> rename, ROB    --> select, PRF --> ALU0 + branch, MUL, DIV --> 3 per cycle,
+ + BPU     (3 slots)   + queue entries    read            ALU1, ALU4                  in order
+ 16 bytes              (3 per cycle)      (4 per cycle)   AGU + D-TLB -> D$ -> align
 ```
 
 | Structure | Size (parameter) | Notes |
 |---|---|---|
-| Reorder buffer | 32 (`ROB`, power of two) | 2 dispatched, 2 committed per cycle |
+| Reorder buffer | 32 (`ROB`, power of two) | 3 dispatched, 3 committed per cycle (`W`; 2 also works: `WIDTH=2`) |
 | Physical registers | 64 + ROB (32 + ROB without F and D) | p0 is x0; as many free ones as ROB entries, so they never run out first |
-| Issue queue | 16 (`IQ`) | unified; 3 issue ports plus store data |
+| Issue queue | 16 (`IQ`) | unified; 4 issue ports plus store data |
 | Rename checkpoints | 8 (`RCK`) | one per branch / jump in flight |
-| Store queue | 8 (`SQ`) | holds stores from dispatch until the D$ has them |
+| Store queue | 16 (`SQ`) | holds stores from dispatch until the D$ has them |
 | Load-miss queue | 8 (`LMQ`) | only loads that missed |
 | D$ misses in flight | 4 (`MSHRS`) | |
 | Predictor checkpoints | 32 (`BP_CKPTS`) | one per fetch group, released at commit |
@@ -31,8 +31,25 @@ mispredicted branch to the first correct instruction's select 5 + 1 (the redirec
 register, a cycle after EX). What depends on CSRs, such as whether an FP instruction is legal, is
 decided at dispatch: the instruction before it in the decode register may still change them. A multiplication issues a cycle after the load hit that it needs.
 
+## Three instructions per cycle
+
+- **Fetch** takes an aligned 16-byte block per cycle (`FB`; the in-order core 8). The I$ has two banks
+  of doublewords per way; each half of the block has its own BTB entries, bimodal counters and TAGE banks,
+  so two half blocks never compete for an entry. The parcel buffer holds 32 parcels.
+- **Decode register:** what isn't dispatched moves up to slot 0, and fetch fills the rest.
+- **Dispatch** takes the first one, two or three. An instruction goes only if all before it go. It stops at
+  a second branch or jump (one checkpoint per cycle), before a system instruction (they go alone), and where
+  registers, ROB, issue-queue or store-queue entries run out.
+- **Per-instruction data** (PC, immediate, control, registers, ...) is in tables of four banks, by ROB number
+  (`rv64_ooo_table`). Three consecutive entries are always in three different banks, so every bank needs just one
+  write port and can be LUT RAM.
+- **Commit** takes up to three, too. Alone go: whatever isn't an ordinary finished instruction (an
+  exception, a system instruction, a load to be run again), and everything beside a wrongly predicted "jump".
+- What brought how much, before it was built: `scripts/widthmodel` (below).
+
 ## Rename
 
+- Slot 1 may read or replace what slot 0 writes, slot 2 what either of them writes (the later one counts).
 - `RAT` (speculative map) and `ARAT` (committed map), a register number for each of
   x0..x31 and f0..f31 (32..63).
 - Free registers sit in a ring of ROB entries. Dispatch takes from `head`; commit
@@ -47,9 +64,9 @@ decided at dispatch: the instruction before it in the decode register may still 
 
 - Entries hold only tags and ready bits. Operands, PC, immediate and control
   live in payload arrays indexed by ROB number, read at issue.
-- Port 0 takes the oldest ready branch / MUL / DIV, or else a second ALU op.
-  Port 1 takes the oldest ready ALU op. The memory port takes the oldest memory
-  instruction whose address operand is ready (see Memory), and a fourth port
+- Port 0 takes the oldest ready branch / MUL / DIV, or else the third-oldest ready ALU op.
+  Ports 1 and 4 take the oldest and the second-oldest one. The memory port takes the oldest memory
+  instruction whose address operand is ready (see Memory), and port 3
   sends store data. All pairs of entries compare their ages at once: the oldest of a
   group is the one with no older one in it.
 - **Stores are split:** address and data issue separately, each as soon as its
@@ -123,7 +140,7 @@ go somewhere else, and is run again if that was wrong.
 
 ## Commit, traps, serialising instructions
 
-- Up to two finished instructions per cycle. Stores become visible to the D$.
+- Up to three finished instructions per cycle. Stores become visible to the D$.
 - A memory exception is recorded with its ROB number and taken when the
   instruction is oldest. They arrive in any order; an older one replaces a
   younger one.
@@ -184,15 +201,15 @@ still under way must not write anything later:
 
 ## Where the cycles go
 
-Dispatch slots (2 per cycle), from `OOO_PROFILE=1`:
+Dispatch slots of the 2-wide version, from `OOO_PROFILE=1`:
 
 | | used | issue queue full | redirect | fetch | store queue full | ROB full |
 |---|---:|---:|---:|---:|---:|---:|
 | C kernels, zero-wait memory | 84% | 6.5% | 6.4% | 2% | 0.2% | - |
 | Memory kernels, 30-cycle memory | 25% | 12% | 0.1% | 0.5% | 36% | 26% |
 
-- Cached code nearly saturates the two dispatch slots: queue sizes change
-  nothing. More speed there needs a wider machine or better branch prediction.
+- Cached code nearly saturated the two dispatch slots, and queue sizes changed
+  nothing. That is why the core is three wide now.
 - On a slow memory several limits hide each other, each worth about one memory
   latency per cache line. Removing them in turn gave (cycles, `triad` / `copy`, with
   4 KiB caches and the kernels as they were then):

@@ -261,9 +261,9 @@ module rv64_bpu #(
   assign nx_i  = nx_pc[BO +: XW];
   assign u_i   = u_pc [BO +: XW];
   assign k_i   = u_kpc[BO +: XW];
-  assign nx_hi = nx_pc[3+BTB_IW+(HB-1) +: XW];
-  assign u_hi  = u_pc [3+BTB_IW+(HB-1) +: XW];
-  assign k_hi  = u_kpc[3+BTB_IW+(HB-1) +: XW];
+  assign nx_hi = nx_pc[3+BTB_IW +: XW];
+  assign u_hi  = u_pc [3+BTB_IW +: XW];
+  assign k_hi  = u_kpc[3+BTB_IW +: XW];
   logic [HB-1:0] u_half, k_half;                     // the half that training is about, one-hot
   assign u_half = (HB == 1) ? HB'(1) : HB'(1) << u_pc[3];
   assign k_half = (HB == 1) ? HB'(1) : HB'(1) << u_kpc[3];
