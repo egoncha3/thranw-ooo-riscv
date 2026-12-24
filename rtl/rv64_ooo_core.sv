@@ -184,12 +184,21 @@ module rv64_ooo_core
   logic [19:0]       fill_ppn;
   logic [4:0]        fill_perm;
 
-  // EX port 0 (branch training)
+  // EX port 0
   logic              x0_v, x0_branch, x0_jal, x0_jalr, x0_c, x0_after;
   logic [63:0]       x0_pc, x0_target;
   logic              x0_taken;
   logic [4:0]        x0_rd, x0_rs1;              // architectural (call / return hints)
   logic [CK_IW-1:0]  x0_ck;
+  // The cycle after it: a resolved branch or jump. A mispredict acts and the predictor learns
+  // from here, so that EX ends in a register
+  logic              y0_v, y0_miss, y0_branch, y0_jal, y0_jalr, y0_c, y0_after, y0_taken;
+  logic [63:0]       y0_pc, y0_target, y0_next;
+  logic [4:0]        y0_rd, y0_rs1;
+  logic [CK_IW-1:0]  y0_ck;
+  logic [RW-1:0]     y0_rob;
+  logic [SW:0]       y0_sq;
+  logic [KW-1:0]     y0_rck;
 
   rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
                .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_fetch (
@@ -236,16 +245,16 @@ module rv64_ooo_core
     .rel_valid         (bp_rel_valid),
     .rel_ck            (bp_rel_ck),
     .upd_valid         (bp_upd_valid),
-    .upd_pc            (x0_pc),
-    .upd_c             (x0_c),
-    .upd_branch        (x0_branch),
-    .upd_jal           (x0_jal),
-    .upd_jalr          (x0_jalr),
-    .upd_taken         (x0_taken),
-    .upd_target        (x0_target),
-    .upd_rd            (x0_rd),
-    .upd_rs1           (x0_rs1),
-    .upd_ck            (x0_ck),
+    .upd_pc            (y0_pc),
+    .upd_c             (y0_c),
+    .upd_branch        (y0_branch),
+    .upd_jal           (y0_jal),
+    .upd_jalr          (y0_jalr),
+    .upd_taken         (y0_taken),
+    .upd_target        (y0_target),
+    .upd_rd            (y0_rd),
+    .upd_rs1           (y0_rs1),
+    .upd_ck            (y0_ck),
     .kill_valid        (bp_kill_valid),
     .kill_pc           (bp_kill_pc),
     .icache_invalidate (icache_inv),
@@ -417,7 +426,7 @@ module rv64_ooo_core
     .ck_slot  (ck_slot),
     .ck_id    (ck_free),
     .restore  (kill),
-    .rs_id    (x0_rck),
+    .rs_id    (y0_rck),
     .flush    (flush),
     .c_we     (c_we),
     .c_rd     (c_rd),
@@ -472,7 +481,7 @@ module rv64_ooo_core
       ck_v <= '0;
     end else begin
       ck_v <= ck_v & ~ck_young;
-      if (x0_v && x0_cf) ck_v[x0_rck] <= 1'b0;                    // resolved
+      if (y0_v) ck_v[y0_rck] <= 1'b0;                    // resolved
       for (int i = 0; i < RCK; i++)              // (an index into 5-bit elements would be a multiplication)
         if (ck_save && ck_free == KW'(i)) begin
           ck_v[i]   <= 1'b1;
@@ -559,7 +568,8 @@ module rv64_ooo_core
       rb_fp <= '0;  pl_box <= '0;
     end else begin
       rb_rp <= rb_rp | viol;
-      if (x0_wr)                      rb_done[x0_rob]  <= 1'b1;
+      if (x0_wr && !x0_cf)            rb_done[x0_rob]  <= 1'b1;
+      if (y0_v)                       rb_done[y0_rob]  <= 1'b1;    // (nothing behind it commits earlier)
       if (fp_v)                       rb_done[fp_rob]  <= 1'b1;
       if (fd_fin)                     rb_done[fd_rob]  <= 1'b1;
       if (x1_v)                       rb_done[x1_rob]  <= 1'b1;
@@ -769,18 +779,38 @@ module rv64_ooo_core
   assign x0_next   = x0_taken ? x0_target : x0_seq;
   assign x0_pred   = x0_pt ? x0_ptgt : x0_seq;
 
-  assign kill      = x0_v && x0_cf && (x0_next != x0_pred) && !flush;
-  assign kill_rob  = x0_rob;
+  // What a mispredict finds in EX a cycle later may be younger and has to go, too
+  logic          x0_live;
+  logic [RW-1:0] x0_age;
+  assign x0_age    = x0_rob - h0;
+  assign x0_live   = x0_v && !flush && !(kill && x0_age > kill_age);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      {y0_v, y0_miss, y0_branch, y0_jal, y0_jalr, y0_c, y0_after, y0_taken} <= '0;
+      y0_pc <= 64'b0;  y0_target <= 64'b0;  y0_next <= 64'b0;  y0_rd <= 5'd0;  y0_rs1 <= 5'd0;
+      y0_ck <= '0;  y0_rob <= '0;  y0_sq <= '0;  y0_rck <= '0;
+    end else begin
+      y0_v      <= x0_live && x0_cf;
+      y0_miss   <= (x0_next != x0_pred);
+      y0_branch <= x0_branch;  y0_jal    <= x0_jal;     y0_jalr  <= x0_jalr;
+      y0_c      <= x0_c;       y0_after  <= x0_after;   y0_taken <= x0_taken;
+      y0_pc     <= x0_pc;      y0_target <= x0_target;  y0_next  <= x0_next;
+      y0_rd     <= x0_rd;      y0_rs1    <= x0_rs1;     y0_ck    <= x0_ck;
+      y0_rob    <= x0_rob;     y0_sq     <= x0_sq;      y0_rck   <= x0_rck;
+    end
+  end
+  assign kill      = y0_v && y0_miss && !flush;
+  assign kill_rob  = y0_rob;
 
   // MUL: product at the end of EX, written in the next cycle
   logic [63:0] mu_y, mu_q;
   logic [PW-1:0]  mu_d;
-  rv64_mul u_mul (.op (x0_f3[1:0]), .word (x0_word), .a (x0_op1), .b (x0_op2), .y (mu_y));
+  rv64_mul u_mul (.op (x0_f3[1:0]), .word (x0_word), .a (x0_r1), .b (x0_r2), .y (mu_y));
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       mu_v <= 1'b0;  mu_rob <= '0;  mu_d <= '0;  mu_q <= 64'b0;
     end else begin
-      mu_v   <= x0_v && x0_mul && !flush;
+      mu_v   <= x0_live && x0_mul;
       mu_rob <= x0_rob;
       mu_d   <= x0_d;
       mu_q   <= mu_y;
@@ -809,7 +839,7 @@ module rv64_ooo_core
       dv_v <= 1'b0;  dv_dead <= 1'b0;  dv_word <= 1'b0;  dv_rob <= '0;  dv_d <= '0;
       dv_op <= 2'd0;  dv_a <= 64'b0;  dv_b <= 64'b0;
     end else if (x0_v && x0_div) begin
-      dv_v    <= !flush;                         // (a branch kill can't be here: same port)
+      dv_v    <= x0_live;
       dv_dead <= 1'b0;
       dv_word <= x0_word;
       dv_rob  <= x0_rob;
@@ -844,8 +874,8 @@ module rv64_ooo_core
     /* verilator lint_off UNUSEDSIGNAL */
     logic          u_valid, u_tag;               // (fs_* says the same, and what is squashed)
     /* verilator lint_on UNUSEDSIGNAL */
-    assign go    = x0_v && x0_fp && !x0_fdiv && !flush;
-    assign fd_go = x0_v && x0_fp &&  x0_fdiv && !flush;
+    assign go    = x0_live && x0_fp && !x0_fdiv;
+    assign fd_go = x0_live && x0_fp &&  x0_fdiv;
     assign rm    = (x0_f3 == 3'd7) ? frm : x0_f3;
     rv64_fpu #(.TAG_W(1)) u_fpu (
       .clk (clk), .rst_n (rst_n), .in_valid (go), .in_op (x0_fop), .in_fmt (x0_fdbl), .in_rm (rm),
@@ -974,7 +1004,7 @@ module rv64_ooo_core
     .head_valid   (head_valid),
     .kill         (kill),
     .kill_rob     (kill_rob),
-    .kill_sq      (x0_sq),
+    .kill_sq      (y0_sq),
     .flush        (flush),
     .dtrans       (dtrans),
     .d_priv       (d_priv),
@@ -1320,16 +1350,16 @@ module rv64_ooo_core
     else if (sy_again) redirect_pc = sy_pc;
     else if (rp_take)  redirect_pc = hpc;
     else if (sy_go)    redirect_pc = sy_mret ? mepc : sy_sret ? sepc : sy_seq;
-    else               redirect_pc = x0_next;
+    else               redirect_pc = y0_next;
   end
 
-  assign bp_upd_valid = x0_v && x0_cf && !flush;
+  assign bp_upd_valid = y0_v && !flush;
   assign bp_rec_apply = kill;
   always_comb begin
     if (fa_pend)            {bp_rec_after, bp_rec_ck} = {fa_after, fa_ck};
     else if (flush)         {bp_rec_after, bp_rec_ck} = hck;       // the oldest instruction
     else if (sy_go)         {bp_rec_after, bp_rec_ck} = {sy_after, sy_ck};
-    else                    {bp_rec_after, bp_rec_ck} = {x0_after, x0_ck};
+    else                    {bp_rec_after, bp_rec_ck} = {y0_after, y0_ck};
   end
   // Checkpoints older than the last committed instruction's are free
   assign bp_rel_valid = commit[0] || flush;

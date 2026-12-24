@@ -27,7 +27,8 @@ first version, whose priority is correctness.
 | Predictor checkpoints | 32 (`BP_CKPTS`) | one per fetch group, released at commit |
 
 **Latencies** (select to select of a dependent): ALU 1, MUL 2, load hit 2, FP 6,
-mispredicted branch to the first correct instruction's select 3 + 1.
+mispredicted branch to the first correct instruction's select 4 + 1 (the redirect comes from a
+register, a cycle after EX). A multiplication issues a cycle after the load hit that it needs.
 
 ## Rename
 

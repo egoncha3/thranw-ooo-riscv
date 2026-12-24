@@ -170,6 +170,18 @@ nearly equal (the in-order core: 24 ns in this run, which left out Yosys's `shar
 | 8 | load data -> ALU, or branch compare -> mispredict -> redirect -> I$; result -> through the register file -> operand | 24 | redirect from a register (as in the in-order core: one bubble) |
 | 9 | fetch PC -> I-TLB -> I$ tags -> hit -> next PC, predictor | 24 | shared with the in-order core |
 
+After that (each checked against the state before it):
+
+| Change | Cycles |
+|---|---|
+| ages, "waits for the load in lookup", "store has the load's address" kept in registers; wakeups reach the ready table a cycle later; legality of system instructions decided while they wait | the same |
+| a mispredict acts from a register: 4 bubbles, was 3 | +2.1% C kernels (qsort 7.3%), +3.0% branch kernels, 0 memory kernels, CoreMark -1.3% |
+| multiplications don't take load data from the align stage | the same (matmul +0.2% together with the mispredict) |
+| D$: a store waits for a load miss that would evict its line even if the refill can't start yet; later stores' addresses from a register | in-order +0.1% on random memory programs, 0 on benchmarks |
+
+In Vivado (ZU7EV, with F and D, 130 MHz asked for) the first line of this table brought 116.9 -> 120.0 MHz.
+The longest path left is number 3, and most of the others start at the load data, too.
+
 Yosys's `share` pass lets unrelated logic use one shifter when it can prove that both never need it at
 once. The in-order core has 23.8 instead of 26.6 ns without it. `synth_ecp5` has no option to leave it out.
 

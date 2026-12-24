@@ -29,6 +29,22 @@ ROOT = Path(__file__).resolve().parents[1]
 # name: (file, original text, mutated text)
 MUTATIONS = {
     # ------------------------------------------------------ out-of-order core
+    "ooo_mul_takes_load_too_early": (
+        "rv64_ooo_iq.sv",
+        " && !(kmul[g] && (l1[g] || l2[g]));",
+        ";"),
+    "ooo_mispredict_leaves_ex": (
+        "rv64_ooo_core.sv",
+        "assign x0_live   = x0_v && !flush && !(kill && x0_age > kill_age);",
+        "assign x0_live   = x0_v && !flush;"),
+    "ooo_mispredict_squashes_older_in_ex": (
+        "rv64_ooo_core.sv",
+        "assign x0_live   = x0_v && !flush && !(kill && x0_age > kill_age);",
+        "assign x0_live   = x0_v && !flush && !kill;"),
+    "ooo_branch_done_before_redirect": (
+        "rv64_ooo_core.sv",
+        "if (x0_wr && !x0_cf) ",
+        "if (x0_wr) "),
     "ooo_iq_slot1_not_after_slot0": (
         "rv64_ooo_iq.sv",
         "older[g] <= v | take[0];",
@@ -197,7 +213,7 @@ MUTATIONS = {
         "1'b1 &&"),
     "ooo_checkpoint_leaks_resolved": (
         'rv64_ooo_core.sv',
-        "if (x0_v && x0_cf) ck_v[x0_rck] <= 1'b0;",
+        "if (y0_v) ck_v[y0_rck] <= 1'b0;",
         ''),
     "ooo_checkpoint_leaks_squashed": (
         'rv64_ooo_core.sv',
@@ -293,8 +309,8 @@ MUTATIONS = {
         "({1'b0, commit[0]}),\n    .mispredict_inc"),
     "ooo_bp_recovers_wrong_group_state": (
         'rv64_ooo_core.sv',
-        '= {x0_after, x0_ck};',
-        "= {1'b0, x0_ck};"),
+        '= {y0_after, y0_ck};\n  end',
+        "= {1'b0, y0_ck};\n  end"),
     "ooo_bp_outcome_not_applied": (
         'rv64_ooo_core.sv',
         'assign bp_rec_apply = kill;',
@@ -538,7 +554,7 @@ MUTATIONS = {
         'assign ld_byp   = p0_mm && fill_valid &&'),
     "dc_store_hits_evicted_line": (
         'rv64_dcache.sv',
-        "(go0 && go_idx == p1_idx && (go_way & p1_h) != '0);",
+        "(ld_req && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);",
         "1'b0;"),
     "dc_store_loses_bank": (
         'rv64_dcache.sv',

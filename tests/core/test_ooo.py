@@ -19,6 +19,7 @@ from test_core import (DIRECTED, SIG_X24, UNMODELLED, check_vs_iss, cycles_of,  
                        no_l2, slope, squashed_walk, timed)
 
 pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only (CORE=ooo)")
+rob32 = pytest.mark.skipif(sim.ROB < 32, reason="needs a window of 32 instructions (ROB)")
 
 
 # ------------------------------------------------------------------- timing
@@ -37,6 +38,7 @@ def test_ooo_ipc():
                                    "    lw x2, 0(x31)\n    add x2, x2, x2\n    add x2, x2, x2\n") == 3.0
 
 
+@rob32
 def test_ooo_hides_divide():
     # 30 independent instructions fit in the window behind a 34-cycle divide
     div = "    divu x1, x5, x6\n"
@@ -48,6 +50,7 @@ def test_ooo_hides_divide():
 
 
 @no_l2
+@rob32
 def test_ooo_hides_load_miss():
     # A load that always misses, a use of its result, and 24 other
     # instructions. In order, the use blocks the rest.
@@ -114,12 +117,12 @@ def test_ooo_many_missed_loads():
 
 def test_ooo_mispredict_penalty():
     # As in test_timing_cold_branches: 32 branches that are first taken in the
-    # measured pass. 3 bubbles each (one more than in order), minus the nop
+    # measured pass. 4 bubbles each (one more than in order), minus the nop
     # that a not-taken branch lets through
     taken, not_taken = (cycles_of(f"ooo_{op}", "    li x9, 1\n" + f"    {op} x18, {rs}, .+8\n    nop\n" * 32)
                         for op, rs in (("beq", "x9"), ("bne", "x18")))
     assert (taken["mispredicts"], not_taken["mispredicts"]) == (32, 0)
-    assert 2 * 32 < taken["cycles"] - not_taken["cycles"] <= 3 * 32, (taken, not_taken)
+    assert 3 * 32 < taken["cycles"] - not_taken["cycles"] <= 4 * 32, (taken, not_taken)
 
 
 # ----------------------------------------------------------- memory order
@@ -316,6 +319,25 @@ def test_ooo_load_stays_in_lookup():
     assert seen["load stays in lookup, its result wanted"] >= 40, seen
 
 
+# The younger of two mispredicted branches resolves a cycle before the older one, which is
+# in EX while the first one's redirect acts, and must survive it
+_BRANCH_PAIR = "    li x5, -1\n    li x6, 1\n" + """
+        mul  x7, x5, x6
+        addi x8, x7, 2
+        bnez x8, 1f
+        bnez x7, 2f
+        addi x9, x9, 1
+2:      addi x9, x9, 2
+        .balign 32
+1:      addi x9, x9, 4
+""" * 6
+
+
+def test_ooo_two_mispredicts_in_a_row():
+    res = check_vs_iss("branch_pair", programs.wrap(_BRANCH_PAIR), bp_check=True)
+    assert res["ooo_seen"]["older branch in EX behind a mispredict"] >= 4, res["ooo_seen"]
+
+
 # ------------------------------------------------- wrong paths and recovery
 # A branch on the result of three slow divides: about 100 cycles during which
 # the wrong path runs. {wp} is that path (at most one ROB full).
@@ -396,6 +418,7 @@ def test_ooo_wrong_path_into_device(mode):
     assert res["ooo_seen"]["mispredict squashes fetch outside RAM"] >= 4, res["ooo_seen"]
 
 
+@rob32
 def test_ooo_corner_cases():
     """The random programs reach every corner case of the core, with the
     shadow model watching (ooo_monitor)."""
@@ -421,6 +444,7 @@ def test_ooo_corner_cases():
     run("faults", programs.wrap(_order((ORDER["older_fault"] + ORDER["late_data"]) * 4)))
     run("branches", programs.wrap(_wrong_path("nop", "".join(
         f"beq x13, x{1 + k % 3}, 2f\n    addi x{5 + k % 3}, x5, 1\n2:  " for k in range(12)) + "nop")))
+    run("pair", programs.wrap(_BRANCH_PAIR))
     # a younger divide starts first and is squashed while it runs
     run("divide", programs.wrap("    li x5, -1\n    li x6, 1\n" + """
         mul  x7, x5, x6

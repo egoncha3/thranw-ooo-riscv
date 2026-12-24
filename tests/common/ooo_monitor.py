@@ -38,6 +38,7 @@ EVENTS = [
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
     "dispatch needs the last cycle's wakeup",
+    "mispredict squashes branch in EX", "older branch in EX behind a mispredict",
     "mispredict squashes fetch outside RAM",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
@@ -119,7 +120,7 @@ async def monitor(dut, seen: Counter) -> None:
         # -------------------------------------------- what this cycle will do
         kill, flush, fire, commit = i(c.kill), i(c.flush), i(c.fire), i(c.commit)
         h0 = i(c.h0)
-        k0 = idx.get(i(c.x0_rob)) if i(c.x0_v) else None
+        k0 = idx.get(i(c.y0_rob)) if i(c.y0_v) else None
         inside = lambda r: idx.get(r, 999) > (k0 if k0 is not None else 999)  # noqa: E731
 
         seen["three issued"] += i(c.i_v) & 7 == 7
@@ -203,6 +204,8 @@ async def monitor(dut, seen: Counter) -> None:
         seen["illegal, predicted to jump"] += i(c.sy_trap) and i(c.sy_illegal) and i(c.sy_pt)
         if kill:
             seen["mispredict"] += 1
+            seen["mispredict squashes branch in EX"] += i(c.x0_v) and i(c.x0_cf) and not i(c.x0_live)
+            seen["older branch in EX behind a mispredict"] += i(c.x0_live) and i(c.x0_cf)
             seen["mispredict, older branch in flight"] += any(
                 e[6] and not e[7] for e in list(rob)[:k0])
             seen["mispredict squashes load in lookup"] += lk and inside(i(lsu.m1_rob))
@@ -225,12 +228,12 @@ async def monitor(dut, seen: Counter) -> None:
             after, ck = i(c.bp_rec_after), i(c.bp_rec_ck)
             # whose checkpoint it must be: the instruction fetch restarts at or behind
             pc = (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
-                i(c.sy_pc) if i(c.sy_go) else i(c.x0_pc)
+                i(c.sy_pc) if i(c.sy_go) else i(c.y0_pc)
             if not (flush and i(c.fa_pend)):
                 groups.check(pc, ck, after, "redirect")
             expect_bp = (groups.recovered(ck, after, None if not kill or flush else (
-                "branch" if i(c.x0_branch) else "jalr" if i(c.x0_jalr) else "jal",
-                i(c.x0_taken), i(c.x0_rd), i(c.x0_rs1), i(c.x0_target))), f"recovery at pc={pc:#x}")
+                "branch" if i(c.y0_branch) else "jalr" if i(c.y0_jalr) else "jal",
+                i(c.y0_taken), i(c.y0_rd), i(c.y0_rs1), i(c.y0_target))), f"recovery at pc={pc:#x}")
         for s in range(2):
             if fire >> s & 1:
                 groups.check(i(c.q_pc) >> (64 * s) & (1 << 64) - 1, fields(i(c.q_ck), ck_w, 2)[s],
@@ -241,7 +244,7 @@ async def monitor(dut, seen: Counter) -> None:
             expect_bp = pushed
 
         # ------------------------------------------------- update the model
-        if k0 is not None and i(c.x0_cf):
+        if k0 is not None:
             rob[k0][7] = True
         for s in range(2):
             if commit >> s & 1:

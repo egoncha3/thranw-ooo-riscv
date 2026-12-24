@@ -2695,8 +2695,9 @@ def test_cache_dcache_capacity():
         """
     fits = cycles_of("dc_fits", sweep(16384))
     over = cycles_of("dc_over", sweep(32768))
-    assert fits["dmiss"] == 0, fits              # measured pass is warm
-    assert over["dmiss"] == 32768 // LINE, over     # each line evicted before reuse
+    # (out of order, the load behind the last round's branch may start a miss before the redirect)
+    assert 0 <= fits["dmiss"] <= sim.OOO, fits      # measured pass is warm
+    assert 0 <= over["dmiss"] - 32768 // LINE <= sim.OOO, over     # each line evicted before reuse
 
 
 @default_caches

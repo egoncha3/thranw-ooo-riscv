@@ -143,7 +143,9 @@ module rv64_ooo_iq #(
     assign ok1[g]   = r1[g] || l1[g];
     assign ok2[g]   = r2[g] || l2[g];
     assign ok3[g]   = r3[g] || l3[g];
-    assign ready[g] = v[g] && ok1[g] && (ok2[g] || st[g]) && ok3[g];
+    // (a multiplication doesn't take its operands from the align stage, that path is too long:
+    // it issues a cycle after the hit)
+    assign ready[g] = v[g] && ok1[g] && (ok2[g] || st[g]) && ok3[g] && !(kmul[g] && (l1[g] || l2[g]));
     assign age[g]   = rob[g] - rob_head;
     assign young[g] = age[g] > kill_age;
     assign todo[g]  = v[g] && (cls[g] == CLS_MEM) && !ad[g];
