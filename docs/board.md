@@ -97,3 +97,22 @@ it is full, otherwise new bytes are lost (and counted): firmware must not hang b
 - A Vivado licence for the ZU48DR (Enterprise; AMD's University Program), or the 30-day trial. Without it only `check` on the free ZU7EV works: the processor
   with everything of ours around it, but no DDR4 or pins, so no bitstream.
 - RealDigital's board files are not needed. The pins are in `fpga/rfsoc4x2/rfsoc4x2.xdc`, and the PS is configured by the SD card's boot loader before our bitstream comes.
+
+## What was tested, and what wasn't
+
+In simulation (Verilator), with the real top (`rv64_board_top`), a memory with random delays in place of the DDR4, and the ARM's real program
+(`rv64host.c`) on the two AXI ports. AXI rules are checked on all three.
+
+- **Linux from the virtio disk, both cores:** kernel, ext4 root on `/dev/vda`, console in both directions, ping over virtio-net, clean power-off. The disk image
+  passes `e2fsck`, and a file of random bytes written by the processor reads back the same on the outside.
+- **Restart** (in-order): a file written before `reboot` is there after it. **`attach`** (out-of-order): the ARM's program leaves in the middle of
+  300 disk reads and comes back 300,000 clocks later; all are answered.
+- **Block tests:** `tests/unit/test_board.py`, on both cores. Injected bugs: `python3 scripts/mutation_check.py -k board_`.
+- **Yosys** accepts the top with both cores, with and without F and D.
+- **The ARM's program outside simulation:** compiles for the ARM; copies and terminal tested on a PC with a file as memory. The real network interface
+  (`net_open`, `net.sh`) and `load.py` have not run.
+- **The Vivado scripts** only with stand-ins (`tests/unit/test_vivado_scripts.py`): names, connections, addresses. Not whether AMD's blocks
+  accept their settings.
+
+**Not tested at all:** AMD's blocks (SmartConnect, DDR4 controller, PS), clocks and resets on the chip, clock speed with this top, more than 128 MiB of RAM,
+the Ubuntu disk (`linux/board.sh ubuntu`), Icarus with the new files.

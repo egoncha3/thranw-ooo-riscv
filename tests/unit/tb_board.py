@@ -264,11 +264,13 @@ async def hello(dut):
         n = await arm.rd(CON_TX)
         assert n >> 16 == 2048, "bytes in the FIFO"
         got, lost = bytes([n & 0xFF]), await arm.rd(LOST)
-        while len(got) < 2048 + 452 * bool(wait):
+        for _ in range(20000):
+            if len(got) == 2048 + 452 * bool(wait):
+                break
             v = await arm.rd(CON_TX)
             if v & 0x100:
                 got += bytes([v & 0xFF])
-        assert got == want[:len(got)], got
+        assert got == want[:2048 + 452 * bool(wait)], (len(got), got)
         assert lost == (0 if wait else 452), "bytes lost"
         assert await arm.rd(CON_TX) == 0
         assert not i(dut.irq_host)
