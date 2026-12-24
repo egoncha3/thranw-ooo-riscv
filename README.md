@@ -146,6 +146,15 @@ zero-wait memory. Cycles:
 | CRC32 2 KiB | 98330 | 1.54 | 90137 | 1.68 | 1.09x |
 | sieve 4096 | 56350 | 1.21 | 37847 | 1.81 | 1.49x |
 
+CoreMark per MHz (`bench/coremark/run.sh`, GCC 13.2, everything in the caches):
+
+| | rv64gc | with Zba, Zbb, Zbs | IPC |
+|---|---:|---:|---:|
+| In-order | 3.63 | 4.02 | 1.24, 1.21 |
+| Out-of-order | 4.96 | 5.60 | 1.70, 1.68 |
+
+A 64-entry reorder buffer changes nothing here (the same cycles): the two instructions per cycle are the limit.
+
 Branch-heavy kernels (`bench/branchbench.c`). "gshare" is the predictor before: one branch
 per block, 256 counters, the last target for indirect jumps:
 
@@ -162,7 +171,7 @@ per block, 256 counters, the last target for indirect jumps:
 | mispredicts, whole program | 10207 | 18890 | 10631 | 20057 |
 
 Real programs: the first 45 million instructions of an Ubuntu 24.04 session (kernel, `ls`,
-`perl`, part of `dpkg`), 30 cycles before each read reaches the bus. Million cycles:
+`perl`, part of `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
 
 | | In-order | Out-of-order |
 |---|---:|---:|

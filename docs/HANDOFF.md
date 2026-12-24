@@ -56,7 +56,7 @@ Verilator comes first on `PATH`.
 
 1. **The board.** A Vivado project for the RFSoC 4x2: the core's AXI4 port to the DDR4 controller,
    UART and PLIC on the I/O port, a serial line, the kernel and disk loaded by the ARM cores.
-   Its first report says what to do about the clock.
+   `fpga/vivado/timing.tcl` gives the clock before that, without the board (not run yet).
 2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
@@ -131,6 +131,14 @@ Verilator comes first on `PATH`.
 - **Look for speculative side effects by reading.** The worst bug, a wrong-path
   store reaching the TLB through a page walk, was found that way, not by a test.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
+
+## Measuring
+
+- `bench/coremark/run.sh`: CoreMark/MHz of both cores (3 minutes). No memory in it.
+- `scripts/measure_ubuntu.sh NAME ooo`: 45 million instructions of Ubuntu (10 minutes; the image
+  first: `linux/ubuntu.sh`). The number that counts for caches, predictor and memory.
+- `scripts/bpmodel/`: branch traces and a predictor model, to try ideas before writing RTL.
+- `fpga/paths.py`: the longest logic paths of a netlist.
 
 ## Debugging
 

@@ -25,6 +25,8 @@ static volatile sig_atomic_t poke = 0;       // kill -USR1: print the cycle coun
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vrv64_soc* top = new Vrv64_soc;
+    const uint64_t imax = strtoull(arg("insts=", "0").c_str(), nullptr, 0);
+    uint64_t step = 5000000;
     const uint64_t max = strtoull(arg("max=", "2000000000").c_str(), nullptr, 0);
     std::string type, raw = arg("type=", ""), after = arg("after=", "# "), seen;
     for (size_t i = 0; i < raw.size(); i++)
@@ -62,6 +64,12 @@ int main(int argc, char** argv) {
             seen += c; if (seen.size() > after.size()) seen.erase(0, 1);
             if (seen == after && typed < type.size()) { typing = true; rx_at = cyc + 20000; seen.clear(); }
         }
+        if (imax && insts >= step) {
+            fprintf(stderr, "%llu M instructions: %llu cycles, %llu mispredicts\n", (unsigned long long)step / 1000000,
+                    (unsigned long long)cyc, (unsigned long long)miss);
+            step += 5000000;
+        }
+        if (imax && insts >= imax) { why = "instruction limit"; break; }
         if (top->tohost_valid) { why = top->tohost_data == 1 ? "TOHOST: 1" : "TOHOST: error"; break; }
         if (cyc - last > 200000 && !getenv("NOHANG")) { why = "HANG: nothing committed for 200000 cycles"; break; }
     }

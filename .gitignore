@@ -6,3 +6,4 @@ results.xml
 *.fst
 *.vcd
 fpga/build/
+fpga/vivado/build/
