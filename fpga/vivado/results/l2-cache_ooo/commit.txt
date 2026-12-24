@@ -1,0 +1,2 @@
+branch l2-cache, commit 7da391ec4669f12bbef565497d378749bf23ecac
+Second-level cache: 256 KiB, 4 ways (l2=256; the script's default is none).
