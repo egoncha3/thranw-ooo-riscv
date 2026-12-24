@@ -2721,8 +2721,9 @@ def test_memory_corner_cases():
 
 @in_order_only
 def test_timing_fetch_walk():
-    """An instruction TLB miss costs one page walk, and then the page is there."""
-    def prog(pages, rounds):
+    """An instruction TLB miss costs a look into the second-level TLB, or a page walk if that was
+    flushed, and then the page is there."""
+    def prog(pages, rounds, flush):
         # a chain of jumps through that many pages, each in a cache set of its own
         chain = "".join(f"""
         .balign 4096
@@ -2735,20 +2736,21 @@ def test_timing_fetch_walk():
 1:      j    40f
         {chain}
         .balign 64
-{40 + pages}:     addi x5, x5, -1
+{40 + pages}:     {"sfence.vma" if flush else ""}
+        addi x5, x5, -1
         bnez x5, 1b
         """
     cfg = {"mode": "S", "pages": "4k"}
-    def cost(pages, rounds=60):
+    def cost(pages, rounds=60, flush=False):
         """Cycles per round, the first ones left out."""
-        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}", programs.wrap(prog(pages, r), paged=cfg),
+        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}_{flush}", programs.wrap(prog(pages, r, flush), paged=cfg),
                              mem_maxlat=0)["cycles"] for r in (rounds, 2 * rounds))
         return (b - a) / rounds
     # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin:
     # every jump misses)
-    fits, misses = cost(5), cost(14, 30) / 15
-    print("cycles per round that fits, per missed page:", fits, misses)
-    assert fits < 12 and 15 < misses < 25, (fits, misses)
+    fits, misses, walks = cost(5), cost(14, 30) / 15, cost(14, 30, True) / 15
+    print("cycles per round that fits, per page from the second level, per page walked to:", fits, misses, walks)
+    assert fits < 12 and 6 < misses < 10 and misses + 3 < walks < 25, (fits, misses, walks)
 
 
 @in_order_only
@@ -2881,20 +2883,24 @@ default_caches = pytest.mark.skipif(sim.CACHES_TAG != "", reason="for the defaul
 def test_cache_dcache_capacity():
     # Read a 16 KiB array (exactly the D$ size) twice: the second pass hits.
     # Then a 32 KiB array: twice the capacity, every line misses again.
+    # (The lines in an order without equal steps, which the data prefetcher would follow)
     def sweep(nbytes):
         return f"""
-        mv   x5, x19
+        li   x9, {nbytes // LINE - 1}
         li   x6, {nbytes // LINE}
-1:      lw   x7, 0(x5)
+        li   x5, 0
+1:      add  x5, x5, x6
+        and  x5, x5, x9
+        slli x7, x5, 5
+        add  x7, x7, x19
+        lw   x7, 0(x7)
         add  x8, x8, x7
-        addi x5, x5, {LINE}
         addi x6, x6, -1
         bnez x6, 1b
         """
     fits = cycles_of("dc_fits", sweep(16384))
     over = cycles_of("dc_over", sweep(32768))
-    # Measured pass is warm. (The data prefetcher runs a few lines past the end: they push out some of the array)
-    assert fits["dmiss"] <= (16 if sim.CACHES["DPF"] else 0), fits
+    assert fits["dmiss"] == 0, fits              # measured pass is warm
     assert over["dmiss"] == 32768 // LINE, over     # each line evicted before reuse
 
 
