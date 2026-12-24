@@ -253,6 +253,14 @@ async def hello(dut):
     await arm.start()
     await arm.load(BASE, image("HELLO"))
     want = bytes(33 + k % 90 for k in range(2500))
+    ctl, retired = dut.dut.u_ctl, Counter()
+
+    async def count():
+        while True:
+            await FallingEdge(dut.clk)
+            retired[ctl.retire.value.to_unsigned()] += 1
+
+    cocotb.start_soon(count())
     for wait in (CON_WAIT, 0):
         await arm.wr(TOCORE, 0xCAFE)
         await arm.wr(CTRL, RUN | wait)
@@ -287,10 +295,22 @@ async def hello(dut):
         await arm.wr(CON_RX, 0)                  # ends the program
         await arm.until(EXITED)
         assert await arm.rd(EXIT) == 0xCAFE and await arm.rd(EVENTS) == 2
+        assert not i(dut.irq_host), "only console data was to interrupt"
         await arm.wr(EXIT, 0)
         assert await arm.rd(STATUS) & EXITED == 0
         assert await arm.rd(INSTS) > 5000 and await arm.rd(PC) >> 12 == BASE >> 12 and await arm.rd(PCH) == 0
         await arm.stop()
+        await ClockCycles(dut.clk, 4)
+        await FallingEdge(dut.clk)
+        assert retired[3] > 100 and await arm.rd(INSTS) == retired[1] + retired[2] + 2 * retired[3], retired
+    ctl.pc.value = 0xFFFF_FFFF_8000_1234         # (kernel addresses: no program here gets there)
+    await FallingEdge(dut.clk)
+    await FallingEdge(dut.clk)
+    assert await arm.rd(PC) == 0x8000_1234
+    ctl.pc.value = 0x0000_003F_1000_0000         # meanwhile it moves on
+    await FallingEdge(dut.clk)
+    await FallingEdge(dut.clk)
+    assert await arm.rd(PCH) == 0xFFFF_FFFF, "the halves belong together"
 
 
 @cocotb.test()
