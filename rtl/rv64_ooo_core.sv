@@ -36,6 +36,7 @@ module rv64_ooo_core
   parameter int          DC_KB       = 16,
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
+  parameter int          DPF         = 4,         // rv64_dpf: loads in equal steps fetched so many ahead (0: none)
   parameter int          IQ          = 16,        // issue queue entries
   parameter int          SQ          = 8,         // store queue (power of two)
   parameter int          LMQ         = 8,         // load-miss queue
@@ -481,6 +482,7 @@ module rv64_ooo_core
   // Reorder buffer and payload, by ROB number
   // ===========================================================================
   // Commit side
+  logic [RW-1:0]    lk_rob;                      // the load in the D$ lookup
   logic [63:0]      rb_pc   [ROB];
   logic [31:0]      rb_raw  [ROB];
   logic [2*PW+AW-1:0]   rb_reg  [ROB];                // {rd, new, old}
@@ -958,7 +960,9 @@ module rv64_ooo_core
   assign s_ctl = pl_ctl[i_rob[3]];
 
   rv64_ooo_lsu #(.ROB(ROB), .NA(NA), .IQ(IQ), .SQ(SQ), .LMQ(LMQ), .MSHRS(MSHRS),
-                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS)) u_lsu (
+                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF)) u_lsu (
+    .lk_rob       (lk_rob),
+    .lk_pc        (rb_pc[lk_rob][16:1]),
     .clk          (clk),
     .rst_n        (rst_n),
     .rob_head     (h0),

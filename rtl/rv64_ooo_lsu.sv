@@ -48,6 +48,7 @@ module rv64_ooo_lsu
   parameter int MSHRS = 4,
   parameter int DC_SETS = 128,                   // D$: x DC_WAYS x 32 bytes
   parameter int DC_WAYS = 4,
+  parameter int DPF   = 4,                       // rv64_dpf: how far ahead (0: none)
   parameter int NA    = 32,                      // architectural registers
   parameter int RW    = $clog2(ROB),             // (derived)
   parameter int PW    = $clog2(NA + ROB),
@@ -58,6 +59,12 @@ module rv64_ooo_lsu
 )(
   input  logic          clk,
   input  logic          rst_n,
+
+  // The load in the lookup stage, for rv64_dpf
+  output logic [RW-1:0]    lk_rob,
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic [15:0]      lk_pc,                // PC[16:1]
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // ROB head, squash
   input  logic [RW-1:0]    rob_head,
@@ -797,6 +804,21 @@ module rv64_ooo_lsu
   assign tr_data = {sq_data[cx1], sq_data[cx0]};
 
   // =================================================================== D$
+  // Lines to prefetch. Loads come from wrong paths too, and in any order
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic        hp_req, hp_done;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [26:0] hp_line;
+  assign lk_rob = m1_rob;
+  if (DPF != 0) begin : g_dpf
+    rv64_dpf #(.AHEAD (DPF)) u_dpf (
+      .clk (clk), .rst_n (rst_n), .clear ((sp_busy || fl_busy) && !sp_done), .ld_v (m1_v && !m1_ptw),
+      .ld_pc (lk_pc), .ld_addr (m1_addr), .req (hp_req), .line (hp_line), .done (hp_done)
+    );
+  end else begin : g_no_dpf
+    assign {hp_req, hp_line} = '0;
+  end
+
   rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -815,11 +837,9 @@ module rv64_ooo_lsu
     .pf_req     (pf_v && !sq_nop[pf_ix]),
     .pf_addr    ({pf_addr, 3'b000}),
     .pf_done    (pf_done),
-    .hp_req     (1'b0),                          // (rv64_dpf brings this core nothing)
-    .hp_line    ('0),
-    /* verilator lint_off PINCONNECTEMPTY */
-    .hp_done    (),
-    /* verilator lint_on PINCONNECTEMPTY */
+    .hp_req     (hp_req),
+    .hp_line    (hp_line),
+    .hp_done    (hp_done),
     .fill_valid (fl_v),
     .fill_mshr  (fl_mshr),
     .fill_beat  (fl_beat),
