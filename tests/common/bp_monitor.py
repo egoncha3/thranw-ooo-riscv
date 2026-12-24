@@ -34,6 +34,7 @@ class Groups:
         self.f, self.b = fetch, fetch.u_bpu
         self.depth = 1 << len(self.b.top)                # return stack entries
         self.groups: dict[int, tuple] = {}
+        self.shift = (len(fetch.ic_blk.value) // 8).bit_length() - 1       # log2 of the bytes per block: 8 or 16
 
     def state(self) -> tuple:
         b = self.b
@@ -42,7 +43,7 @@ class Groups:
     def check(self, pc: int, ck: int, who: str) -> None:
         """The instruction at pc carries the checkpoint of its group."""
         block = self.groups[ck][0]
-        assert block == pc >> 3, f"{who} pc={pc:#x}: checkpoint {ck} is of block {block << 3:#x}"
+        assert block == pc >> self.shift, f"{who} pc={pc:#x}: checkpoint {ck} is of block {block << self.shift:#x}"
 
     def recovered(self, ck: int, pc: int, jump=None, seen: Counter | None = None) -> tuple:
         """Predictor state after a redirect by the instruction at pc, of group ck; jump
@@ -73,7 +74,7 @@ class Groups:
             return None
         phr, top, cnt, lk = state = self.state()
         fault, pc = i(f.f_fault) != 0, i(f.pc)
-        self.groups[i(f.ck_id)] = (pc >> 3, state)
+        self.groups[i(f.ck_id)] = (pc >> self.shift, state)
         if seen is not None:
             seen["straddle"] += i(f.pend)
             seen["straddler's target looked up"] += i(f.pend) and i(b.lk_v)
@@ -85,7 +86,7 @@ class Groups:
                 if seen is not None:
                     seen["history overrules bimodal counter"] += kind == 0 and not i(b.bc) >> (2 * i(b.pred_off) + 1) & 1
                     seen["indirect target by history"] += kind in (1, 3) and i(b.itt_hit) and \
-                        i(b.tsel) != i(b.w_tgt) >> (38 * i(b.sel)) & ((1 << 38) - 1)
+                        i(b.tsel) != i(b.w_tgt) >> (38 * (i(b.sel).bit_length() - 1)) & ((1 << 38) - 1)
                 phr = (phr << 2 | path_bits(i(b.pred_off) << 1, i(b.pred_target))) & PHR
                 if kind == 2 and cnt:
                     top, cnt = (top - 1) % self.depth, cnt - 1

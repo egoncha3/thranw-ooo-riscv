@@ -169,11 +169,11 @@ int main(int argc, char** argv) {
     struct SW { u64 line; u64 at; };
     vector<u64> stq_data(RING, 0);
 
-    while (committed < N) {
+    while (committed + 4 < N) {          // (the last one may straddle into a block that never comes)
         now++;
         if (committed != lastc) { lastc = committed; lastnow = now; } else if (now - lastnow > 100000) { E& e = R[head % RING];
-            fprintf(stderr, "stuck at %llu (cycle %llu): in flight %d, queue %d, checkpoints %d, fetched %zu, fetch waits %d trap %d for %llu, oldest %llu class %d issued %d, sq %zu/%llu lmq %zu misses %zu\n", (unsigned long long)committed,
-                (unsigned long long)now, int(tail - head), iqn, rckn, fq.size(), fwait, fwtrap, (unsigned long long)fwaitseq, (unsigned long long)head, e.o.cls, e.issued, sq.size(), (unsigned long long)sqcom, lm_free.size(), dm.size()); return 1; }
+            fprintf(stderr, "stuck at %llu (cycle %llu): in flight %d, queue %d, checkpoints %d, fetched %zu, fetch waits %d trap %d for %llu, oldest %llu class %d issued %d, sq %zu/%llu lmq %zu misses %zu; fstall %lld parcels %d groups %u, fetch misses %zu, pc %llx\n", (unsigned long long)committed,
+                (unsigned long long)now, int(tail - head), iqn, rckn, fq.size(), fwait, fwtrap, (unsigned long long)fwaitseq, (unsigned long long)head, e.o.cls, e.issued, sq.size(), (unsigned long long)sqcom, lm_free.size(), dm.size(), (long long)fstall, fparc, grp - relg, im.size(), (unsigned long long)T[fi].pc); return 1; }
         // ---- refills arrive
         for (size_t k = 0; k < dm.size();) if (dm[k].at + 3 <= now) { dm[k] = dm.back(); dm.pop_back(); } else k++;
         for (size_t k = 0; k < im.size();) if (im[k].at + 3 <= now) { im[k] = im.back(); im.pop_back(); } else k++;
@@ -313,7 +313,7 @@ int main(int argc, char** argv) {
             u64 pc = T[fi].pc, l = line(pc);
             if ((T[fi].flags & F_SATP) && half != 1) { salt = T[fi - 1].ea * 0x9E3779B97F4A7C15ull >> 20 << 12; dtlb.clear(); itlb.clear(); l = line(pc); }
             half = 0; bool ok = true;
-            if (TLBW && !itlb.look(page(pc))) { fwait = fwtrap = true; itlb.fill(page(pc)); itw++; if (fq.empty() && head == tail) { fwait = false; } fstall = now + 14; ok = false; if (fwait) { half = 1; } }
+            if (TLBW && !itlb.look(page(pc))) { fwait = fwtrap = true; itlb.fill(page(pc)); itw++; if (fq.empty() && head == tail) { fwait = false; } fstall = now + 14; ok = false; half = 1; }
             if (ok && !PI) {
                 int h = ic.find(l); u64 at = 0; bool fl = false;
                 for (auto& m : im) if (m.line == l) { fl = true; at = m.at + (pc >> 3 & 3) + 1; }

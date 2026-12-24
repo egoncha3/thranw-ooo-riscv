@@ -36,6 +36,7 @@ module rv64_ooo_core
   parameter int          DC_KB       = 16,
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
+  parameter int          FB          = 16,        // bytes per fetch: 8 or 16
   parameter int          IQ          = 16,        // issue queue entries
   parameter int          SQ          = 8,         // store queue (power of two)
   parameter int          LMQ         = 8,         // load-miss queue
@@ -206,7 +207,8 @@ module rv64_ooo_core
   logic [KW-1:0]     y0_rck;
 
   rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
-               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_fetch (
+               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF),
+               .FB(FB), .SLOTS(2)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect),
@@ -244,6 +246,9 @@ module rv64_ooo_core
     .q_ptgt1           (n_ptgt[1]),
     .q_ck1             (n_ck[1]),
     .q_after1          (n_after[1]),
+    /* verilator lint_off PINCONNECTEMPTY */        // (a third instruction: not here)
+    .q_valid2 (), .q_pc2 (), .q_inst2 (), .q_c2 (), .q_raw2 (), .q_pt2 (), .q_pthi2 (), .q_ptgt2 (), .q_ck2 (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .rec_ck            (bp_rec_ck),
     .rec_after         (bp_rec_after),
     .rec_apply         (bp_rec_apply),

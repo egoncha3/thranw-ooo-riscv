@@ -21,6 +21,8 @@ enum { F_MISS = 1u << 16,       // branch or jump that was predicted wrong
 #include "Vrv64_soc___024root.h"
 class ITrace {
     FILE* f = nullptr; uint64_t x[32] = {0}, last = 0; bool miss[256] = {false}; uint32_t next = 0;
+    bool on = !getenv("ITRACE_USER");                     // else: from the first user-mode instruction on
+    uint64_t n = 0, limit = getenv("ITRACE_N") ? strtoull(getenv("ITRACE_N"), nullptr, 0) : 0;
     static int64_t sx(uint32_t v, int b) { return int64_t(uint64_t(v) << (64 - b)) >> (64 - b); }
     uint64_t addr(uint32_t i) {
         auto b = [&](int hi, int lo) { return i >> lo & ((1u << (hi - lo + 1)) - 1); };
@@ -56,7 +58,10 @@ class ITrace {
         miss[rob] = false; next = 0;
         if ((inst & 0xfff0707f) == 0x18001073) { next = F_SATP; r.ea = x[inst >> 15 & 31]; }
         if (we && rd < 32) x[rd] = data;
+        if (!on && (pc < 0x80000000u || (pc >= 0xA0000000u && !(pc >> 63)))) { on = true; printf("\n[trace starts at cycle %llu]\n", (unsigned long long)cyc); }
+        if (!on) return;
         fwrite(&r, sizeof r, 1, f);
+        if (limit && ++n >= limit) { fclose(f); exit(0); }
     }
 public:
     ITrace() { const char* e = getenv("ITRACE_FILE"); if (e && !(f = fopen(e, "wb"))) { perror(e); exit(1); } }

@@ -1,7 +1,9 @@
 // rv64_bpu.sv - branch prediction unit (block-based, RVC aware)
 //
-// IF fetches aligned 8-byte blocks (four 16-bit parcels). The predictor is
-// looked up once per fetch, by block address and history (no instruction bits):
+// IF fetches aligned blocks of 8 bytes (four 16-bit parcels), or of 16 (HB = 2). The predictor is
+// looked up once per fetch, by block address and history (no instruction bits). What follows
+// describes 8 bytes. For 16 there is a set of BTB, bimodal and TAGE banks for each half, read
+// together; the BTB as a whole has the same size and keeps the same entries:
 //   * BTB   : BTB_SETS x 2 ways of {tag, parcel offset, compressed bit, target,
 //             kind}. Two branches of one block (common with compressed code) can
 //             both be known: they sit in the two ways. Way 1 has a hashed index,
@@ -76,6 +78,8 @@ module rv64_bpu #(
   parameter int RAS_DEPTH    = 8,
   parameter int TAG_W        = 16,
   parameter int CKPTS        = 16,           // power of two, >= 4
+  parameter int HB           = 1,            // halves of 8 bytes in a fetch block: 1 or 2
+  parameter int OW           = 1 + HB,       // (derived) a parcel's number in the block
   parameter int CK_IW        = $clog2(CKPTS) // (derived)
 )(
   input  logic        clk,
@@ -93,7 +97,7 @@ module rv64_bpu #(
   output logic [CK_IW-1:0] ck_id,   // checkpoint the group gets
   output logic        ck_full,      // none free: don't fetch
   output logic        pred_taken,
-  output logic [1:0]  pred_off,     // parcel holding the predicted instruction's start
+  output logic [OW-1:0] pred_off,    // parcel holding the predicted instruction's start
   output logic        pred_c,       // ... which is a 16-bit instruction
   output logic [63:0] pred_target,
 
@@ -126,8 +130,13 @@ module rv64_bpu #(
   /* verilator lint_on UNUSEDSIGNAL */
 );
 
-  localparam int BTB_IW  = $clog2(BTB_SETS);
-  localparam int BIM_IW  = $clog2(BIM_ENTRIES);
+  localparam int BTB_IW  = $clog2(BTB_SETS);       // (both halves together)
+  localparam int BIM_IW  = $clog2(BIM_ENTRIES) - (HB - 1);
+  localparam int BO      = 2 + HB;                 // block offset bits of an address
+  localparam int XW      = BTB_IW - (HB - 1);      // BTB index within a half
+  localparam int NP      = 4 * HB;                 // parcels
+  localparam int NB      = 2 * HB;                 // TAGE banks: one for two parcels
+  localparam int NE      = 2 * HB;                 // BTB entries read: two ways, for each half
   localparam int RAS_PW  = $clog2(RAS_DEPTH);
 
   // Tagged tables. Table NT is the ITT. The tag and the index are folded from the same
@@ -168,7 +177,7 @@ module rv64_bpu #(
   // Checkpoints: a circular buffer, one entry per fetch group.
   // To recover: the state before the group
   localparam int LKW = NT * (TIW + TT) + IIW + TT;   // one lookup: indices and history parts of the tags
-  localparam int RDW = 2 * 3 + 1 + 8 + NT * 2 * 6 + 4; // what a group read, for training (rd_now)
+  localparam int RDW = NE * 3 + HB + 2 * NP + NT * NB * 6 + 4; // what a group read, for training (rd_now)
   logic [PHR-1:0]      ck_phr [CKPTS];
   logic [RAS_PW-1:0]   ck_top [CKPTS];
   logic [RAS_PW:0]     ck_cnt [CKPTS];
@@ -237,61 +246,68 @@ module rv64_bpu #(
   logic [BEW-1:0]   u_ent;
   assign u_ent = u_kill ? '0 : {1'b1, u_pc[BTB_IW+3 +: TAG_W], u_pc[2:1], u_c, u_kind, u_ind, u_tgt};
 
-  logic [1:0]       w_m, w_h, w_c, w_ind;            // the block's entries: match, and not behind us
-  logic [1:0][1:0]  w_off, w_k;
-  logic [1:0][37:0] w_tgt;
-  logic [1:0][3:0]  w_age;
-  logic [3:0][1:0]  bc;                              // bimodal counters
-  logic [3:0]       bim_we;
+  logic [NE-1:0]         w_m, w_h, w_c, w_ind;       // the block's entries (2 * half + way): match, and not behind us
+  logic [2*NE-1:0]       w_lo;                       // parcel within the half
+  logic [NE-1:0][OW-1:0] w_off;                      // ... within the block
+  logic [NE-1:0][1:0]    w_k;
+  logic [NE-1:0][37:0]   w_tgt;
+  logic [NE-1:0][3:0]    w_age;
+  logic [NP-1:0][1:0]    bc;                         // bimodal counters
+  logic [NP-1:0]         bim_we;
   logic [1:0]       bim_new;
 
   // (index of way 1: folded with the bits above. No two blocks have the same index and tag)
-  logic [BTB_IW-1:0] nx_i, u_i, k_i, nx_hi, u_hi, k_hi;
-  assign nx_i  = nx_pc[3 +: BTB_IW];
-  assign u_i   = u_pc [3 +: BTB_IW];
-  assign k_i   = u_kpc[3 +: BTB_IW];
-  assign nx_hi = nx_pc[3+BTB_IW +: BTB_IW];
-  assign u_hi  = u_pc [3+BTB_IW +: BTB_IW];
-  assign k_hi  = u_kpc[3+BTB_IW +: BTB_IW];
+  logic [XW-1:0] nx_i, u_i, k_i, nx_hi, u_hi, k_hi;
+  assign nx_i  = nx_pc[BO +: XW];
+  assign u_i   = u_pc [BO +: XW];
+  assign k_i   = u_kpc[BO +: XW];
+  assign nx_hi = nx_pc[3+BTB_IW+(HB-1) +: XW];
+  assign u_hi  = u_pc [3+BTB_IW+(HB-1) +: XW];
+  assign k_hi  = u_kpc[3+BTB_IW+(HB-1) +: XW];
+  logic [HB-1:0] u_half, k_half;                     // the half that training is about, one-hot
+  assign u_half = (HB == 1) ? HB'(1) : HB'(1) << u_pc[3];
+  assign k_half = (HB == 1) ? HB'(1) : HB'(1) << u_kpc[3];
 
-  for (genvar w = 0; w < 2; w++) begin : g_way
-    (* no_rw_check *) logic [BEW-1:0] btb   [BTB_SETS];
-    (* no_rw_check *) logic [3:0]     stamp [BTB_SETS];
+  for (genvar x = 0; x < NE; x++) begin : g_way
+    localparam int W = x % 2;
+    (* no_rw_check *) logic [BEW-1:0] btb   [BTB_SETS / HB];
+    (* no_rw_check *) logic [3:0]     stamp [BTB_SETS / HB];
     logic [BEW-1:0]    e;
     logic [3:0]        st;
-    logic [BTB_IW-1:0] ra, wa, sa;
+    logic [XW-1:0]     ra, wa, sa;
     logic              v;
     logic [TAG_W-1:0]  tg;
     // (two loops: Yosys refuses loop variables above 4000)
-    initial for (int i = 0; i < BTB_SETS / 16; i++) for (int j = 0; j < 16; j++) begin
-      btb[16*i+j]   = '0;
-      stamp[16*i+j] = '0;
+    initial for (int i = 0; i < BTB_SETS / HB / 8; i++) for (int j = 0; j < 8; j++) begin
+      btb[8*i+j]   = '0;
+      stamp[8*i+j] = '0;
     end
-    assign ra = (w == 0) ? nx_i : nx_i ^ nx_hi;
-    assign sa = (w == 0) ? u_i  : u_i ^ u_hi;
-    assign wa = !u_kill ? sa : (w == 0) ? k_i : k_i ^ k_hi;
+    assign ra = (W == 0) ? nx_i : nx_i ^ nx_hi;
+    assign sa = (W == 0) ? u_i  : u_i ^ u_hi;
+    assign wa = !u_kill ? sa : (W == 0) ? k_i : k_i ^ k_hi;
     always_ff @(posedge clk) begin
       if (nx_valid) begin
         e  <= btb[ra];
         st <= stamp[ra];
       end
       // (dropping an entry is rare: it drops both ways, and comes before training)
-      if (u_kill || (bk_we && u_way == 1'(w))) btb[wa] <= u_ent;
-      if (u_know && u_way == 1'(w))            stamp[sa] <= u_now;
+      if (u_kill ? k_half[x/2] : (bk_we && u_half[x/2] && u_way == 1'(W))) btb[wa] <= u_ent;
+      if (u_know && u_half[x/2] && u_way == 1'(W))                         stamp[sa] <= u_now;
     end
-    assign {v, tg, w_off[w], w_c[w], w_k[w], w_ind[w], w_tgt[w]} = e;
-    assign w_m[w]   = ENABLE && rd_ok && v && (tg == if_pc[BTB_IW+3 +: TAG_W]);
-    assign w_h[w]   = w_m[w] && (w_off[w] >= if_pc[2:1]);
-    assign w_age[w] = now - st;
+    assign {v, tg, w_lo[2*x +: 2], w_c[x], w_k[x], w_ind[x], w_tgt[x]} = e;
+    assign w_off[x] = OW'(4 * (x / 2)) | OW'(w_lo[2*x +: 2]);
+    assign w_m[x]   = ENABLE && rd_ok && v && (tg == if_pc[BTB_IW+3 +: TAG_W]);
+    assign w_h[x]   = w_m[x] && (w_off[x] >= if_pc[OW:1]);
+    assign w_age[x] = now - st;
   end
 
-  for (genvar o = 0; o < 4; o++) begin : g_bim
-    (* no_rw_check *) logic [1:0] bim [BIM_ENTRIES];
+  for (genvar o = 0; o < NP; o++) begin : g_bim
+    (* no_rw_check *) logic [1:0] bim [BIM_ENTRIES / HB];
     logic [1:0] q;
-    initial for (int i = 0; i < BIM_ENTRIES; i++) bim[i] = 2'b01;
+    initial for (int i = 0; i < BIM_ENTRIES / HB; i++) bim[i] = 2'b01;
     always_ff @(posedge clk) begin
-      if (nx_valid)  q <= bim[nx_pc[3 +: BIM_IW]];
-      if (bim_we[o]) bim[u_pc[3 +: BIM_IW]] <= bim_new;
+      if (nx_valid)  q <= bim[nx_pc[BO +: BIM_IW]];
+      if (bim_we[o]) bim[u_pc[BO +: BIM_IW]] <= bim_new;
     end
     assign bc[o] = q;
   end
@@ -306,12 +322,12 @@ module rv64_bpu #(
   always_ff @(posedge clk) if (lk_en) lk <= lk_nx;
 
   logic [TT-1:0]  pc_t, u_pc_t;                      // the PC's part of the tag
-  assign pc_t   = if_pc[3 +: TT] ^ if_pc[3+TT +: TT] ^ if_pc[3+2*TT +: TT];
-  assign u_pc_t = u_pc [3 +: TT] ^ u_pc [3+TT +: TT] ^ u_pc [3+2*TT +: TT];
+  assign pc_t   = if_pc[BO +: TT] ^ if_pc[BO+TT +: TT] ^ if_pc[BO+2*TT +: TT];
+  assign u_pc_t = u_pc [BO +: TT] ^ u_pc [BO+TT +: TT] ^ u_pc [BO+2*TT +: TT];
 
   // Per table and bank: tag match (without the bit that says which parcel), that bit, counter, useful
-  logic [2*NT-1:0]      t_m, t_lo, t_u;
-  logic [2*NT*3-1:0]    t_c;
+  logic [NB*NT-1:0]     t_m, t_lo, t_u;
+  logic [NB*NT*3-1:0]   t_c;
   logic [NT-1:0]        tw_en, tw_u;                 // training writes: an entry, its useful bit
   logic                 tw_uv;
   logic [NT-1:0][2:0]   tw_c;
@@ -334,7 +350,7 @@ module rv64_bpu #(
     logic [TT-1:0] tg_want, u_tg;
     assign tg_want = pc_t   ^ lk  [AT + TIW +: TT];
     assign u_tg    = u_pc_t ^ u_lk[AT + TIW +: TT];
-    for (genvar h = 0; h < 2; h++) begin : g_bank    // half of the block
+    for (genvar h = 0; h < NB; h++) begin : g_bank   // two parcels of the block
       (* no_rw_check, ram_style = "distributed" *) logic [TT+3:0] tab  [TAGE_ENTRIES];   // {tag, parcel, counter}
       (* no_rw_check, ram_style = "distributed" *) logic          use_ [TAGE_ENTRIES];
       logic [TT+3:0] e;
@@ -348,23 +364,23 @@ module rv64_bpu #(
           e <= tab [lk_nx[AT +: TIW]];
           u <= use_[lk_nx[AT +: TIW]];
         end
-        if (tw_en[t] && u_pc[2] == 1'(h)) tab [u_lk[AT +: TIW]] <= {u_tg, u_pc[1], tw_c[t]};
-        if (tw_u[t]  && u_pc[2] == 1'(h)) use_[u_lk[AT +: TIW]] <= tw_uv;
+        if (tw_en[t] && u_pc[OW:2] == (OW-1)'(h)) tab [u_lk[AT +: TIW]] <= {u_tg, u_pc[1], tw_c[t]};
+        if (tw_u[t]  && u_pc[OW:2] == (OW-1)'(h)) use_[u_lk[AT +: TIW]] <= tw_uv;
       end
-      assign t_m [2*t+h]      = lk_v && (e[TT+3:4] == tg_want);
-      assign t_lo[2*t+h]      = e[3];
-      assign t_c [3*(2*t+h) +: 3] = e[2:0];
-      assign t_u [2*t+h]      = u;
+      assign t_m [NB*t+h]      = lk_v && (e[TT+3:4] == tg_want);
+      assign t_lo[NB*t+h]      = e[3];
+      assign t_c [3*(NB*t+h) +: 3] = e[2:0];
+      assign t_u [NB*t+h]      = u;
     end
   end
 
   // Direction of a branch at each parcel: the longest history that knows it
-  logic [3:0] dir;
-  for (genvar o = 0; o < 4; o++) begin : g_dir
+  logic [NP-1:0] dir;
+  for (genvar o = 0; o < NP; o++) begin : g_dir
     logic [NT-1:0] h, d;
     for (genvar t = 0; t < NT; t++) begin : g_h
-      assign h[t] = t_m[2*t+o/2] && (t_lo[2*t+o/2] == 1'(o%2));
-      assign d[t] = t_c[3*(2*t+o/2)+2];
+      assign h[t] = t_m[NB*t+o/2] && (t_lo[NB*t+o/2] == 1'(o%2));
+      assign d[t] = t_c[3*(NB*t+o/2)+2];
     end
     assign dir[o] = (h == '0) ? bc[o][1] : h[4] ? d[4] : h[3] ? d[3] : h[2] ? d[2] : h[1] ? d[1] : d[0];
   end
@@ -396,23 +412,38 @@ module rv64_bpu #(
   end
   assign itt_hit = lk_v && ig[TT] && (ig[TT-1:0] == (pc_t ^ lk[AI + IIW +: TT]));
 
-  // ------------------------------------------------ prediction, for each way
-  logic [1:0]       w_t;                             // predicts taken
-  for (genvar w = 0; w < 2; w++) begin : g_pred
+  // ------------------------------------------------ prediction, for each entry
+  logic [NE-1:0]    w_t;                             // predicts taken
+  for (genvar x = 0; x < NE; x++) begin : g_pred
     logic d;
-    assign d      = (w_off[w] == 2'd0) ? dir[0] : (w_off[w] == 2'd1) ? dir[1] : (w_off[w] == 2'd2) ? dir[2] : dir[3];
-    assign w_t[w] = w_h[w] && ((w_k[w] != K_BRANCH) || d);
+    assign d      = (w_lo[2*x +: 2] == 2'd0) ? dir[4*(x/2)]   : (w_lo[2*x +: 2] == 2'd1) ? dir[4*(x/2)+1] :
+                    (w_lo[2*x +: 2] == 2'd2) ? dir[4*(x/2)+2] : dir[4*(x/2)+3];
+    assign w_t[x] = w_h[x] && ((w_k[x] != K_BRANCH) || d);
   end
 
   // ---------------------------------------------- the block's prediction
-  // The first taken one
-  logic       sel;
-  logic [1:0] k;
-  assign pred_taken = w_t[0] || w_t[1];
-  assign sel        = w_t[1] && (!w_t[0] || w_off[1] < w_off[0]);
-  assign pred_off   = sel ? w_off[1] : w_off[0];
-  assign pred_c     = sel ? w_c[1]   : w_c[0];
-  assign k          = sel ? w_k[1]   : w_k[0];
+  // The first taken one. One-hot: of the two ways the earlier parcel, and the lower half first
+  logic [NE-1:0] sel;
+  for (genvar h = 0; h < HB; h++) begin : g_sel
+    logic one, none;                                 // way 1 is the one; nothing in the halves before
+    assign one  = w_t[2*h+1] && (!w_t[2*h] || w_lo[4*h+2 +: 2] < w_lo[4*h +: 2]);
+    assign none = (h == 0) || (w_t[1:0] == 2'b00);
+    assign sel[2*h]   = none && w_t[2*h] && !one;
+    assign sel[2*h+1] = none && one;
+  end
+  logic [1:0]  k, p_ph;
+  logic [37:0] tsel;
+  assign pred_taken = (w_t != '0);
+  always_comb begin
+    pred_off = '0;  pred_c = 1'b0;  k = '0;  tsel = '0;  p_ph = '0;
+    for (int x = 0; x < NE; x++) begin
+      pred_off = pred_off | (w_off[x] & {OW{sel[x]}});
+      pred_c   = pred_c   | (w_c[x]   && sel[x]);
+      k        = k        | (w_k[x]   & {2{sel[x]}});
+      tsel     = tsel     | (t_tgt[x] & {38{sel[x]}});
+      p_ph     = p_ph     | (t_ph[x]  & {2{sel[x]}});
+    end
+  end
 
   logic ras_ok;                                      // the RAS has an entry
   assign ras_ok      = (cnt != '0);
@@ -423,16 +454,14 @@ module rv64_bpu #(
     tos = 38'b0;
     for (int i = 0; i < RAS_DEPTH; i++) tos = tos | (ras[i] & {38{top == RAS_PW'(i)}});
   end
-  // Each way's target is ready before the way is chosen, and so is what it adds to the history
-  logic [1:0][37:0] t_tgt;
-  logic [1:0][1:0]  t_ph;
-  for (genvar w = 0; w < 2; w++) begin : g_tgt
+  // Each entry's target is ready before one is chosen, and so is what it adds to the history
+  logic [NE-1:0][37:0] t_tgt;
+  logic [NE-1:0][1:0]  t_ph;
+  for (genvar w = 0; w < NE; w++) begin : g_tgt
     assign t_tgt[w] = (w_k[w] == K_RET && ras_ok) ? tos :
                       (w_ind[w] && itt_hit)       ? ie : w_tgt[w];
-    assign t_ph[w]  = t_tgt[w][1:0] ^ t_tgt[w][4:3] ^ w_off[w];
+    assign t_ph[w]  = t_tgt[w][1:0] ^ t_tgt[w][4:3] ^ w_lo[2*w +: 2];
   end
-  logic [37:0] tsel;
-  assign tsel        = sel ? t_tgt[1] : t_tgt[0];
   assign pred_target = {{25{tsel[37]}}, tsel, 1'b0};
 
   // ------------------------------------------- speculative history and RAS
@@ -497,7 +526,7 @@ module rv64_bpu #(
           cnt <= r_cnt - 1'b1;
         end
       end else begin
-        if (spec_valid && pred_taken) phr <= {phr[PHR-3:0], sel ? t_ph[1] : t_ph[0]};
+        if (spec_valid && pred_taken) phr <= {phr[PHR-3:0], p_ph};
         if (spec_push) begin
           top <= top1;
           if (cnt != (RAS_PW+1)'(RAS_DEPTH)) cnt <= cnt + 1'b1;
@@ -531,10 +560,12 @@ module rv64_bpu #(
 
   // What the lookup read, as training needs it. The way to replace: the one trained longer ago, and
   // either of them if that is no difference (always the same one would leave the other way unused)
-  logic           older;
+  logic [HB-1:0]  older;
   logic [RDW-1:0] rd_now;
-  assign older  = (w_age[0] < w_age[1]) || (w_age[0] == w_age[1] && clock[0]);
-  assign rd_now = {lk_v, itt_hit, ic, t_m, t_lo, t_u, t_c, bc, older, w_m, w_off};
+  for (genvar h = 0; h < HB; h++) begin : g_older
+    assign older[h] = (w_age[2*h] < w_age[2*h+1]) || (w_age[2*h] == w_age[2*h+1] && clock[0]);
+  end
+  assign rd_now = {lk_v, itt_hit, ic, t_m, t_lo, t_u, t_c, bc, older, w_m, w_lo};
 
   // Contents need no reset (guarded by the pointers): LUT-RAM friendly
   // (with a redirect in the same cycle the entry written is a free one)
@@ -550,16 +581,23 @@ module rv64_bpu #(
   end
 
   // ------------------------------------------ training, second cycle: write
-  logic                r_lk, r_ih, r_vic;
-  logic [1:0]          r_ic, r_m, u_match;
-  logic [1:0][1:0]     r_off;
-  logic [2*NT-1:0]     r_tm, r_tlo, r_tu;
-  logic [2*NT*3-1:0]   r_tc;
-  logic [3:0][1:0]     r_bc;
+  logic                r_lk, r_ih, x_vic;
+  logic [1:0]          r_ic, u_match, x_m;
+  logic [HB-1:0]       r_vic;
+  logic [NE-1:0]       r_m;
+  logic [2*NE-1:0]     r_off;
+  logic [3:0]          x_off;
+  logic [NB*NT-1:0]    r_tm, r_tlo, r_tu;
+  logic [NB*NT*3-1:0]  r_tc;
+  logic [2*NP-1:0]     r_bc;
   assign {r_lk, r_ih, r_ic, r_tm, r_tlo, r_tu, r_tc, r_bc, r_vic, r_m, r_off} = u_rd;
 
-  assign u_match = {r_m[1] && r_off[1] == u_pc[2:1], r_m[0] && r_off[0] == u_pc[2:1]};
-  assign u_way   = u_match[1] || (!u_match[0] && r_vic);
+  // Of all that, what is about the branch's half: BTB entries and bimodal counters
+  logic [7:0]          x_bc;
+  assign {x_vic, x_m, x_off, x_bc} = (HB == 2 && u_pc[3]) ?
+                     {r_vic[HB-1], r_m[NE-1 -: 2], r_off[2*NE-1 -: 4], r_bc[2*NP-1 -: 8]} : {r_vic[0], r_m[1:0], r_off[3:0], r_bc[7:0]};
+  assign u_match = {x_m[1] && x_off[3:2] == u_pc[2:1], x_m[0] && x_off[1:0] == u_pc[2:1]};
+  assign u_way   = u_match[1] || (!u_match[0] && x_vic);
   // A branch that was never taken has no entry, and trains nothing
   assign u_know  = u_v && (u_tk || u_match != 2'b00);
   assign bk_we   = u_v && u_tk;
@@ -577,11 +615,23 @@ module rv64_bpu #(
   logic [NT-1:0][2:0]  uc;
   logic [NT-1:0]       prov, longer;                 // the one that decided, those with a longer history
   logic                pd, ad;                       // its direction (or the bimodal counter's), and that of the next shorter one
-  assign ub = (u_pc[2:1] == 2'd0) ? r_bc[0] : (u_pc[2:1] == 2'd1) ? r_bc[1] : (u_pc[2:1] == 2'd2) ? r_bc[2] : r_bc[3];
+  assign ub = (u_pc[2:1] == 2'd0) ? x_bc[1:0] : (u_pc[2:1] == 2'd1) ? x_bc[3:2] : (u_pc[2:1] == 2'd2) ? x_bc[5:4] : x_bc[7:6];
   for (genvar t = 0; t < NT; t++) begin : g_train
-    assign uh[t]     = u_pc[2] ? (r_tm[2*t+1] && r_tlo[2*t+1] == u_pc[1]) : (r_tm[2*t] && r_tlo[2*t] == u_pc[1]);
-    assign uu[t]     = u_pc[2] ? r_tu[2*t+1] : r_tu[2*t];
-    assign uc[t]     = u_pc[2] ? r_tc[6*t+3 +: 3] : r_tc[6*t +: 3];
+    logic [NB-1:0]   tm, tl, tu;
+    logic [3*NB-1:0] tc;
+    assign tm = r_tm [NB*t +: NB];
+    assign tl = r_tlo[NB*t +: NB];
+    assign tu = r_tu [NB*t +: NB];
+    assign tc = r_tc [3*NB*t +: 3*NB];
+    always_comb begin
+      uh[t] = 1'b0;  uu[t] = 1'b0;  uc[t] = 3'd0;
+      for (int h = 0; h < NB; h++)
+        if (u_pc[OW:2] == (OW-1)'(h)) begin
+          uh[t] = tm[h] && tl[h] == u_pc[1];
+          uu[t] = tu[h];
+          uc[t] = tc[3*h +: 3];
+        end
+    end
     assign ud[t]     = uc[t][2];
   end
   always_comb begin
@@ -626,7 +676,7 @@ module rv64_bpu #(
       // (useful or not: seen where the two differ. Cleared in a new entry, and in all that were in the way)
       tw_u[t]  = u_dir && ((prov[t] && pd != ad) || (want && (pick[t] || (pick == '0 && longer[t]))));
     end
-    for (int o = 0; o < 4; o++) bim_we[o] = u_dir && (u_pc[2:1] == 2'(o));
+    for (int o = 0; o < NP; o++) bim_we[o] = u_dir && (u_pc[OW:1] == OW'(o));
     bim_new = u_tk ? ((ub == 2'b11) ? ub : ub + 2'b01) : ((ub == 2'b00) ? ub : ub - 2'b01);
   end
 

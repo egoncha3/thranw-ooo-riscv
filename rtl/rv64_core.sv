@@ -228,7 +228,8 @@ module rv64_core
   bp_msg_t bq;
 
   rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
-               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_fetch (
+               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF),
+               .FB(8), .SLOTS(2)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect_q),
@@ -255,6 +256,9 @@ module rv64_core
     .q_after0          (q_after0),
     .q_ck1             (q_ck1),
     .q_after1          (q_after1),
+    /* verilator lint_off PINCONNECTEMPTY */        // (a third instruction: not here)
+    .q_valid2 (), .q_pc2 (), .q_inst2 (), .q_c2 (), .q_raw2 (), .q_pt2 (), .q_pthi2 (), .q_ptgt2 (), .q_ck2 (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .rec_ck            (bq.rec_ck),
     .rec_after         (bq.rec_after),
     .rec_apply         (bq.rec_apply),
