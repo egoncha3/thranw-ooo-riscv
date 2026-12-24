@@ -2373,7 +2373,7 @@ MUTATIONS = {
         "assign st_hit   = st_req && !pf_turn &&", "assign st_hit   = st_req &&"),
     "dcache_no_refill_for_later_stores": (
         "rv64_dcache.sv",
-        "&& !fill_valid && pf_req;", "&& 1'b0;"),
+        "&& !fill_valid && pf_req) || hp_go;", "&& 1'b0) || hp_go;"),
     "sb_later_stores_lost_track_of": (
         "rv64_dmem.sv",
         "else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;", ""),

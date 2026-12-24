@@ -2704,17 +2704,21 @@ def test_timing_fetch_walk():
 @in_order_only
 @no_l2
 def test_timing_hit_under_miss():
-    # A load that misses every time (a new line each iteration), then work
+    # A load that misses every time (a new line each iteration, in an order without equal steps), then work
     # that doesn't need it: the work must go on during the miss
     def prog(dependent):
         src = "x7" if dependent else "x9"
         return f"""
         mv   x5, x19
         li   x6, 64
+        li   x11, 0
 1:      lw   x7, 0(x5)
         addi x8, {src}, 1
         """ + "    addi x8, x8, 1\n" * 30 + """
-        addi x5, x5, 32
+        add  x11, x11, x6
+        andi x11, x11, 63
+        slli x5, x11, 5
+        add  x5, x5, x19
         addi x6, x6, -1
         bnez x6, 1b
         """
@@ -2839,7 +2843,8 @@ def test_cache_dcache_capacity():
         """
     fits = cycles_of("dc_fits", sweep(16384))
     over = cycles_of("dc_over", sweep(32768))
-    assert fits["dmiss"] == 0, fits              # measured pass is warm
+    # Measured pass is warm. (The data prefetcher runs a few lines past the end: they push out some of the array)
+    assert fits["dmiss"] <= (16 if not sim.OOO and sim.CACHES["DPF"] else 0), fits
     assert over["dmiss"] == 32768 // LINE, over     # each line evicted before reuse
 
 

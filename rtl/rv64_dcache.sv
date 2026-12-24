@@ -288,7 +288,7 @@ module rv64_dcache #(
   assign go_dirty = go0 ? p0_vd : p1_vd;
   assign go_line  = go0 ? p0_line : p1_line;
   assign go_idx   = go_line[IW-1:0];
-  assign miss_event = go;
+  assign miss_event = go && (go0 || !pf_hw);        // (not those that rv64_dpf asked for)
 
   // ========================================================== data arrays
   logic [IW-1:0]    r_idx;

@@ -135,4 +135,4 @@ def test_virtio_regs():
 def test_l2_memory_that_waits_for_data():
     """The second-level cache's memory takes a write's address only when it sees the data."""
     sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_aw_waits", test_filter="l2_random", params=(("L2_KB", 1),),
-                 plusargs=["+mem_maxlat=4", "+mem_minlat=10", "+mem_seed=5", "+mem_aw_waits=1"], extra_env={"TB_L2_CASES": "miss waits: no free MSHR"})
+                 plusargs=["+mem_maxlat=4", "+mem_minlat=10", "+mem_seed=5", "+mem_aw_waits=1"], extra_env={"TB_L2_CASES": "miss waits: no free MSHR;read takes over a prefetch"})
