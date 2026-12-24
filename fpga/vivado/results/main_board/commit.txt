@@ -1,0 +1,2 @@
+branch main, commit 17c69fd10070067a345a1dbde5c171016d3f97a0
+Everything of ours on the RFSoC 4x2 (top=board, rv64_board_top), with a 256 KiB second-level cache; built for the ZU7EV.
