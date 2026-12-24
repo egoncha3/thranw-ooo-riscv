@@ -98,6 +98,7 @@ echo "SETUP DONE"
 sync; echo o > /proc/sysrq-trigger; sleep 100
 E
 chmod 755 "$o/setup"
+ln -s sbin/init "$o/init"                                   # (the board's device tree says init=/init, for both disks)
 
 # --- the image; links to absolute paths are made in it, not in a folder here
 run mke2fs -q -t ext4 -b 4096 -L ubuntu -E lazy_itable_init=0,lazy_journal_init=0 -d "$work/root" "$img" "${size}M"
