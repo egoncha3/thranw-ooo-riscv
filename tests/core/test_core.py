@@ -2250,20 +2250,107 @@ def test_timing_predictor_history_recovery():
     assert a["mispredicts"] <= b["mispredicts"] + 12, (a, b)
 
 
+def test_timing_predictor_long_history():
+    # An inner loop of 25 rounds: only a history longer than that knows when it ends
+    # (two bits per taken branch: the 80-bit one). Then every round is predicted.
+    body = """
+        li   x8, 60
+1:      li   x9, 25
+2:      addi x2, x2, 1
+        addi x9, x9, -1
+        bnez x9, 2b
+        addi x8, x8, -1
+        bnez x8, 1b
+    """
+    res = cycles_of("bp_long", body)
+    # (without it: one per round of the outer loop, 60)
+    assert res["mispredicts"] <= 25, res
+
+
+@pytest.mark.parametrize("kind", ["many", "same_set"])
+def test_timing_predictor_btb_reach(kind):
+    # many: 3000 jumps, each in a block of its own. same_set: jumps at the same place in five pieces of
+    # 32 KiB, which all want the same entry of way 0; way 1 has a different one for each.
+    if kind == "many":
+        body = "        .balign 8\n" + "        j    .+8\n        .balign 8\n" * 3000
+        calm = 30
+    else:
+        body = "        li   x8, 40\n1:      la   x5, 2f\n        jr   x5\n        .balign 0x8000\n" + "".join(
+            f"        .skip 0x100\n{2 + k}:      addi x2, x2, 1\n        j    {3 + k}f\n        .balign 0x8000\n" for k in range(5)) + \
+            "7:      addi x8, x8, -1\n        la   x5, 1b\n        beqz x8, 8f\n        jr   x5\n8:      nop\n"
+        calm = 40
+    res = cycles_of(f"bp_reach_{kind}", body)
+    assert res["mispredicts"] <= calm, res
+
+
+# A little interpreter: its dispatch jump and a branch depend on the path
+INTERPRETER = """
+        .option push
+        .option norvc
+        li   x8, 60
+1:      la   x10, 9f
+        li   x11, 12
+2:      lbu  x12, 0(x10)            # an "instruction": 0, 1 or 2
+        addi x10, x10, 1
+        la   x13, 3f
+        slli x12, x12, 5
+        add  x13, x13, x12
+        jr   x13
+        .balign 32
+3:      addi x2, x2, 1
+        addi x3, x3, 1
+        j    6f
+        .balign 32
+4:      xor  x2, x2, x3
+        j    6f
+        .balign 32
+5:      sub  x3, x3, x2
+6:      andi x14, x11, 1            # (alternates, and so on)
+        .balign 8
+        nop
+        .option rvc
+        c.nop
+        .option norvc
+        bnez x14, 7f                # straddles two blocks
+        addi x4, x4, 1
+7:      addi x11, x11, -1
+        bnez x11, 2b
+        addi x8, x8, -1
+        bnez x8, 1b
+        j    8f
+9:      .byte 0, 1, 2, 2, 0, 1, 1, 0, 2, 0, 0, 1
+        .balign 8
+8:      nop
+        .option pop
+"""
+
+
+def test_predictor_tagged_tables():
+    """The checkpoint monitor watches an interpreter, and must see the tagged tables decide."""
+    res = check_vs_iss("bp_tagged", programs.wrap(INTERPRETER), bp_check=True)
+    seen = res["ooo_seen" if sim.OOO else "bp_seen"]
+    for what in ("history overrules bimodal counter", "indirect target by history", "straddler's target looked up"):
+        assert seen.get(what, 0) >= 100, (what, seen)
+    assert seen["new tagged entry"] >= 5, seen
+    if not sim.BP_SMALL:        # (tiny tables: everything collides, about 450)
+        assert res["mispredicts"] <= 250, res["mispredicts"]    # of 720 dispatch jumps and 2220 branches
+
+
 def test_timing_predictor_call_recovery():
-    # Indirect calls to a random target from two sites: about half mispredict.
-    # Each return is still predicted, if recovery pushes the mispredicted
-    # call's return address.
+    # Indirect calls to a random target from two sites: about half of site A's
+    # mispredict (site B's follow from them, by history). Each return is still
+    # predicted, if recovery pushes the mispredicted call's return address.
     body = """
         li   x8, 200
-        li   x9, 0xACE1
+        li   x9, 0x2F6E2B1
         la   x15, 5f
-1:      srli x10, x9, 1
+1:      slli x10, x9, 13            # (xorshift: a simple LFSR's bits can be learned)
+        xor  x9, x9, x10
+        srli x10, x9, 7
+        xor  x9, x9, x10
+        slli x10, x9, 17
+        xor  x9, x9, x10
         andi x11, x9, 1
-        neg  x12, x11
-        li   x13, 0xB400
-        and  x12, x12, x13
-        xor  x9, x10, x12
         slli x11, x11, 4
         add  x14, x15, x11
         jalr x1, 0(x14)             # site A
@@ -2283,7 +2370,7 @@ def test_timing_predictor_call_recovery():
     """
     res = cycles_of("bp_call_rec", body)
     # 400 calls, 400 returns; a mispredicted call must not cost its return too
-    assert 100 < res["mispredicts"] < 250, res
+    assert 80 < res["mispredicts"] < 130, res
 
 
 # Branches on pseudo-random bits: no predictor gets them right, so every program
@@ -2313,8 +2400,8 @@ def test_predictor_checkpoints(kind):
     if kind == "ras":
         res = check_vs_iss(name, programs.wrap(_wrong_path_return_program(True)), bp_check=True)
     elif kind == "lane1_groups":
-        # The stale lane-1 instruction (5:) is in the next fetch group, behind
-        # a known not-taken branch: it has its own checkpoint and history. The
+        # The stale lane-1 instruction (5:) is the target of a taken branch in lane 0, so
+        # in the next fetch group: it has its own checkpoint and history. The
         # divide holds the branch back until both can issue together.
         res = check_vs_iss(name, programs.wrap("""
         .option push
@@ -2324,8 +2411,10 @@ def test_predictor_checkpoints(kind):
         .align 3
 3:      addi x17, x5, -20
         seqz x17, x17
-4:      divu x14, x17, x18
-        bnez x14, 6f            # taken the first time only
+4:      divu x14, x5, x18
+        bnez x14, 5f            # always taken
+        addi x6, x6, 1
+        .balign 8
 5:      j    6f                 # patched to an addi later
         addi x6, x6, 1
 6:      addi x5, x5, -1
@@ -2362,7 +2451,7 @@ def test_predictor_checkpoints(kind):
         c.nop
 3:      addi x8, x8, -1
         bnez x8, 1b
-        """), bp_check=True)
+        """ + RANDOM_BRANCHES), bp_check=True)
         assert res["bp_seen"]["straddle"] > 200, res["bp_seen"]
     elif kind == "lane1":                 # stale BTB entry on a lane-1 instruction
         res = check_vs_iss(name, programs.wrap(DIRECTED["fence_i_selfmod_lane1"] + RANDOM_BRANCHES), bp_check=True)
@@ -2792,6 +2881,26 @@ def test_random_fetch(seed):
     paged = {"mode": "US"[seed % 2], "pages": "4k"} if seed % 3 == 2 else None
     check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged),
                  mem_minlat=(0, 0, 25, 0)[seed % 4], mem_maxlat=(None, 0, 3, 8)[seed % 4])
+
+
+@pytest.mark.parametrize("latency", [0, 30])
+def test_fencei_waits_for_the_last_write(latency):
+    """The instruction behind FENCE.I is the patched one, and its line is the last that the flush
+    writes back (the highest set). FENCE.I isn't done before memory has it."""
+    body = "        .option push\n        .option norvc\n        j    1f\n"
+    for k in range(4):
+        body += f"""
+        .balign 4096
+        .space 4096 - 32
+{k + 1}:      la   x14, 7f
+        li   x15, {0x00028293 | (0x100 << k & 0x7FF) << 20:#x}    # addi x5, x5, {0x100 << k & 0x7FF}
+        sw   x15, 0(x14)
+        fence.i
+7:      addi x5, x5, 1
+        j    {f"{k + 2}f" if k < 3 else "9f"}
+"""
+    body += "9:      .option pop\n"
+    check_vs_iss(f"fencei_last_write_{latency}", programs.wrap(body), mem_maxlat=0, mem_minlat=latency)
 
 
 @default_caches
