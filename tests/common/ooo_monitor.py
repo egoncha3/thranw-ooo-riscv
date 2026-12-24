@@ -36,6 +36,10 @@ EVENTS = [
     "store data from load align stage", "store data before its address", "late load",
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
+    "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
+    "dispatch needs the last cycle's wakeup", "only the first of two decoded instructions dispatched",
+    "fetch marker decoded in the second slot",
+    "mispredict squashes branch in EX", "older branch in EX behind a mispredict",
     "mispredict squashes fetch outside RAM",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
@@ -44,6 +48,7 @@ FP_EVENTS = [                          # with F and D, in programs that use them
     "MUL held back for an FP result", "FP divide waits for write port", "FP divide waits for FP divide",
     "FP result and FP dispatch in one cycle", "five FP operations in flight", "third operand from load align stage",
     "two FP instructions committed", "FP flags of both lanes",
+    "decoded before the CSR instruction that decides if it is legal",
 ]
 
 
@@ -95,11 +100,30 @@ async def monitor(dut, seen: Counter) -> None:
             assert got == expect_bp[0], f"{expect_bp[1]}: predictor state {got}, expected {expect_bp[0]}"
             expect_bp = None
 
+        # What is found out a cycle ahead and kept: ages, who waits for the load in
+        # the lookup stage, which stores have its address
+        idx = {e[0]: k for k, e in enumerate(rob)}      # position by ROB index
+        v, rows, before = i(iq.v), fields(i(iq.older), 16, 16), 0
+        robs = fields(i(iq.rob), len(c.h0.value), 16)
+        for g in sorted((g for g in range(16) if v >> g & 1), key=lambda g: idx.get(robs[g], 999)):
+            assert rows[g] & v == before, "ages in the issue queue"
+            before |= 1 << g
+        want = i(lsu.m1_d) if i(lsu.lk_v) else 0
+        waits = 0
+        for src, bits in ((iq.s1, iq.l1), (iq.s2, iq.l2), (iq.s3, iq.l3)):
+            now = sum(1 << g for g, s in enumerate(fields(i(src), pw, 16)) if want and s == want)
+            assert (i(bits) ^ now) & v == 0, "sources that wait for the load in the lookup stage"
+            waits |= now & v
+        same = [a == i(lsu.m1_addr) >> 3 for a in fields(i(lsu.sq_addr), 29, 8)]
+        assert i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
+        stays = i(lsu.m1_v) and not i(lsu.nx_in) and not i(lsu.m1_acc)
+        seen["store gets its address while a load stays in lookup"] += stays and i(lsu.sq_wr) != 0
+        seen["load stays in lookup, its result wanted"] += i(lsu.ln_hold) and waits != 0
+
         # -------------------------------------------- what this cycle will do
         kill, flush, fire, commit = i(c.kill), i(c.flush), i(c.fire), i(c.commit)
         h0 = i(c.h0)
-        idx = {e[0]: k for k, e in enumerate(rob)}      # position by ROB index
-        k0 = idx.get(i(c.x0_rob)) if i(c.x0_v) else None
+        k0 = idx.get(i(c.y0_rob)) if i(c.y0_v) else None
         inside = lambda r: idx.get(r, 999) > (k0 if k0 is not None else 999)  # noqa: E731
 
         seen["three issued"] += i(c.i_v) & 7 == 7
@@ -118,7 +142,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["store data before its address"] += i(lsu.sd_v) and not i(lsu.sd_done)
         seen["two committed"] += commit == 3
         seen["two stores committed"] += i(c.c_store) == 2
-        if i(c.q_valid0) and not fire and not i(c.redirect) and not i(c.sy_v):
+        if i(c.q_valid) & 1 and not fire and not i(c.redirect) and not i(c.sy_v):
             sys0 = i(c.d_sys) & 1
             seen["ROB full"] += i(c.rob_free) == 0
             seen["issue queue full"] += not sys0 and i(c.iq_space) == 0
@@ -149,6 +173,13 @@ async def monitor(dut, seen: Counter) -> None:
             qv >> k & 1 and idx.get(q_rob[k], 999) < idx.get(i(c.x1_rob), -1) for k in range(8))
         seen["divide waits for write port"] += i(c.dv_v) and i(c.dv_ready) and i(c.mu_v)
         seen["special access"] += i(lsu.a_go_sp)
+        seen["only the first of two decoded instructions dispatched"] += i(c.q_valid) == 3 and fire == 1
+        seen["fetch marker decoded in the second slot"] += i(c.q_valid) == 3 and \
+            bool(i(c.q_refetch) >> 1 or i(c.q_fault) >> 2)
+        if fire and i(c.wq_v):
+            last = {q for k, q in enumerate(fields(i(c.wq_tag), pw, 7)) if i(c.wq_v) >> k & 1}
+            src = [s for h in (c.d_s1, c.d_s2) for k, s in enumerate(fields(i(h), pw, 2)) if fire >> k & 1]
+            seen["dispatch needs the last cycle's wakeup"] += any(s in last and not i(c.prdy) >> s & 1 for s in src)
         seen["load-miss queue full"] += not i(lsu.lq_room)
         seen["TLB flush during a squashed walk"] += i(c.tlb_flush) and i(lsu.pt_busy)
 
@@ -158,11 +189,11 @@ async def monitor(dut, seen: Counter) -> None:
             want_mul = i(iq.v) & i(iq.ready)
             seen["five FP operations in flight"] += fs_v == 31
             seen["MUL held back for an FP result"] += not i(c.mul_ok) and any(
-                want_mul >> k & 1 and i(c.pl_mul) >> r & 1
-                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+                want_mul >> k & 1 and i(iq.kmul) >> k & 1 for k in range(16))
             seen["FP divide waits for FP divide"] += i(fp.fd_busy) and any(
-                want_mul >> k & 1 and i(c.pl_fdiv) >> r & 1
-                for k, r in enumerate(fields(i(iq.rob), len(c.h0.value), len(iq.v.value))))
+                want_mul >> k & 1 and i(iq.kfdiv) >> k & 1 for k in range(16))
+            seen["decoded before the CSR instruction that decides if it is legal"] += i(c.sy_v) and i(c.sy_csr) \
+                and i(c.q_valid) & 1 and (i(c.d_fst) | i(c.d_frm)) & 1
             seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
             seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
             seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)
@@ -181,6 +212,8 @@ async def monitor(dut, seen: Counter) -> None:
         seen["illegal, predicted to jump"] += i(c.sy_trap) and i(c.sy_illegal) and i(c.sy_pt)
         if kill:
             seen["mispredict"] += 1
+            seen["mispredict squashes branch in EX"] += i(c.x0_v) and i(c.x0_cf) and not i(c.x0_live)
+            seen["older branch in EX behind a mispredict"] += i(c.x0_live) and i(c.x0_cf)
             seen["mispredict, older branch in flight"] += any(
                 e[6] and not e[7] for e in list(rob)[:k0])
             seen["mispredict squashes load in lookup"] += lk and inside(i(lsu.m1_rob))
@@ -203,12 +236,12 @@ async def monitor(dut, seen: Counter) -> None:
             ck = i(c.bp_rec_ck)
             # whose checkpoint it must be: the instruction fetch restarts at or behind
             pc = (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
-                i(c.sy_pc) if i(c.sy_go) else i(c.x0_pc)
+                i(c.sy_pc) if i(c.sy_go) else i(c.y0_pc)
             if not (flush and i(c.fa_pend)):
                 groups.check(pc, ck, "redirect")
             expect_bp = (groups.recovered(ck, pc, None if not kill or flush else (
-                "branch" if i(c.x0_branch) else "jalr" if i(c.x0_jalr) else "jal",
-                i(c.x0_taken), i(c.x0_rd), i(c.x0_rs1), i(c.x0_target))), f"recovery at pc={pc:#x}")
+                "branch" if i(c.y0_branch) else "jalr" if i(c.y0_jalr) else "jal",
+                i(c.y0_taken), i(c.y0_rd), i(c.y0_rs1), i(c.y0_target))), f"recovery at pc={pc:#x}")
         for s in range(2):
             if fire >> s & 1:
                 groups.check(i(c.q_pc) >> (64 * s) & (1 << 64) - 1, fields(i(c.q_ck), ck_w, 2)[s],
@@ -219,7 +252,7 @@ async def monitor(dut, seen: Counter) -> None:
             expect_bp = pushed
 
         # ------------------------------------------------- update the model
-        if k0 is not None and i(c.x0_cf):
+        if k0 is not None:
             rob[k0][7] = True
         for s in range(2):
             if commit >> s & 1:
@@ -278,9 +311,9 @@ async def profile(dut, seen: Counter) -> None:
             continue
         s = n                          # the slot that didn't go
         bit = lambda h: i(h) >> s & 1  # noqa: E731
-        if redirect or (s == 0 and recovering and not i(c.q_valid0)):
+        if redirect or (s == 0 and recovering and not i(c.q_valid) & 1):
             why = "redirect"
-        elif not i(c.q_valid1 if s else c.q_valid0):
+        elif not i(c.q_valid) >> s & 1:
             why = "fetch"
         elif i(c.sy_v) or bit(c.d_sys):
             why = "system instruction"

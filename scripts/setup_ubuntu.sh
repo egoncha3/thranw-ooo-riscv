@@ -14,7 +14,7 @@ mkdir -p "$TOOLS"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq || true                       # (an unreachable extra repository doesn't matter)
 apt-get install -y -qq gcc-riscv64-unknown-elf git help2man perl python3-venv python3-dev flex \
-    bison libfl-dev zlib1g-dev autoconf g++ make ccache > "$TOOLS/apt.log" 2>&1
+    bison libfl-dev zlib1g-dev autoconf g++ make ccache tcl > "$TOOLS/apt.log" 2>&1
 
 if [ ! -x "$TOOLS/verilator/bin/verilator" ]; then
   rm -rf "$TOOLS/verilator-src"
