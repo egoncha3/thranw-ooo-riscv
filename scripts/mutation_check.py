@@ -2481,6 +2481,211 @@ MUTATIONS = {
         'rv64_ooo_core.sv',
         "{q_inst[g][21:20] != 2'd0 || cbo_inval_flush, ",
         "{q_inst[g][21:20] != 2'd0, "),
+    # ---------------------------------------- second-level cache, devices beside the core
+    "l2_write_applied_twice": (
+        'rv64_l2.sv',
+        "assign wq_nx     = wq_ap + 3'(wr_done);",
+        'assign wq_nx     = wq_ap;'),
+    "l2_reads_doubleword_too_early_after_write": (
+        'rv64_l2.sv',
+        'assign behind  = st_off[1] && (wr_v ||',
+        'assign behind  = st_off[1] && ('),
+    "l2_reads_doubleword_too_early_after_refill": (
+        'rv64_l2.sv',
+        "(wr_v || (fr_v && fr_beat == 2'd3));",
+        'wr_v;'),
+    "l2_read_ignores_write_queue": (
+        'rv64_l2.sv',
+        'assign take     = dec && !(op_kind == READ && in_wq);',
+        'assign take     = dec;'),
+    "l2_hits_line_on_its_way": (
+        'rv64_l2.sv',
+        'assign go_hit   = take && hit && !coming;',
+        'assign go_hit   = take && hit;'),
+    "l2_reads_line_before_write_back_confirmed": (
+        'rv64_l2.sv',
+        'assign free     = !in_eq && ms_clash',
+        'assign free     = ms_clash'),
+    "l2_replaces_way_being_filled": (
+        'rv64_l2.sv',
+        "!in_eq && ms_clash == '0 &&",
+        '!in_eq &&'),
+    "l2_write_back_queue_overflows": (
+        'rv64_l2.sv',
+        " && !(vic_dirty && (eq_a - eq_b) == 3'd4) &&",
+        ' &&'),
+    "l2_mshrs_overflow": (
+        'rv64_l2.sv',
+        '&& (op_full || !ms_full);',
+        ';'),
+    "l2_whole_line_write_needs_mshr": (
+        'rv64_l2.sv',
+        '&& (op_full || !ms_full);',
+        '&& !ms_full;'),
+    "l2_victim_not_written_back": (
+        'rv64_l2.sv',
+        'assign go_evict = go_miss && vic_dirty;',
+        "assign go_evict = 1'b0;"),
+    "l2_write_back_clean_lines": (
+        'rv64_l2.sv',
+        'vic_dirty = tag_q[w*(TW+3) + TW] && tag_q',
+        'vic_dirty = tag_q'),
+    "l2_line_stays_clean": (
+        'rv64_l2.sv',
+        't_dirty <= go_write;',
+        't_dirty <= go_miss && op_full;'),
+    "l2_write_back_wrong_address": (
+        'rv64_l2.sv',
+        'eq_line[eq_a[1:0]] <= {vic_tag, op_line[IW-1:0]};',
+        'eq_line[eq_a[1:0]] <= op_line;'),
+    "l2_joins_started_refill": (
+        'rv64_l2.sv',
+        "(ms_same & ~ms_dem & ~ms_begun) != '0;",
+        "(ms_same & ~ms_dem) != '0;"),
+    "l2_joins_refill_with_owner": (
+        'rv64_l2.sv',
+        "(ms_same & ~ms_dem & ~ms_begun) != '0;",
+        "(ms_same & ~ms_begun) != '0;"),
+    "l2_begun_misses_waiting_beat": (
+        'rv64_l2.sv',
+        "ms_cnt[k] != 2'd0 || (fr_v && fr_ms == KW'(k));",
+        "ms_cnt[k] != 2'd0;"),
+    "l2_waiting_read_not_woken": (
+        'rv64_l2.sv',
+        'assign rel = fill_done || (m_bvalid && m_bready) || wr_done;',
+        'assign rel = fill_done || (m_bvalid && m_bready);'),
+    "l2_waiting_miss_not_woken_by_write_back": (
+        'rv64_l2.sv',
+        'assign rel = fill_done || (m_bvalid && m_bready) || wr_done;',
+        'assign rel = fill_done || wr_done;'),
+    "l2_wakeup_lost": (
+        'rv64_l2.sv',
+        "        if (rel) rq_w[i] <= 1'b0;\n        else if (rq_pop",
+        "        if (rel && !retry) rq_w[i] <= 1'b0;\n        else if (rq_pop"),
+    "l2_strobes_ignored": (
+        'rv64_l2.sv',
+        'wr_be   <= be_now[8*b_at +: 8];',
+        "wr_be   <= (be_now[8*b_at +: 8] == 8'h00) ? 8'h00 : 8'hFF;"),
+    "l2_part_of_line_taken_for_whole": (
+        'rv64_l2.sv',
+        "wq_be[wq_ap[1:0]] == 32'hFFFF_FFFF;",
+        "wq_be[wq_ap[1:0]][31:28] == 4'hF;"),
+    "l2_old_strobes_kept": (
+        'rv64_l2.sv',
+        "        wq_be[wq_aw[1:0]]   <= '0;\n",
+        ''),
+    "l2_output_queue_overflows": (
+        'rv64_l2.sv',
+        "of_n < 4'd4;       // (4",
+        "of_n < 4'd7;       // (4"),
+    "l2_beat_of_miss_lost": (
+        'rv64_l2.sv',
+        'assign fr_go     = fr_v && !wr_v && (!fr_out || o_fill);',
+        'assign fr_go     = fr_v && !wr_v;'),
+    "l2_beat_of_miss_not_stored_beside_write": (
+        'rv64_l2.sv',
+        'assign fr_go     = fr_v && !wr_v &&',
+        'assign fr_go     = fr_v &&'),
+    "l2_part_read_last_beat": (
+        'rv64_l2.sv',
+        'assign b_beat  = {b_n == len_q, id_q, b_data};',
+        "assign b_beat  = {b_n == 2'd3, id_q, b_data};"),
+    "l2_part_read_miss_from_start": (
+        'rv64_l2.sv',
+        'fr_beat >= ms_off[fr_ms] && fr_rel <= ms_len[fr_ms];',
+        'fr_beat <= ms_len[fr_ms];'),
+    "l2_new_read_misplaced": (
+        'rv64_l2.sv',
+        "assign rq_at     = rq_n - 3'(rq_pop);",
+        'assign rq_at     = rq_n;'),
+    "l2_write_response_before_data": (
+        'rv64_l2.sv',
+        'assign s_bvalid  = wq_b != wq_w;',
+        'assign s_bvalid  = wq_b != wq_aw;'),
+    "l2_write_queue_reused_before_response": (
+        'rv64_l2.sv',
+        "(wq_aw - wq_ap) < 3'd4 && (wq_aw - wq_b) < 3'd4",
+        "(wq_aw - wq_ap) < 3'd4"),
+    "l2_write_queue_reused_before_applied": (
+        'rv64_l2.sv',
+        "(wq_aw - wq_ap) < 3'd4 && (wq_aw - wq_b) < 3'd4",
+        "(wq_aw - wq_b) < 3'd4"),
+    "l2_tags_not_cleared": (
+        'rv64_l2.sv',
+        "assign tw_en   = init ? '1 : t_way",
+        "assign tw_en   = init ? '0 : t_way"),
+    "l2_lru_not_updated": (
+        'rv64_l2.sv',
+        'assign lw_en   = init || t_lru;',
+        'assign lw_en   = init;'),
+    "l2_write_back_sent_too_early": (
+        'rv64_l2.sv',
+        'assign m_awvalid = eq_aw != eq_f;',
+        'assign m_awvalid = eq_aw != eq_a;'),
+    "l2_address_changes_while_offered": (
+        'rv64_l2.sv',
+        'assign ar_free = !m_arvalid || m_arready;',
+        "assign ar_free = 1'b1;"),
+    "l2_no_prefetch_after_miss": (
+        'rv64_l2.sv',
+        'else if (pa_miss) pa_n =',
+        "else if (1'b0) pa_n ="),
+    "l2_prefetch_beyond_4k": (
+        'rv64_l2.sv',
+        "? 2'(PREFETCH) : pa_max[1:0];",
+        "? 2'(PREFETCH) : 2'(PREFETCH);"),
+    "l2_prefetched_flag_stays": (
+        'rv64_l2.sv',
+        't_tag   <= go_miss || go_write || first_use;',
+        't_tag   <= go_miss || go_write;'),
+    "l2_written_line_still_prefetched": (
+        'rv64_l2.sv',
+        't_pf    <= op_kind == FETCH;',
+        't_pf    <= op_kind == FETCH || (was_pf && op_kind == WRITE);'),
+    "l2_prefetch_job_lost": (
+        'rv64_l2.sv',
+        "begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end",
+        "begin pf_n0 <= 2'd0; end"),
+    "l2_prefetch_same_line_again": (
+        'rv64_l2.sv',
+        "pf_line[6:0] <= pf_line[6:0] + 7'd1; end",
+        'end'),
+    "l2_joined_prefetch_keeps_flag": (
+        'rv64_l2.sv',
+        'assign first_use = (go_hit || go_join)',
+        'assign first_use = go_hit'),
+    "merge_address_not_held": (
+        'rv64_axi_merge.sv',
+        'ar_held  <= m_arvalid && !m_arready;',
+        "ar_held  <= 1'b0;"),
+    "merge_write_address_not_held": (
+        'rv64_axi_merge.sv',
+        'aw_held  <= m_awvalid && !m_awready;',
+        "aw_held  <= 1'b0;"),
+    "merge_data_of_wrong_master": (
+        'rv64_axi_merge.sv',
+        'assign w_sel     = (w_n != aw_n) ? who[w_n] : aw_sel;',
+        'assign w_sel     = aw_sel;'),
+    "merge_response_to_wrong_master": (
+        'rv64_axi_merge.sv',
+        "b_n <= b_n + 4'd1;",
+        'b_n      <= w_n;'),
+    "merge_device_starves": (
+        'rv64_axi_merge.sv',
+        "(!s_arvalid[0] || ar_late == 4'd15)",
+        '!s_arvalid[0]'),
+    "copy_too_long_burst": (
+        'rv64_axi_copy.sv',
+        "assign last = (left <= 16'(2'd3 - at)) ? 2'(left - 16'd1) : 2'd3 - at;",
+        "assign last = 2'd3 - at;"),
+    "copy_done_before_confirmed": (
+        'rv64_axi_copy.sv',
+        'assign busy      = state != IDLE;',
+        "assign busy      = state != IDLE && !(state == B && left == 16'(last) + 16'd1);"),
+    "copy_destination_line_ignored": (
+        'rv64_axi_copy.sv',
+        'assign at   = (from[1:0] > to[1:0]) ? from[1:0] : to[1:0];',
+        'assign at   = from[1:0];'),
 }
 
 
@@ -2530,6 +2735,10 @@ def tests_for(name: str) -> list[str]:
     if name.startswith(("ooo_fp_", "ooo_fdiv_")):
         return sorted((t for t in TESTS if "tests/core/" in t),
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
+    if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
+        return [t for t in TESTS if "test_l2" in t]
+    if name.startswith(("merge_", "copy_")):
+        return [t for t in TESTS if "test_l2" in t] + sorted((t for t in TESTS if "test_device" in t), key=lambda t: "alignment" not in t)
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
         core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)
