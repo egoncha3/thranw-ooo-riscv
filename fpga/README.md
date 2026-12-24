@@ -122,14 +122,14 @@ A first look, without F and D. The design is too big for the ECP5-85F, so this i
 before placement: a LUT with an average wire counts 1 ns, a wide multiplexer 0.4, a LUT-RAM read 1.2.
 Good for comparing, not for MHz. By the same method the in-order core has 26.6 ns.
 
-**Now 50 ns.** Two paths are far longer than the rest, and need no pipeline stage:
+**It was 50 ns.** Two paths were far longer than the rest, and needed no pipeline stage:
 
 | | Path | ns | Cut |
 |---|---|---:|---|
-| 1 | queue entry's ROB number -> age -> oldest memory instruction, atomic and store without address, each found by 16 comparisons in a row (31 ns) -> who may go -> select -> register read -> AGU operand | 50 | decide by pairs, like the select does since the multipliers went. No cycles. The module alone: 44 -> 18 ns |
-| 2 | load data -> address -> D-TLB -> address of a device access or atomic -> bus unit -> crossbar -> CLINT -> read beat valid -> D$ hit on that beat -> load hit -> AGU free, wakeup | 45 | these accesses start a cycle after the address is known: take it from a register. No cycles |
+| 1 | queue entry's ROB number -> age -> oldest memory instruction, atomic and store without address, each found by 16 comparisons in a row (31 ns) -> who may go -> select -> register read -> AGU operand | 50 | decided by pairs now, like the select. No cycles. The module alone: 44 -> 18 ns |
+| 2 | load data -> address -> D-TLB -> address of a device access or atomic -> bus unit -> crossbar -> CLINT -> read beat valid -> D$ hit on that beat -> load hit -> AGU free, wakeup | 45 | these accesses start a cycle after the address is known: taken from a register now. No cycles |
 
-**With both cut (tried, not in the RTL): 28 ns**, close to the in-order core. Then many paths are
+**With both cut: 28 ns**, close to the in-order core. Many paths are now
 nearly equal (the in-order core: 24 ns in this run, which left out Yosys's `share` pass, see below):
 
 | | Path | ns | Cut (costs are estimates) |

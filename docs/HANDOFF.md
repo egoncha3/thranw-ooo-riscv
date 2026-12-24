@@ -60,11 +60,9 @@ Verilator comes first on `PATH`.
 2. **Clock speed.** Known limits, in-order: a load that misses beside a store hit decides the
    store's D$ write in the same cycle (`st_clash`; shared with the OOO core), and ID does align,
    expand, decode and issue in one cycle (splitting it: another bubble per mispredict, about 2%
-   more cycles). OOO: only the logic depth is known, 50 ns against the in-order core's 27
-   (`fpga/README.md`, "The out-of-order core's longest paths"). Two cuts that cost no cycles bring it
-   to 28: find the oldest memory instruction, atomic and store in `rv64_ooo_iq` by pairs instead of
-   one after the other, and register the address of atomics and device accesses in `rv64_ooo_lsu`.
-   After that decode + rename needs a register in between, then select + register read. A pipeline
+   more cycles). OOO: only the logic depth is known, 28 ns against the in-order core's 24
+   to 27 (`fpga/README.md`, "The out-of-order core's longest paths"). Next, decode + rename needs a
+   register in between, then select + register read. A pipeline
    stage costs IPC: benchmark each one.
 3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
    "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.

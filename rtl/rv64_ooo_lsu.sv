@@ -770,8 +770,19 @@ module rv64_ooo_lsu
     end
   end
 
-  assign ur_addr = pa;
-  assign ur_be   = a_be;
+  // A special access uses its address from a register: straight from the AGU it would be a
+  // path through the TLB, the D$ and the whole bus. (It starts the cycle after a_go_sp anyway.)
+  logic [31:0] sp_pa;
+  logic [7:0]  sp_be;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      sp_pa <= 32'b0;  sp_be <= 8'b0;
+    end else if (a_go_sp) begin
+      sp_pa <= pa;     sp_be <= a_be;
+    end
+  end
+  assign ur_addr = sp_pa;
+  assign ur_be   = sp_be;
   logic [31:0] hd_addr;                          // address of the entry at the head
   always_comb begin
     hd_addr = '0;
@@ -813,9 +824,9 @@ module rv64_ooo_lsu
     .sp_amo     (a_amo),
     .sp_cbo     (a_cbo),                         // (sp_flush goes first)
     .sp_we      (a_we),
-    .sp_addr    (pa),
+    .sp_addr    (sp_pa),
     .sp_wdata   (a_amo ? st_wdata : sq_data[ax]),
-    .sp_be      (a_be),
+    .sp_be      (sp_be),
     .sp_amo_op  (a_amo_op),
     .sp_amo_d   (a_f3[0]),
     .sp_done    (sp_done),

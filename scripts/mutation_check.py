@@ -301,11 +301,11 @@ MUTATIONS = {
         "assign held = q[64*NW*(r ^ 1) +: 64*NW];"),
     "ooo_load_passes_atomic": (
         'rv64_ooo_iq.sv',
-        '(!amo_v || age[g] < amo_age)',
+        "((todo & amo & older[g]) == '0)",
         "1'b1"),
     "ooo_wait_prediction_ignored": (
         'rv64_ooo_iq.sv',
-        '(!wt[g] || !sta_v || age[g] < sta_age)',
+        "(!wt[g] || (todo & st & older[g]) == '0)",
         "1'b1"),
     "ooo_load_never_leaves_queue": (
         'rv64_ooo_iq.sv',

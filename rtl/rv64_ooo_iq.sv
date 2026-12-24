@@ -135,28 +135,29 @@ module rv64_ooo_iq #(
   end
 
   // --------------------------------------------- memory: who may go when
-  // Oldest instruction not done, oldest atomic not done, oldest store without
-  // an address (each as valid + age)
-  logic          amo_v, sta_v;
-  logic [RW-1:0] old_age, amo_age, sta_age;
-  logic [ENTRIES-1:0] may;
-  always_comb begin
-    old_v = 1'b0; amo_v = 1'b0; sta_v = 1'b0;
-    old_age = '0; amo_age = '0; sta_age = '0;
-    for (int i = 0; i < ENTRIES; i++) begin
-      if (todo[i]           && (!old_v || age[i] < old_age)) begin old_v = 1'b1; old_age = age[i]; end
-      if (todo[i] && amo[i] && (!amo_v || age[i] < amo_age)) begin amo_v = 1'b1; amo_age = age[i]; end
-      if (todo[i] && st[i]  && (!sta_v || age[i] < sta_age)) begin sta_v = 1'b1; sta_age = age[i]; end
+  // Everything is decided by pairs, all at once: is anything older in the way?
+  logic [ENTRIES-1:0][ENTRIES-1:0] older;                  // [g][h]: h is older than g
+  for (genvar g = 0; g < ENTRIES; g++) begin : g_age
+    for (genvar h = 0; h < ENTRIES; h++) begin : g_older
+      // Valid entries never have the same age, so one comparison does for both of a pair
+      if (h > g)      begin : g_lt assign older[g][h] = (age[h] < age[g]);  end
+      else if (h < g) begin : g_ge assign older[g][h] = !(age[g] < age[h]); end
+      else            begin : g_eq assign older[g][h] = 1'b0;               end
     end
   end
-  assign old_rob = old_age + rob_head;
+  logic [ENTRIES-1:0] may, oldest;               // oldest: memory instruction not done
+  assign old_v = (todo != '0);
+  always_comb begin
+    old_rob = '0;
+    for (int i = 0; i < ENTRIES; i++) old_rob = old_rob | (rob[i] & {RW{oldest[i]}});
+  end
   for (genvar g = 0; g < ENTRIES; g++) begin : g_may
-    logic oldest, free;
-    assign oldest = (age[g] == old_age);
+    logic free;
+    assign oldest[g] = todo[g] && ((todo & older[g]) == '0);
     assign free   = !amo[g] && !ho[g] && !hd[g] &&
-                    (st[g] || ((!amo_v || age[g] < amo_age) &&
-                               (!wt[g] || !sta_v || age[g] < sta_age)));
-    assign may[g] = todo[g] && !fl[g] && ready[g] && (oldest || free);
+                    (st[g] || (((todo & amo & older[g]) == '0) &&             // no atomic before it
+                               (!wt[g] || (todo & st & older[g]) == '0)));      // no store without address
+    assign may[g] = todo[g] && !fl[g] && ready[g] && (oldest[g] || free);
   end
 
   // --------------------------------------------------------------- select
@@ -166,15 +167,8 @@ module rv64_ooo_iq #(
   // a1 / a2: oldest and second oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
   logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
   logic [ENTRIES-1:0]              a1, a2, bo, mo, so;
-  logic [ENTRIES-1:0][ENTRIES-1:0] older;                  // [g][h]: h is older than g
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
     logic [ENTRIES-1:0] ahead;                             // ready ALU ops before this one
-    for (genvar h = 0; h < ENTRIES; h++) begin : g_older
-      // Valid entries never have the same age, so one comparison does for both of a pair
-      if (h > g)      begin : g_lt assign older[g][h] = (age[h] < age[g]);  end
-      else if (h < g) begin : g_ge assign older[g][h] = !(age[g] < age[h]); end
-      else            begin : g_eq assign older[g][h] = 1'b0;               end
-    end
     assign alu[g] = ready[g] && (cls[g] == CLS_ALU);
     assign own[g] = ready[g] && (cls[g] == CLS_P0) && !p0_wait[rob[g]];
     assign sdt[g] = v[g] && st[g] && !dd[g] && ok2[g];
