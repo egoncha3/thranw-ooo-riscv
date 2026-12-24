@@ -77,6 +77,9 @@ module rv64_axi_check (
         for (int i = 0; i < 16; i++)
           if (4'(i) - b_n < aw_n - b_n && wline[i] == araddr[31:5])
             $fatal(1, "AXI: D$ reads a line whose write is not confirmed");
+      // (the second-level cache takes nothing longer)
+      if ((arvalid && 10'(araddr[4:3]) + 10'(arlen) > 10'd3) || (awvalid && 10'(awaddr[4:3]) + 10'(awlen) > 10'd3))
+        $fatal(1, "AXI: burst crosses a 32-byte line");
       if (arvalid && arlen != 8'd0 && (13'(araddr[11:0]) + 13'({arlen, 3'b0}) >= 13'd4096))
         $fatal(1, "AXI: read burst crosses 4 KiB");
       if (awvalid && awlen != 8'd0 && (13'(awaddr[11:0]) + 13'({awlen, 3'b0}) >= 13'd4096))

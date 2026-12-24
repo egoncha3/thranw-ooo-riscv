@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 import programs  # noqa: E402
 import sim  # noqa: E402
 from programs import ENV_CBCFE, ENV_FLUSH, ENV_INVAL, MENV_PBMTE, WAY, cbo  # noqa: E402
-from test_core import SIG_X24, UNMODELLED, check_vs_iss, timed  # noqa: E402
+from test_core import SIG_X24, UNMODELLED, check_vs_iss, no_l2, timed  # noqa: E402
 
 N_DEVICE = int(os.environ.get("N_DEVICE", "16"))
 ALL = MENV_PBMTE | ENV_CBCFE | ENV_INVAL
@@ -74,6 +74,7 @@ def test_fence_after_waiting_for_a_device():
     check_vs_iss("device_fence", programs.wrap(body), mem_maxlat=0)
 
 
+@no_l2
 def test_timing_fence_between_missing_loads():
     """Four loads that miss overlap, unless FENCEs order them. One that only stores follow
     costs nothing."""
@@ -116,6 +117,20 @@ def test_flush_more_lines_than_the_queue_holds():
     body = (loop("sd   x6, 8(x5)", 1) + loop(cbo(2, "x5"), 2) +
             loop("sub  x7, x19, x5\n        add  x7, x7, x19\n        ld   x7, 1000(x7)\n        slli x8, x8, 1\n        add  x8, x8, x7", 3))
     check_vs_iss("flush_many", programs.wrap(body), mem_maxlat=0, mem_minlat=40)
+
+
+def test_copy_any_alignment():
+    """The device itself: from and to every place in a line, 1 to 11 doublewords."""
+    body = "        li   x9, 4096\n        add  x20, x19, x9\n        li   x9, 0x1234567\n"
+    body += "".join(f"        mul  x9, x9, x9\n        addi x9, x9, {k + 1}\n        sd   x9, {8 * k}(x19)\n" for k in range(16))
+    body += "".join(f"        addi x6, x19, {32 * k}\n        {cbo(1, 'x6')}\n" for k in range(4))
+    for k in range(16):
+        n = 1 + 7 * k % 11
+        body += (f"        addi x6, x19, {8 * (k % 4)}\n        addi x7, x20, {8 * (k // 4)}\n" + copy("x6", "x7", n) +
+                 "        ld   x8, 24(x13)\n        fence\n" +
+                 "".join(f"        addi x6, x20, {32 * j}\n        {cbo(0, 'x6')}\n" for j in range(4)) +
+                 "".join(f"        ld   x10, {8 * j}(x20)\n        slli x11, x11, 1\n        xor  x11, x11, x10\n" for j in range(14)))
+    check_vs_iss("copy_alignment", programs.wrap(body))
 
 
 def test_clean_line_isnt_written_again():

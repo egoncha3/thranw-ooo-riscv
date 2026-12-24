@@ -6,6 +6,7 @@
 #
 #   core=inorder|ooo   which core                                  (default ooo)
 #   fpu=0|1            with F and D                                (default 1)
+#   l2=<KiB>           second-level cache                          (default 0: none)
 #   mhz=<n>            clock to aim for                            (default 125)
 #   part=<name>        chip (default: the RFSoC 4x2's ZU48DR; without a licence for it the
 #                      ZU7EV, which has the same kind of logic at the same speed grade and
@@ -14,15 +15,16 @@
 #
 # Synthesises, places and routes rv64_fpga_top (core, caches, 64 KiB of block RAM, CLINT), without
 # pins ("out of context"). Results go to fpga/vivado/build/<core>_...: summary.txt has the clock and
-# the size, paths.txt the slowest paths. Aim a little higher than what you expect: Vivado stops
+# the size, groups.txt which registers the slowest 5000 paths join, paths.txt 40 of them in full. Aim a little higher than what you expect: Vivado stops
 # optimising once the target is met, and an absurd target makes the result worse.
 #
-# Not run yet: written without access to Vivado.
+# Run with Vivado 2025.1 on Windows (ZU7EV): results in fpga/README.md.
 
 if {![info exists argv]} { set argv {} }
-set opt [dict create core ooo fpu 1 mhz 125 part "" effort fast]
-foreach a $argv {
-    if {![regexp {^(\w+)=(.*)$} $a -> k v] || ![dict exists $opt $k]} { error "unknown option $a" }
+set opt [dict create core ooo fpu 1 l2 0 mhz 125 part "" effort fast]
+# On Windows vivado.bat splits its arguments at "=": core=ooo arrives as two words
+foreach {k v} [split [join $argv =] =] {
+    if {![dict exists $opt $k] || ($v eq "" && $k ne "part")} { error "unknown option or no value: $k=$v" }
     dict set opt $k $v
 }
 dict with opt {}
@@ -36,7 +38,7 @@ if {$part eq ""} {
 }
 
 set root [file normalize [file join [file dirname [info script]] .. ..]]
-set out  [file join $root fpga vivado build ${core}_fpu${fpu}_${mhz}MHz_[lindex [split $part -] 0]]
+set out  [file join $root fpga vivado build ${core}_fpu${fpu}[expr {$l2 ? "_l2_$l2" : ""}]_${mhz}MHz_[lindex [split $part -] 0]]
 file mkdir $out
 
 # The files of fpga/synth.py, packages first
@@ -63,7 +65,7 @@ read_xdc -mode out_of_context $xdc
 
 set high [expr {$effort eq "high"}]
 synth_design -top rv64_fpga_top -part $part -mode out_of_context -flatten_hierarchy rebuilt \
-    -generic OOO=1'b[expr {$core eq "ooo"}] -generic FPU=1'b$fpu \
+    -generic OOO=1'b[expr {$core eq "ooo"}] -generic FPU=1'b$fpu -generic L2_KB=$l2 \
     -directive [expr {$high ? "PerformanceOptimized" : "Default"}]
 write_checkpoint -force [file join $out synth.dcp]
 opt_design
@@ -78,6 +80,24 @@ report_timing -max_paths 40 -nworst 1 -unique_pins -sort_by slack -path_type ful
 report_utilization -hierarchical -hierarchical_depth 6 -file [file join $out size_by_module.txt]
 report_utilization -file [file join $out size.txt]
 report_design_analysis -logic_level_distribution -file [file join $out logic_levels.txt]
+
+# The 40 slowest are usually one path, bit by bit: put those between the same registers together
+set groups [dict create]
+foreach p [get_timing_paths -max_paths 5000 -nworst 1 -setup] {
+    set key ""
+    foreach end {STARTPOINT_PIN ENDPOINT_PIN} {
+        append key [regsub -all {[0-9]+} [regsub -all {\[[0-9]+\]} [get_property $end $p] ""] "#"] "  "
+    }
+    if {[dict exists $groups $key]} {
+        dict set groups $key [lreplace [dict get $groups $key] 0 0 [expr {[lindex [dict get $groups $key] 0] + 1}]]
+    } else {
+        dict set groups $key [list 1 [get_property SLACK $p] [get_property LOGIC_LEVELS $p] [get_property DATAPATH_DELAY $p]]
+    }
+}
+set f [open [file join $out groups.txt] w]
+puts $f "paths  worst slack  levels  delay (ns)  from  to"
+dict for {key g} $groups { puts $f [format "%5d  %8.3f  %4d  %7.3f  %s" {*}$g $key] }
+close $f
 
 set worst [get_timing_paths -max_paths 1 -setup]
 set slack [get_property SLACK $worst]

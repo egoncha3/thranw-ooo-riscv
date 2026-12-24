@@ -31,8 +31,10 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1187 | 83 |
-| Out-of-order | 1198 | 72 |
+| In-order | 1195 | 83 |
+| Out-of-order | 1206 | 72 |
+| In-order, `L2_KB=4` | 1188 | 90 |
+| Out-of-order, `L2_KB=4` | 1198 | 80 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -47,10 +49,13 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions (`fpga/README.md`): only Vivado can say what the clock is now.
+  earlier versions. **Vivado: 130 MHz in order, 111 MHz out of order** (ZU7EV; `fpga/README.md`).
+- A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 256 KiB recommended) takes a quarter of the cycles off
+  Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
+  It has not run on Icarus either.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 600 injected bugs, all caught, each when its file last changed.
+- 651 injected bugs, all caught, each when its file last changed.
 
 ## Next steps, in the order I'd take them
 
@@ -65,8 +70,9 @@ Verilator comes first on `PATH`.
    register in between, then select + register read. A pipeline
    stage costs IPC: benchmark each one.
 3. **Storage and network.** The core has what a device that accesses memory itself needs (README,
-   "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board.
-4. **Even bigger caches** need more ways (a way is at most a page), or data arrays in block RAM and
+   "Devices that access memory"; `linux/copytest.c`). Next: a real one, on the board. It has to go through
+   the second-level cache like the core (`rv64_axi_merge`), and its bursts have to be split at 32 bytes first.
+4. **Even bigger first-level caches** (there is a second level now, README) need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
 
@@ -86,7 +92,8 @@ Verilator comes first on `PATH`.
 ## Decisions to keep, unless there's a reason
 
 - The in-order core stays in the project and stays the default.
-- Caches don't watch the bus: software cleans and invalidates (Zicbom), as Linux does by itself.
+- The second-level cache sits on the memory side, and devices go through it: software can't see it.
+- First-level caches don't watch the bus: software cleans and invalidates (Zicbom), as Linux does by itself.
   Hardware that watches it would pay off with a second core.
 - `FENCE` only holds back later loads. A second core would need more: stores leave the store
   buffer or queue whenever they can.
@@ -128,6 +135,10 @@ Verilator comes first on `PATH`.
   cache lines in the same set, dirty victims, cold I$, a divide that ends early.
 - **Look for speculative side effects by reading.** The worst bug, a wrong-path
   store reaching the TLB through a page walk, was found that way, not by a test.
+- **A read from the middle of a line overtakes the write before it.** The second-level cache's operations take 4 cycles
+  each and seemed safe behind each other, until one read doubleword 3 first and the write before it wrote that last.
+  Only bursts that begin anywhere showed it.
+- **Give every loop of a test a limit.** An injected bug that hangs is only caught if the test ends.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
 
 ## Measuring
@@ -135,6 +146,8 @@ Verilator comes first on `PATH`.
 - `bench/coremark/run.sh`: CoreMark/MHz of both cores (3 minutes). No memory in it.
 - `scripts/measure_ubuntu.sh NAME ooo`: 45 million instructions of Ubuntu (10 minutes; the image
   first: `linux/ubuntu.sh`). The number that counts for caches, predictor and memory.
+- Second-level cache: add `-GL2_KB=256` to it, `MEM=60` for a slower memory. `scripts/l2model/`: records what reaches the
+  RAM and models hit rates by size, ways, line size and prefetch (2 seconds). It said what to build before there was RTL.
 - `scripts/bpmodel/`: branch traces and a predictor model, to try ideas before writing RTL.
 - `fpga/paths.py`: the longest logic paths of a netlist.
 
