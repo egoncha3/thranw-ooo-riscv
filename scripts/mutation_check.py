@@ -240,7 +240,7 @@ MUTATIONS = {
     "ooo_bp_recovers_wrong_group_state": (
         'rv64_ooo_core.sv',
         '= {x0_after, x0_ck};',
-        "= {1'b0, x0_ck};"),
+        "= {x0_after, x0_ck + 1'b1};"),
     "ooo_bp_outcome_not_applied": (
         'rv64_ooo_core.sv',
         'assign bp_rec_apply = kill;',
@@ -587,14 +587,6 @@ MUTATIONS = {
         'held    <= m_axi_arvalid && !m_axi_arready;',
         "held    <= 1'b0;"),
     # ------------------------------------------- predictor checkpoints
-    "ck_history_not_restored": (
-        "rv64_bpu.sv",
-        "      ghr        <= r_ghr;",
-        "      ghr        <= ghr;"),
-    "ck_history_lacks_outcome": (
-        "rv64_bpu.sv",
-        "assign r_ghr    = (rec_apply && upd_branch) ?",
-        "assign r_ghr    = (1'b0) ?"),
     "ck_top_entry_not_repaired": (
         'rv64_bpu.sv',
         "if (r_top == RAS_PW'(i))              ras[i] <= r_tos;",
@@ -607,10 +599,6 @@ MUTATIONS = {
         'rv64_bpu.sv',
         "assign rec_pop  = rec_apply && is_ret && (r_cnt != '0);",
         "assign rec_pop  = 1'b0;"),
-    "ck_after_ignored": (
-        "rv64_bpu.sv",
-        "rec_after                 ? {r_ck_ghr[GHR_BITS-2:0], 1'b0} : r_ck_ghr;",
-        "1'b0                      ? {r_ck_ghr[GHR_BITS-2:0], 1'b0} : r_ck_ghr;"),
     "ck_younger_not_freed": (
         'rv64_bpu.sv',
         "if (rec_valid)  ck_tail <= ck_head + {1'b0, rec_dist} + 1'b1;",
@@ -623,14 +611,6 @@ MUTATIONS = {
         'rv64_bpu.sv',
         "assign ck_full = ((ck_tail - ck_head) == (CK_IW+1)'(CKPTS));",
         "assign ck_full = 1'b0;"),
-    "ck_trains_with_current_history": (
-        "rv64_bpu.sv",
-        "assign u_ghr    = ck_ghr[upd_ck];",
-        "assign u_ghr    = ghr;"),
-    "bp_after_bit_off_by_one": (
-        'rv64_fetch.sv',
-        "(w_o[i] > bp_off);",
-        "(w_o[i] >= bp_off);"),
     "bp_straddler_updates_history": (
         'rv64_fetch.sv',
         'assign spec_valid = push && !fpush && !pend;',
@@ -1309,71 +1289,225 @@ MUTATIONS = {
         'rv64_bpu.sv',
         "assign ras_ok      = (cnt != '0);",
         "assign ras_ok      = 1'b0;"),
-    "ras_not_restored": (
-        'rv64_bpu.sv',
-        '      top        <= r_top;\n      cnt        <= r_cnt;\n      if (rec_push)',
-        '      if (rec_push)'),
-    "btb_ignores_offset": (
-        "rv64_bpu.sv",
-        """ &&
-                      (w_off[w] >= if_pc[2:1]);""", ";"),
-    "btb_length_bit_wrong": (
-        "rv64_bpu.sv",
-        "btb_c[u_idx]      <= upd_c;", "btb_c[u_idx]      <= 1'b1;"),
-    "btb_later_way_first": (
-        "rv64_bpu.sv",
-        "assign lt         = w_off[1] < w_off[0];", "assign lt         = w_off[1] > w_off[0];"),
-    "btb_one_way_only": (
-        "rv64_bpu.sv",
-        """assign u_way    = u_match[1] || (!u_match[0] && btb_valid[0][u_idx] &&
-                                   (!btb_valid[1][u_idx] || !btb_mru[u_idx]));""",
-        "assign u_way    = 1'b0;"),
-    "btb_same_branch_in_both_ways": (
-        "rv64_bpu.sv",
-        "(u_of == upd_pc[2:1]);", "1'b0;"),
-    "btb_evicts_recent_way": (
-        "rv64_bpu.sv",
-        "!btb_mru[u_idx]));", "btb_mru[u_idx]));"),
-    "btb_tag_ignored": (
-        "rv64_bpu.sv",
-        "assign h        = ENABLE && btb_valid[w][bi] && (tg == if_pc[BTB_IW+3 +: TAG_W]) &&",
-        "assign h        = ENABLE && btb_valid[w][bi] &&"),
-    "dir_bimodal_never_trains": (
-        "rv64_bpu.sv",
-        "bim[u_bx] <= upd_taken ? ((ub == 2'b11) ? ub : ub + 2'b01)", "bim[u_bx] <= upd_taken ? ub"),
-    "dir_gshare_never_trains": (
-        "rv64_bpu.sv",
-        "gsh[u_gx] <= upd_taken ? ((ug == 2'b11) ? ug : ug + 2'b01)", "gsh[u_gx] <= upd_taken ? ug"),
-    "dir_chooser_backwards": (
-        "rv64_bpu.sv",
-        "cho[u_bx] <= (ug[1] == upd_taken)", "cho[u_bx] <= (ub[1] == upd_taken)"),
-    "dir_chooser_ignored": (
-        "rv64_bpu.sv",
-        "assign dir      = pc[1] ? pg[1] : pb[1];", "assign dir      = pb[1];"),
-    "dir_other_ways_counter": (
-        "rv64_bpu.sv",
-        "if (u_dir && u_way == 1'(w)) begin", "if (u_dir && u_way != 1'(w)) begin"),
-    "ck_history_lacks_indirect_target": (
-        "rv64_bpu.sv",
-        "(rec_apply && is_ind)     ?", "(1'b0)                    ?"),
-    "ghr_ignores_not_taken_before": (
-        "rv64_bpu.sv",
-        "(pred_nt || nt_before)        ?", "(pred_nt)                     ?"),
-    "ghr_ignores_indirect_target": (
-        "rv64_bpu.sv",
-        "(pred_taken && ind)           ?", "(1'b0)                        ?"),
-    "itt_never_used": (
-        "rv64_bpu.sv",
-        "(ind && itt_hit)       ? itt_t :", "(1'b0)                 ? itt_t :"),
-    "itt_tag_ignored": (
-        "rv64_bpu.sv",
-        "assign itt_hit = itt_v && (itg == p_itag);", "assign itt_hit = itt_v;"),
-    "itt_trained_with_current_history": (
-        "rv64_bpu.sv",
-        "^ u_ghr[ITT_IW-1:0] ^ ITT_IW'(u_ghr >> ITT_IW);", "^ ghr[ITT_IW-1:0] ^ ITT_IW'(ghr >> ITT_IW);"),
     "itt_learns_direct_calls": (
         "rv64_bpu.sv",
         "&& !(is_link_rd && upd_rd == upd_rs1);", ";"),
+    "ck_history_not_restored": (
+        "rv64_bpu.sv",
+        '{r_phr[PHR-3:0], u_ph} : r_phr;',
+        '{r_phr[PHR-3:0], u_ph} : phr;'),
+    "ck_history_lacks_outcome": (
+        "rv64_bpu.sv",
+        '(rec_apply && upd_taken) ? {r_phr',
+        "(1'b0) ? {r_phr"),
+    "ck_history_gets_not_taken_outcome": (
+        "rv64_bpu.sv",
+        '(rec_apply && upd_taken) ? {r_phr',
+        '(rec_apply) ? {r_phr'),
+    "ck_history_of_recovery_lacks_branch_pc": (
+        "rv64_bpu.sv",
+        'assign u_ph     = upd_target[2:1] ^ upd_target[5:4] ^ upd_pc[2:1];',
+        'assign u_ph     = upd_target[2:1] ^ upd_target[5:4];'),
+    "ck_trains_with_younger_groups_lookup": (
+        "rv64_bpu.sv",
+        '    u_lk   <= ck_lk[upd_ck];',
+        '    u_lk   <= lk;'),
+    "ck_trains_with_younger_groups_answers": (
+        "rv64_bpu.sv",
+        '    u_rd   <= ck_rd[upd_ck];',
+        '    u_rd   <= rd_now;'),
+    "ras_not_restored": (
+        "rv64_bpu.sv",
+        '        top        <= r_top;\n        cnt        <= r_cnt;\n        if (rec_push)',
+        '        if (rec_push)'),
+    "phr_ignores_ras_target": (
+        "rv64_bpu.sv",
+        '    assign t_ph[w]  = t_tgt[w][1:0] ^ t_tgt[w][4:3] ^ w_off[w];',
+        '    assign t_ph[w]  = w_tgt[w][1:0] ^ w_tgt[w][4:3] ^ w_off[w];'),
+    "phr_other_ways_target": (
+        "rv64_bpu.sv",
+        'sel ? t_ph[1] : t_ph[0]};',
+        't_ph[0]};'),
+    "phr_shifts_behind_a_straddler": (
+        "rv64_bpu.sv",
+        'if (spec_valid && pred_taken) phr',
+        'if (alloc && pred_taken) phr'),
+    "btb_ignores_offset": (
+        "rv64_bpu.sv",
+        'assign w_h[w]   = w_m[w] && (w_off[w] >= if_pc[2:1]);',
+        'assign w_h[w]   = w_m[w];'),
+    "btb_length_bit_wrong": (
+        "rv64_bpu.sv",
+        'u_pc[2:1], u_c, u_kind,',
+        "u_pc[2:1], 1'b1, u_kind,"),
+    "btb_later_way_first": (
+        "rv64_bpu.sv",
+        '(!w_t[0] || w_off[1] < w_off[0]);',
+        '(!w_t[0] || w_off[1] > w_off[0]);'),
+    "btb_one_way_only": (
+        "rv64_bpu.sv",
+        '  assign u_way   = u_match[1] || (!u_match[0] && r_vic);',
+        "  assign u_way   = 1'b0;"),
+    "btb_same_branch_in_both_ways": (
+        "rv64_bpu.sv",
+        '  assign u_way   = u_match[1] || (!u_match[0] && r_vic);',
+        '  assign u_way   = r_vic;'),
+    "btb_evicts_recent_way": (
+        "rv64_bpu.sv",
+        'assign older  = (w_age[0] < w_age[1]) ||',
+        'assign older  = (w_age[0] > w_age[1]) ||'),
+    "btb_equal_stamps_always_way_0": (
+        "rv64_bpu.sv",
+        ' || (w_age[0] == w_age[1] && clock[0]);',
+        ';'),
+    "btb_stamp_only_when_taken": (
+        "rv64_bpu.sv",
+        "      if (u_know && u_way == 1'(w)) ",
+        "      if (bk_we && u_way == 1'(w)) "),
+    "btb_stamp_age_not_wrapped": (
+        "rv64_bpu.sv",
+        '    assign w_age[w] = now - st;',
+        '    assign w_age[w] = ~st;'),
+    "btb_tag_ignored": (
+        "rv64_bpu.sv",
+        'v && (tg == if_pc[BTB_IW+3 +: TAG_W]);',
+        'v;'),
+    "btb_way_1_read_unhashed": (
+        "rv64_bpu.sv",
+        'assign ra = (w == 0) ? nx_i : nx_i ^ nx_hi;',
+        'assign ra = nx_i;'),
+    "btb_way_1_killed_unhashed": (
+        "rv64_bpu.sv",
+        '(w == 0) ? k_i : k_i ^ k_hi;',
+        'k_i;'),
+    "btb_way_1_stamp_unhashed": (
+        "rv64_bpu.sv",
+        'assign sa = (w == 0) ? u_i  : u_i ^ u_hi;\n    assign wa = !u_kill ? sa :',
+        'assign sa = u_i;\n    assign wa = !u_kill ? ((w == 0) ? u_i : u_i ^ u_hi) :'),
+    "btb_kill_loses_to_training": (
+        "rv64_bpu.sv",
+        "  assign u_ent = u_kill ? '0 :",
+        "  assign u_ent = (u_kill && !bk_we) ? '0 :"),
+    "btb_kill_one_way_only": (
+        "rv64_bpu.sv",
+        "if (u_kill || (bk_we && u_way == 1'(w))) btb",
+        "if ((u_kill && w == 0) || (bk_we && u_way == 1'(w))) btb"),
+    "btb_learns_not_taken": (
+        "rv64_bpu.sv",
+        '  assign bk_we   = u_v && u_tk;',
+        '  assign bk_we   = u_v;'),
+    "dir_bimodal_never_trains": (
+        "rv64_bpu.sv",
+        "bim_we[o] = u_dir && (u_pc[2:1] == 2'(o));",
+        "bim_we[o] = 1'b0;"),
+    "dir_bimodal_wraps": (
+        "rv64_bpu.sv",
+        "((ub == 2'b11) ? ub : ub + 2'b01)",
+        "(ub + 2'b01)"),
+    "dir_bimodal_other_parcel": (
+        "rv64_bpu.sv",
+        "dir[o] = (h == '0) ? bc[o][1]",
+        "dir[o] = (h == '0) ? bc[0][1]"),
+    "dir_never_taken_branch_trains": (
+        "rv64_bpu.sv",
+        "  assign u_know  = u_v && (u_tk || u_match != 2'b00);",
+        '  assign u_know  = u_v;'),
+    "tage_never_used": (
+        "rv64_bpu.sv",
+        "dir[o] = (h == '0) ? bc[o][1] :",
+        "dir[o] = 1'b1 ? bc[o][1] :"),
+    "tage_short_history_first": (
+        "rv64_bpu.sv",
+        'h[4] ? d[4] : h[3] ? d[3] : h[2] ? d[2] : h[1] ? d[1] : d[0];',
+        'h[0] ? d[0] : h[1] ? d[1] : h[2] ? d[2] : h[3] ? d[3] : d[4];'),
+    "tage_tag_lacks_pc": (
+        "rv64_bpu.sv",
+        '    assign tg_want = pc_t   ^ lk',
+        '    assign tg_want = lk'),
+    "tage_parcel_bit_ignored": (
+        "rv64_bpu.sv",
+        " && (t_lo[2*t+o/2] == 1'(o%2));",
+        ';'),
+    "tage_index_lacks_history": (
+        "rv64_bpu.sv",
+        'assign lk_nx[AT + b] = (^(phr & M)) ^',
+        'assign lk_nx[AT + b] ='),
+    "tage_longest_history_cut": (
+        "rv64_bpu.sv",
+        '      4:       hist_len = PHR;',
+        '      4:       hist_len = PHR - 2;'),
+    "tage_lookup_after_redirect_used": (
+        "rv64_bpu.sv",
+        "      if (rec_valid)      lk_v  <= 1'b0;\n      else if (lk_en)",
+        '      if (lk_en)'),
+    "tage_lookup_replaced_by_straddler": (
+        "rv64_bpu.sv",
+        '  assign lk_en = nx_valid && nx_group; ',
+        '  assign lk_en = nx_valid; '),
+    "tage_trains_without_lookup": (
+        "rv64_bpu.sv",
+        'want  = u_dir && r_lk &&',
+        'want  = u_dir &&'),
+    "tage_counter_wraps": (
+        "rv64_bpu.sv",
+        "((uc[t] == 3'd7) ? uc[t] : uc[t] + 3'd1)",
+        "(uc[t] + 3'd1)"),
+    "tage_new_entry_wrong_way": (
+        "rv64_bpu.sv",
+        "(u_tk ? 3'd4 : 3'd3)",
+        "(u_tk ? 3'd3 : 3'd4)"),
+    "tage_new_entry_in_same_table": (
+        "rv64_bpu.sv",
+        "        for (int j = 0; j <= t; j++) longer[j] = 1'b0;",
+        "        for (int j = 0; j < t; j++) longer[j] = 1'b0;"),
+    "tage_evicts_useful": (
+        "rv64_bpu.sv",
+        '    free = longer & ~uu;',
+        '    free = longer;'),
+    "tage_nothing_ever_ages": (
+        "rv64_bpu.sv",
+        "(pick[t] || (pick == '0 && longer[t]))",
+        '(pick[t])'),
+    "tage_useful_when_same": (
+        "rv64_bpu.sv",
+        '((prov[t] && pd != ad) ||',
+        '((prov[t]) ||'),
+    "tage_never_skips": (
+        "rv64_bpu.sv",
+        "  assign skip  = (rnd[1:0] == 2'b00);",
+        "  assign skip  = 1'b0;"),
+    "tage_new_entry_for_unknown_branch": (
+        "rv64_bpu.sv",
+        "u_dir && r_lk && u_match != 2'b00 && pd != u_tk;",
+        'u_dir && r_lk && pd != u_tk;'),
+    "tage_other_banks_counter": (
+        "rv64_bpu.sv",
+        '    assign uc[t]     = u_pc[2] ? r_tc[6*t+3 +: 3] : r_tc[6*t +: 3];',
+        '    assign uc[t]     = r_tc[6*t +: 3];'),
+    "itt_never_used": (
+        "rv64_bpu.sv",
+        '(w_ind[w] && itt_hit)       ? ie :',
+        "(1'b0)                      ? ie :"),
+    "itt_tag_ignored": (
+        "rv64_bpu.sv",
+        'assign itt_hit = lk_v && ig[TT] && (ig[TT-1:0] == (pc_t ^ lk[AI + IIW +: TT]));',
+        'assign itt_hit = lk_v && ig[TT];'),
+    "itt_no_confidence": (
+        "rv64_bpu.sv",
+        "iw_en  = i_v && !i_good && r_ic == 2'd0;",
+        'iw_en  = i_v && !i_good;'),
+    "itt_wrong_target_believed": (
+        "rv64_bpu.sv",
+        '  assign i_good = r_ih && !u_miss;',
+        '  assign i_good = r_ih;'),
+    "bp_reads_next_block_after_taken": (
+        "rv64_fetch.sv",
+        '                    (taken && !straddle) ? bp_target : pc_seq;',
+        '                    pc_seq;'),
+    "bp_straddler_is_a_group": (
+        "rv64_fetch.sv",
+        '    .nx_group    (!pend),',
+        "    .nx_group    (1'b1),"),
     # ------------------------------------------------ floating point, in-order core
     "fp_consumer_does_not_wait_rs1": (
         "rv64_fpipe.sv",
@@ -2506,7 +2640,7 @@ def ordered_tests() -> list[str]:
 
 
 TESTS: list[str] = []
-_PREDICTOR = ("test_unit[rv64_bpu]", "test_predictor_checkpoints", "test_timing_predictor")
+_PREDICTOR = ("test_unit[rv64_bpu]", "test_bpu_small_tables", "test_predictor_tagged", "test_predictor_checkpoints", "test_timing_predictor")
 _FPU = ("test_unit[rv64_fpu]", "test_unit[rv64_fdivsqrt]")
 _MEMORY = ("test_random_memory", "test_memory_corner_cases", "test_timing_store", "test_timing_hit",
            "test_cache_")

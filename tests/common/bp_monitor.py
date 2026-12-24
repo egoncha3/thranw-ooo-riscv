@@ -6,11 +6,11 @@ then checks, each cycle:
   * every instruction in EX (both lanes) carries the checkpoint of the group
     its first parcel came from
   * after a redirect, history and RAS top / count are those of the
-    redirecting instruction, plus its real outcome if it mispredicted, and the
-    tagged tables were looked up with the index that its group makes
+    redirecting instruction, plus its real outcome if it mispredicted, and there is no
+    lookup of the tagged tables for the next group
   * a fetch group advances them by its prediction, and not at all for a fault
-    parcel or the second half of a straddling instruction. The latter leaves the
-    lookup alone, too: the target's was made by the group before
+    parcel or the second half of a straddling instruction. The tagged tables have been looked up
+    with the group's index, or, behind such a second half, still with that of the group before
 """
 
 from __future__ import annotations
@@ -27,27 +27,28 @@ def path_bits(pc: int, target: int) -> int:
 
 
 class Groups:
-    """Every fetch group as it was checkpointed: (block, predictor state before
-    it, the lookup that it makes for the next one)."""
+    """Every fetch group as it was checkpointed: (block, predictor state before it).
+    State: history, RAS top and count, lookup for the group being fetched (None: there was none)."""
 
     def __init__(self, fetch) -> None:
         self.f, self.b = fetch, fetch.u_bpu
         self.depth = 1 << len(self.b.top)                # return stack entries
         self.groups: dict[int, tuple] = {}
 
-    def state(self) -> tuple[int, int, int, int]:
-        return int(self.b.phr.value), int(self.b.top.value), int(self.b.cnt.value), int(self.b.lk.value)
+    def state(self) -> tuple:
+        b = self.b
+        return int(b.phr.value), int(b.top.value), int(b.cnt.value), int(b.lk.value) if int(b.lk_v.value) else None
 
     def check(self, pc: int, ck: int, who: str) -> None:
         """The instruction at pc carries the checkpoint of its group."""
         block = self.groups[ck][0]
         assert block == pc >> 3, f"{who} pc={pc:#x}: checkpoint {ck} is of block {block << 3:#x}"
 
-    def recovered(self, ck: int, pc: int, jump=None, seen: Counter | None = None) -> tuple[int, int, int, int]:
+    def recovered(self, ck: int, pc: int, jump=None, seen: Counter | None = None) -> tuple:
         """Predictor state after a redirect by the instruction at pc, of group ck; jump
         = (kind, taken, rd, rs1, target) if it was a mispredicted jump or branch."""
         seen = Counter() if seen is None else seen
-        _, (phr, top, cnt, _), lk = self.groups[ck]
+        phr, top, cnt, _ = self.groups[ck][1]
         if jump:
             kind, taken, rd, rs1, target = jump
             if taken:
@@ -61,7 +62,7 @@ class Groups:
             elif kind == "jalr" and rs1 in (1, 5) and cnt:
                 top, cnt = (top - 1) % self.depth, cnt - 1
                 seen["return"] += 1
-        return phr, top, cnt, lk
+        return phr, top, cnt, None
 
     def push(self, seen: Counter | None = None):
         """Record the group fetched this cycle, if any; returns the predictor
@@ -72,13 +73,19 @@ class Groups:
             return None
         phr, top, cnt, lk = state = self.state()
         fault, pc = i(f.f_fault) != 0, i(f.pc)
-        self.groups[i(f.ck_id)] = (pc >> 3, state, i(b.lk_nx))
+        self.groups[i(f.ck_id)] = (pc >> 3, state)
         if seen is not None:
             seen["straddle"] += i(f.pend)
+            seen["straddler's target looked up"] += i(f.pend) and i(b.lk_v)
+            seen["new tagged entry"] += i(b.want) and i(b.pick) != 0
         if not fault and not i(f.pend):
             lk = i(b.lk_nx)
             if i(b.pred_taken):
                 kind = i(b.k)                            # branch, jump, return, call
+                if seen is not None:
+                    seen["history overrules bimodal counter"] += kind == 0 and not i(b.bc) >> (2 * i(b.pred_off) + 1) & 1
+                    seen["indirect target by history"] += kind in (1, 3) and i(b.itt_hit) and \
+                        i(b.tsel) != i(b.w_tgt) >> (38 * i(b.sel)) & ((1 << 38) - 1)
                 phr = (phr << 2 | path_bits(i(b.pred_off) << 1, i(b.pred_target))) & PHR
                 if kind == 2 and cnt:
                     top, cnt = (top - 1) % self.depth, cnt - 1

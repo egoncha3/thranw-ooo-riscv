@@ -90,6 +90,7 @@ struct Model {
     int l2 = p("l2sets", 0), l2ways = p("l2ways", 2);
     int lru1 = p("lru1", 0);         // replace by 1: a bit per set (indexed like way 0), 2: a bit per entry, set when it trains, which clears the
                                      // other way's, 3: a time stamp per entry (stampb bits, in units of 1 << stampu trainings), instead of real ages
+    int tie = p("tie", 0);           // equal stamps: way 0, or 1: any, 2: by a bit per set, 3: any, but an empty way 1 first
     int stampb = p("stampb", 6), stampu = p("stampu", 10);
     int ittlast = p("ittlast", 0);   // tagged indirect targets: 1: the last one, no confidence, 2: one 2-bit confidence per entry
     int hash = p("hash", 0);         // BTB set: 1: way 1 hashed with the tag (skewed), 2: both
@@ -165,7 +166,9 @@ struct Model {
         if (lru1 == 1) return !mru[(pc >> 3) % sets];
         if (lru1 == 3) {                                          // the older one; (an entry not used for too long looks new)
             u32 m = (1 << stampb) - 1, t = now >> stampu;
-            return ((t - age[ent(pc, 0)]) & m) < ((t - age[ent(pc, 1)]) & m);
+            u32 a0 = (t - age[ent(pc, 0)]) & m, a1 = (t - age[ent(pc, 1)]) & m;
+            if (tie && a0 == a1) return tie == 1 ? now & 1 : tie == 2 ? !mru[(pc >> 3) % sets] : !btb[ent(pc, 1)].v || !(now & 1);
+            return a0 < a1;
         }
         if (lru1 == 2) return age[ent(pc, 0)] && !age[ent(pc, 1)];
         int v = 0; for (int w = 0; w < ways; w++) { if (!btb[ent(pc, w)].v) return w; if (age[ent(pc, w)] < age[ent(pc, v)]) v = w; }

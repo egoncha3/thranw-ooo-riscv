@@ -6,7 +6,7 @@
 //             kind}. Two branches of one block (common with compressed code) can
 //             both be known: they sit in the two ways. Way 1 has a hashed index,
 //             so that blocks that collide in one way rarely do in the other.
-//             The one used longer ago is replaced (coarse time stamps).
+//             The one trained longer ago is replaced (coarse time stamps).
 //   * direction, for each of the block's four parcels: a bimodal counter (block
 //             address) and TAGE: NT tables of tagged counters, indexed with
 //             longer and longer pieces of the path history. The longest history
@@ -509,6 +509,8 @@ module rv64_bpu #(
     end
   end
 
+  logic [STAMP_UNIT+3:0] clock;                      // counts trainings
+
   // -------------------------------------------------- checkpoint buffer
   // Indices are turned back into full pointers by their distance from the
   // head (always < CKPTS for a live entry).
@@ -527,9 +529,12 @@ module rv64_bpu #(
     end
   end
 
-  // What the lookup read, as training needs it. The way to replace: the one trained longer ago
+  // What the lookup read, as training needs it. The way to replace: the one trained longer ago, and
+  // either of them if that is no difference (always the same one would leave the other way unused)
+  logic           older;
   logic [RDW-1:0] rd_now;
-  assign rd_now = {lk_v, itt_hit, ic, t_m, t_lo, t_u, t_c, bc, w_age[0] < w_age[1], w_m, w_off};
+  assign older  = (w_age[0] < w_age[1]) || (w_age[0] == w_age[1] && clock[0]);
+  assign rd_now = {lk_v, itt_hit, ic, t_m, t_lo, t_u, t_c, bc, older, w_m, w_off};
 
   // Contents need no reset (guarded by the pointers): LUT-RAM friendly
   // (with a redirect in the same cycle the entry written is a free one)
@@ -559,7 +564,6 @@ module rv64_bpu #(
   assign u_know  = u_v && (u_tk || u_match != 2'b00);
   assign bk_we   = u_v && u_tk;
 
-  logic [STAMP_UNIT+3:0] clock;                      // counts trainings
   assign now   = clock[STAMP_UNIT +: 4];
   assign u_now = now;
   always_ff @(posedge clk or negedge rst_n) begin

@@ -37,6 +37,7 @@ EVENTS = [
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
     "special access", "load-miss queue full", "TLB flush during a squashed walk",
     "mispredict squashes fetch outside RAM",
+    "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
     "mispredict squashes FP operation", "mispredict squashes FP divide", "flush squashes FP operation",
@@ -213,7 +214,7 @@ async def monitor(dut, seen: Counter) -> None:
                 groups.check(i(c.q_pc) >> (64 * s) & (1 << 64) - 1, fields(i(c.q_ck), ck_w, 2)[s],
                              f"dispatch slot {s}")
                 seen["instructions"] += 1
-        pushed = groups.push()
+        pushed = groups.push(seen)
         if expect_bp is None:
             expect_bp = pushed
 

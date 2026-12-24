@@ -315,37 +315,50 @@ take MSHRs that its loads could use.
 
 ### Predictor
 Looked up by the address of the 8-byte block that is being fetched, before any
-instruction is known. All tables are LUT-RAM (read in the same cycle).
+instruction is known.
 
 | Table | Size | What for |
 |---|---|---|
-| BTB | 128 sets x 2 ways | where in the block a branch or jump is, its length, kind and target. Two per block |
-| bimodal, gshare, chooser | 3 x 1024 x 2 bits for each way | taken or not: by address, by address ^ history, and which of the two to believe |
-| indirect targets | 256, 8-bit tag | target of an indirect jump or call, by address ^ history. A miss uses the BTB's (last) target |
-| return stack | 4 | target of a return |
+| BTB | 4096 sets x 2 ways, 16-bit tag | where in the block a branch or jump is, its length, kind and target. Two per block |
+| bimodal | 1024 x 4 (a 2-bit counter for each parcel of a block) | taken or not, by address |
+| TAGE | 5 tables x 2 banks x 512, 8-bit tag, 3-bit counter | taken or not, by the last 2, 6, 15, 40 or 100 taken branches and jumps. The longest history that knows the branch decides |
+| indirect targets | 512, 8-bit tag, 2-bit confidence | target of an indirect jump or call, by the last 16 taken ones. A miss uses the BTB's (last) target |
+| return stack | 8 | target of a return |
 
 - The first entry at or after the fetch address that is a jump, or a branch predicted
   taken, ends the fetch group.
-- **History** is 12 bits: one per fetch group that holds a branch the BTB knows (did the
-  group end with a taken one?), and 3 bits of the target of each indirect jump. The last is
-  what makes an interpreter's dispatch jump predictable.
+- **History** is 200 bits: two for each taken branch or jump, a hash of where it was and where
+  it went.
+- **Every table is read through registers**, so no RAM is read between the PC and the next PC:
+  - The BTB and the bimodal counters are read with the address of the *next* fetch, at the moment
+    it goes into the PC, as block RAM does.
+  - The tagged tables are looked up **one group ahead**. Their index is made of the start of the
+    group before and the history before that; the address of the block itself is in the tag, which
+    is compared when it is known. That needs no second prediction that overrides the first, and
+    costs no bubble. The first group after a redirect has no group before it and does without
+    (3% more mispredicts than with an index saved for it).
+- **Way 1 of the BTB has a hashed index.** Blocks that collide in way 0 rarely do in way 1, which
+  is as good as twice the ways. The entry trained longer ago is replaced, by 4-bit time stamps.
 - `auipc ra` + `jalr ra, ra` is a direct call with one target, so it uses the BTB and leaves
-  the history alone. Real programs are full of them.
+  the indirect targets alone. Real programs are full of them.
 - A branch gets an entry when it is first taken. Until then it is predicted not taken
   and trains nothing.
+- **Training** works from what the lookup read, which waits in the group's checkpoint: a
+  table needs one read and one write port. Two branches in flight on one counter can lose a
+  step. It takes two cycles, so the first groups after a mispredict still see the old tables.
+- `scripts/bpmodel` models all of it on branch traces of real programs; the sizes come from there.
 
 ### Predictor state and checkpoints
-- Global history and the return stack are purely speculative: they advance as
+- History and the return stack are purely speculative: they advance as
   groups are fetched.
 - Each fetch group takes a **checkpoint** of the state before it: history,
-  return-stack pointer, count and top entry. Instructions carry only the
-  checkpoint's index and an "after" bit (they follow the group's
-  predicted-not-taken branch). Counters train with the checkpoint's history.
+  return-stack pointer, count and top entry. It also holds what the group's lookup read, for
+  training. Instructions carry only the checkpoint's index.
 - A redirect names its instruction's checkpoint. The predictor returns to the
   state just before that instruction, then applies the real outcome if it was
   a mispredicted branch, call or return. It takes one cycle, and works from
   **any live checkpoint**: older instructions need not have committed, which
-  is what an out-of-order backend will need.
+  is what the out-of-order core needs.
 - Checkpoints older than the last commit are freed. `BP_CKPTS` (default 16,
   32 for the out-of-order core) sets how many there are; fetch waits when
   none is free, which never happens with 16 on this pipeline.

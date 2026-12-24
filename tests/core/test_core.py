@@ -2247,10 +2247,93 @@ def test_timing_predictor_history_recovery():
     assert a["mispredicts"] <= b["mispredicts"] + 12, (a, b)
 
 
+def test_timing_predictor_long_history():
+    # An inner loop of 25 rounds: only a history longer than that knows when it ends
+    # (two bits per taken branch: the 80-bit one). Then every round is predicted.
+    body = """
+        li   x8, 60
+1:      li   x9, 25
+2:      addi x2, x2, 1
+        addi x9, x9, -1
+        bnez x9, 2b
+        addi x8, x8, -1
+        bnez x8, 1b
+    """
+    res = cycles_of("bp_long", body)
+    # (without it: one per round of the outer loop, 60)
+    assert res["mispredicts"] <= 25, res
+
+
+@pytest.mark.parametrize("kind", ["many", "same_set"])
+def test_timing_predictor_btb_reach(kind):
+    # many: 3000 jumps, each in a block of its own. same_set: jumps at the same place in five pieces of
+    # 32 KiB, which all want the same entry of way 0; way 1 has a different one for each.
+    if kind == "many":
+        body = "        .balign 8\n" + "        j    .+8\n        .balign 8\n" * 3000
+        calm = 30
+    else:
+        body = "        li   x8, 40\n1:      la   x5, 2f\n        jr   x5\n        .balign 0x8000\n" + "".join(
+            f"        .skip 0x100\n{2 + k}:      addi x2, x2, 1\n        j    {3 + k}f\n        .balign 0x8000\n" for k in range(5)) + \
+            "7:      addi x8, x8, -1\n        la   x5, 1b\n        beqz x8, 8f\n        jr   x5\n8:      nop\n"
+        calm = 40
+    res = cycles_of(f"bp_reach_{kind}", body)
+    assert res["mispredicts"] <= calm, res
+
+
+def test_predictor_tagged_tables():
+    """A little interpreter: its dispatch jump and a branch depend on the path. The
+    checkpoint monitor watches, and must see the tagged tables decide."""
+    body = """
+        .option push
+        .option norvc
+        li   x8, 60
+1:      la   x10, 9f
+        li   x11, 12
+2:      lbu  x12, 0(x10)            # an "instruction": 0, 1 or 2
+        addi x10, x10, 1
+        la   x13, 3f
+        slli x12, x12, 5
+        add  x13, x13, x12
+        jr   x13
+        .balign 32
+3:      addi x2, x2, 1
+        addi x3, x3, 1
+        j    6f
+        .balign 32
+4:      xor  x2, x2, x3
+        j    6f
+        .balign 32
+5:      sub  x3, x3, x2
+6:      andi x14, x11, 1            # (alternates, and so on)
+        .balign 8
+        nop
+        .option rvc
+        c.nop
+        .option norvc
+        bnez x14, 7f                # straddles two blocks
+        addi x4, x4, 1
+7:      addi x11, x11, -1
+        bnez x11, 2b
+        addi x8, x8, -1
+        bnez x8, 1b
+        j    8f
+9:      .byte 0, 1, 2, 2, 0, 1, 1, 0, 2, 0, 0, 1
+        .balign 8
+8:      nop
+        .option pop
+    """
+    res = check_vs_iss("bp_tagged", programs.wrap(body), bp_check=True)
+    seen = res["ooo_seen" if sim.OOO else "bp_seen"]
+    for what in ("history overrules bimodal counter", "indirect target by history", "straddler's target looked up"):
+        assert seen.get(what, 0) >= 100, (what, seen)
+    assert seen["new tagged entry"] >= 5, seen
+    assert res["mispredicts"] <= 250, res["mispredicts"]    # of 720 dispatch jumps and 2220 branches
+
+
 def test_timing_predictor_call_recovery():
-    # Indirect calls to a random target from two sites: about half mispredict.
-    # Each return is still predicted, if recovery pushes the mispredicted
-    # call's return address.
+    # Indirect calls to a random target from two sites: about half of site A's
+    # mispredict (site B's follow from them, by history). Each return is still
+    # predicted, if recovery pushes the mispredicted call's return address.
     body = """
         li   x8, 200
         li   x9, 0x2F6E2B1
@@ -2281,7 +2364,7 @@ def test_timing_predictor_call_recovery():
     """
     res = cycles_of("bp_call_rec", body)
     # 400 calls, 400 returns; a mispredicted call must not cost its return too
-    assert 100 < res["mispredicts"] < 250, res
+    assert 80 < res["mispredicts"] < 130, res
 
 
 # Branches on pseudo-random bits: no predictor gets them right, so every program

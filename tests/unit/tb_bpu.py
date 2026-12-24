@@ -215,7 +215,7 @@ class Model:
         t = fold(self.pc >> 3, TT, 3)
         per = lambda f: [f(h, r) for r in rows for h in (0, 1)]  # noqa: E731
         ages = [((self.clock >> self.unit) - s) & 15 for _, s in ways]
-        self.older = ages[0] < ages[1]
+        self.older = ages[0] < ages[1] or (ages[0] == ages[1] and bool(self.clock & 1))
         join = lambda v, w: sum(x << (w * n) for n, x in enumerate(v))  # noqa: E731
         ok = look is not None
         off = [e[1] if e else 0 for e, _ in ways]
@@ -375,11 +375,11 @@ async def checkpoints_vs_model(dut):
         assert got[:len(want)] == want, f"cycle {cyc}: pc={pc:#x} DUT {got} model {want}"
         assert int(dut.ck_full.value) == full, f"cycle {cyc}: ck_full"
         assert int(dut.ck_id.value) == m.tail % ckpts, f"cycle {cyc}: ck_id"
-        rd = int(dut.rd_now.value)
+        rd, at = str(dut.rd_now.value)[::-1], 0          # (text: some of it may be X before the first lookup)
         for name, bits, value in m.read_now():
-            assert value is None or rd & ((1 << bits) - 1) == value, \
-                f"cycle {cyc}: pc={pc:#x} read {name}: DUT {rd & ((1 << bits) - 1):#x} model {value:#x}"
-            rd >>= bits
+            got, at = rd[at:at + bits][::-1], at + bits
+            assert value is None or got == f"{value:0{bits}b}", \
+                f"cycle {cyc}: pc={pc:#x} read {name}: DUT {got} model {value:0{bits}b}"
         seen["full"] += full
 
         # ---- model step. The tables are written with what was collected a cycle ago, and
