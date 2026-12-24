@@ -3359,6 +3359,7 @@ def tests_for(name: str) -> list[str]:
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
     if name.startswith(("tlb2_", "walk_", "tlb_page", "sfence_")):
         first = ("test_unit[rv64_ptw]", "test_paged[", "random_paged", "squashed_walk")
+        return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
     if name.startswith("itlb2_"):
         first = ("test_unit[rv64_itlb2]", "test_itlb_second", "timing_fetch_walk", "test_paged[")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
