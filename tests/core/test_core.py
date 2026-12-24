@@ -94,6 +94,8 @@ no_l2 = pytest.mark.skipif(sim.L2, reason="for a slow memory right behind the fi
 # ---------------------------------------------------------------------------
 # 1. Directed programs
 # ---------------------------------------------------------------------------
+# (parcels of the block in front of the loop, instructions in front of the jump)
+_STRAYS = [(0, k) for k in range(8)] + [(6, 0), (6, 1), (5, 2), (2, 5), (5, 1), (4, 2)]
 DIRECTED = {
     # ---------------------------------------------------------------- RV32I
     "fwd_alu": """
@@ -831,6 +833,74 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # The same with 0 to 7 instructions in front of the jump: it is the first, second or third taken at once,
+    # and at the end of a block (here also of a cache line) the stray parcel comes later, by itself
+    "fence_i_selfmod_stray_slots": "    .option push\n    .option rvc\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        j    4f
+        .balign 32
+        .skip {16 + 2 * o}
+4:      .rept {k}
+        c.addi x7, 1
+        .endr
+5:      .option norvc
+        jal  x0, 6f
+        .option rvc
+        c.addi x12, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x10, 8f
+        lhu  x11, 0(x10)
+        sh   x11, 0(x8)
+        lhu  x11, 2(x10)
+        sh   x11, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+8:      c.j  .+6
+        c.addi x13, 1           # must never execute
+7:      c.nop
+""" for o, k in _STRAYS) + "    .option pop\n",
+    # ... and with a 32-bit jump instead, that ends where the trained one began
+    "fence_i_selfmod_stray_slots_wide": "    .option push\n    .option rvc\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        j    4f
+        .balign 32
+        .skip {16 + 2 * o}
+4:      .rept {k}
+        c.addi x7, 1
+        .endr
+        c.addi x6, 1
+5:      .option norvc
+        jal  x0, 6f
+        .option rvc
+        c.addi x12, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x10, 8f
+        lhu  x11, 0(x10)
+        sh   x11, -2(x8)
+        lhu  x11, 2(x10)
+        sh   x11, 0(x8)
+        lhu  x11, 4(x10)
+        sh   x11, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+8:      .option norvc
+        jal  x0, .+8
+        .option rvc
+        c.addi x13, 1           # must never execute
+7:      c.nop
+""" for o, k in _STRAYS) + "    .option pop\n",
     # Jumps to jumps: once trained, every fetch group is a single parcel. Behind
     # an instruction that holds up ID the buffer fills with 13 of them, the
     # most there can be (in-order: a divide in EX; out-of-order: a CSR read

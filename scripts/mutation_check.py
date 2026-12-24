@@ -288,8 +288,8 @@ MUTATIONS = {
         'lsu_exc && !ex_v'),
     "ooo_commits_faulting_slot1": (
         "rv64_ooo_core.sv",
-        "hw_v[g] && rb_done[n] && !rb_sys[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
-        "hw_v[g] && rb_done[n] && !rb_sys[n] && !(ex_v && ex_rob == n && g == 0) && !rb_rp[n];",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n && g == 0) && !rb_rp[n];",
     ),
     "ooo_irq_splits_special": (
         'rv64_ooo_core.sv',
@@ -452,8 +452,8 @@ MUTATIONS = {
         "assign m1_retry = 1'b0 && m1_v &&"),
     "ooo_violation_committed_slot1": (
         "rv64_ooo_core.sv",
-        "hw_v[g] && rb_done[n] && !rb_sys[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
-        "hw_v[g] && rb_done[n] && !rb_sys[n] && !(ex_v && ex_rob == n) && !(rb_rp[n] && g == 0);",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !(rb_rp[n] && g == 0);",
     ),
     "ooo_violation_flag_sticks": (
         'rv64_ooo_core.sv',
@@ -1036,7 +1036,19 @@ MUTATIONS = {
         "assign a_stray = a_pt && hv[a_len] && !htg[a_len];", "assign a_stray = 1'b0;"),
     "aligner_no_refetch": (
         "rv64_fetch.sv",
-        "assign a_ref  = hv[0] && !a16 && hv[1] && htg[1];", "assign a_ref  = 1'b0;"),
+        "assign a_ref  = (hv[0] && !a16 && hv[1] && htg[1]) || a_sd;", "assign a_ref  = a_sd;"),
+    "aligner_late_stray_kept": (
+        "rv64_fetch.sv",
+        "(hv[0] && !a16 && hv[1] && htg[1]) || a_sd;", "(hv[0] && !a16 && hv[1] && htg[1]);"),
+    "aligner_late_stray_kept_wide": (
+        "rv64_fetch.sv",
+        "assign a_sd   = hv[0] && (a16 ? hsd[0] : hv[1] && !htg[1] && hsd[1]);", "assign a_sd   = hv[0] && a16 && hsd[0];"),
+    "ooo_fetch_b_late_stray": (
+        "rv64_fetch.sv",
+        "(!a_pt || b_lo_tg) && !b_sd && ", "(!a_pt || b_lo_tg) && "),
+    "ooo_fetch_c_late_stray": (
+        "rv64_fetch.sv",
+        "(!bi_pt || lo_tg) && !c_sd && ", "(!bi_pt || lo_tg) && "),
     "fetch_no_target_marker": (
         "rv64_fetch.sv",
         "pb_tgt[i]   <= (w_k[i] == '0) && after_taken;",
@@ -3175,11 +3187,6 @@ MUTATIONS = {
         "iq_space > 2'(g))",
         "iq_space > 2'(g > 1 ? 1 : g))",
     ),
-    "ooo_registers_run_out": (
-        "rv64_ooo_core.sv",
-        "preg_free >= (RW+1)'(u_rd[g])",
-        "preg_free >= (RW+1)'(u_rd[g] == 2'd3 ? 2'd2 : u_rd[g])",
-    ),
     "ooo_sq_overflows_slot2": (
         "rv64_ooo_core.sv",
         "sq_free >= (SW+1)'(u_st[g])",
@@ -3204,11 +3211,6 @@ MUTATIONS = {
         "rv64_ooo_core.sv",
         "c_ok[g-1] && ok && !rb_fa[h0] && !rb_fa[n];",
         "ok && !rb_fa[h0] && !rb_fa[n];",
-    ),
-    "ooo_commits_system_behind": (
-        "rv64_ooo_core.sv",
-        "hw_v[g] && rb_done[n] && !rb_sys[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
-        "hw_v[g] && rb_done[n] && !(rb_sys[n] && g == 0) && !(ex_v && ex_rob == n) && !rb_rp[n];",
     ),
     "ooo_instret_three_is_two": (
         "rv64_csr.sv",
@@ -3242,7 +3244,7 @@ MUTATIONS = {
     ),
     "ooo_fetch_c_behind_taken_branch": (
         "rv64_fetch.sv",
-        "&& (!bi_pt || lo_tg) && (c16",
+        "&& (!bi_pt || lo_tg) && !c_sd && (c16",
         "&& (c16",
     ),
     "ooo_fetch_c_takes_marker": (

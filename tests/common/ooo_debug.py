@@ -24,7 +24,7 @@ def dump(dut) -> str:
     head = _v(c, "h0")
     out = [f"head: pc={_entry(c.u_t_pc, head):x} inst={_entry(c.u_t_raw, head):08x} " +
            " ".join(f"{n[3:]}={_v(c, n) >> head & 1}" for n in ("rb_done", "rb_sys", "rb_st", "rb_amo", "rb_fa")),
-           "core: " + show(c, "rob_head rob_tail rb_done sy_v sy_st sy_fault ck_v preg_free sq_free "
+           "core: " + show(c, "rob_head rob_tail rb_done sy_v sy_st sy_fault ck_v rob_free sq_free "
                               "iq_space q_valid fire ex_v ex_rob irq_pending sp_lock dv_v "
                               "fa_pend redirect rb_rp old_v old_rob icache_inv_busy"),
            "lsu:  " + show(lsu, "a_v a_rob a_we a_amo a_ready a_sp a_exc need_walk pt_busy m1_v m2_v q_v q_rob "

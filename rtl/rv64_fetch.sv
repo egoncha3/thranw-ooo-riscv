@@ -33,6 +33,9 @@
 //   * a 32-bit instruction whose second parcel is the first of a target group
 //     cannot be completed (a stale BTB entry cut it in half): it is issued as
 //     a "refetch" that makes EX redirect to its own pc and drop the entry
+//   * so is an instruction that ends where the predictor saw the first half of a
+//     straddling one (code was changed): the parcel fetched for the second half is
+//     a stray that may arrive much later, or as a fault
 // A redirect from EX empties the buffer and restarts fetch at the target.
 //
 // Wider (parameters): FB = 16 fetches 16-byte blocks, with 8 parcels per group and a buffer of 32.
@@ -174,7 +177,7 @@ module rv64_fetch
   logic [PB-1:0][15:0]       pb_data;
   logic [PB-1:0][OW-1:0]     pb_off;               // place in the block
   logic [PB-1:0][BW-1:0]     pb_grp;               // fetch group
-  logic [PB-1:0]             pb_pt, pb_tgt;
+  logic [PB-1:0]             pb_pt, pb_tgt, pb_sd;   // (sd: predicted to continue in the next block)
   logic [PB-1:0][1:0]        pb_flt;               // fault kind
   logic [BW-1:0]             head;
   logic [BW:0]               count;
@@ -359,7 +362,7 @@ module rv64_fetch
   logic [HW-1:0][BW-1:0]  hgr;
   logic [HW-1:0]          hpt;
   logic [HW-1:0][1:0]     hfl;
-  logic [HW-1:0]          hv, htg;
+  logic [HW-1:0]          hv, htg, hsd;
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < HW; i++) begin : g_head
     assign hd[i]   = pb_data[head + BW'(i)];
@@ -368,14 +371,16 @@ module rv64_fetch
     assign hv[i]   = ((BW+1)'(i) < count);
     assign hpt[i]  = pb_pt[head + BW'(i)];
     assign htg[i]  = pb_tgt[head + BW'(i)];
+    assign hsd[i]  = pb_sd[head + BW'(i)];
     assign hfl[i]  = pb_flt[head + BW'(i)];
   end
 
   // Instruction A at parcel 0
-  logic        a16, a_ok, a_pt, a_pthi, a_ref;
+  logic        a16, a_ok, a_pt, a_pthi, a_ref, a_sd;
   logic [2:0]  a_len, a_used;                     // parcels; used = len + stray
   assign a16    = (hd[0][1:0] != 2'b11);
-  assign a_ref  = hv[0] && !a16 && hv[1] && htg[1];
+  assign a_sd   = hv[0] && (a16 ? hsd[0] : hv[1] && !htg[1] && hsd[1]);
+  assign a_ref  = (hv[0] && !a16 && hv[1] && htg[1]) || a_sd;
   assign a_ok   = hv[0] && (a16 || hv[1]);
   assign a_len  = a16 ? 3'd1 : 3'd2;
   assign a_pt   = !a_ref && (hpt[0] || (!a16 && hpt[1]));
@@ -390,7 +395,7 @@ module rv64_fetch
   // Instruction B at parcel a_len
   logic [15:0] b_lo, b_hi;
   logic        b_lo_v, b_hi_v, b_lo_tg, b_hi_tg, b_lo_pt, b_hi_pt;
-  logic        b16, b_ok, bi_pt, b_pthi;
+  logic        b16, b_ok, bi_pt, b_pthi, b_sd;
   logic [2:0]  b_len;
   assign b_lo    = a16 ? hd[1]  : hd[2];
   assign b_hi    = a16 ? hd[2]  : hd[3];
@@ -398,6 +403,7 @@ module rv64_fetch
   assign b_hi_v  = a16 ? hv[2]  : hv[3];
   assign b_lo_tg = a16 ? htg[1] : htg[2];
   assign b_hi_tg = a16 ? htg[2] : htg[3];
+  assign b_sd    = b16 ? (a16 ? hsd[1] : hsd[2]) : (a16 ? hsd[2] : hsd[3]);   // (waits, to be A)
   assign b_lo_pt = a16 ? hpt[1] : hpt[2];
   assign b_hi_pt = a16 ? hpt[2] : hpt[3];
   assign b16     = (b_lo[1:0] != 2'b11);
@@ -406,7 +412,7 @@ module rv64_fetch
   assign b_lo_fl = (a16 ? hfl[1] : hfl[2]) != 2'd0;
   assign b_hi_fl = (a16 ? hfl[2] : hfl[3]) != 2'd0;
   assign b_ok    = a_ok && !a_ref && !a_flt_lo && !a_flt_hi && b_lo_v && !b_lo_fl &&
-                   (!a_pt || b_lo_tg) && (b16 || (b_hi_v && !b_hi_tg && !b_hi_fl));
+                   (!a_pt || b_lo_tg) && !b_sd && (b16 || (b_hi_v && !b_hi_tg && !b_hi_fl));
   assign b_len   = b16 ? 3'd1 : 3'd2;
   assign bi_pt   = b_lo_pt || (!b16 && b_hi_pt);
   assign b_pthi  = !b16 && !b_lo_pt && b_hi_pt;
@@ -464,7 +470,7 @@ module rv64_fetch
   if (SLOTS == 3) begin : g_c
     logic        e2, e3, c16, c_ok, c_pt, c_stray;
     logic [15:0] c_lo, c_hi;
-    logic        lo_v, hi_v, lo_tg, hi_tg, lo_pt, hi_pt, lo_fl, hi_fl;
+    logic        lo_v, hi_v, lo_tg, hi_tg, lo_pt, hi_pt, lo_fl, hi_fl, c_sd;
     logic [2:0]  c_end;
     logic [31:0] xc;
     logic [OW-1:0] c_off;
@@ -481,12 +487,13 @@ module rv64_fetch
     assign hi_pt = e2 ? hpt[3] : e3 ? hpt[4] : hpt[5];
     assign lo_fl = (e2 ? hfl[2] : e3 ? hfl[3] : hfl[4]) != 2'd0;
     assign hi_fl = (e2 ? hfl[3] : e3 ? hfl[4] : hfl[5]) != 2'd0;
+    assign c_sd  = c16 ? (e2 ? hsd[2] : e3 ? hsd[3] : hsd[4]) : (e2 ? hsd[3] : e3 ? hsd[4] : hsd[5]);
     assign c_off = e2 ? hoff[2] : e3 ? hoff[3] : hoff[4];
     assign gc    = e2 ? hgr[2]  : e3 ? hgr[3]  : hgr[4];
     assign gc1   = e2 ? hgr[3]  : e3 ? hgr[4]  : hgr[5];
     assign gct   = lo_pt ? gc : gc1;
     assign c16     = (c_lo[1:0] != 2'b11);
-    assign c_ok    = b_ok && lo_v && !lo_fl && (!bi_pt || lo_tg) && (c16 || (hi_v && !hi_tg && !hi_fl));
+    assign c_ok    = b_ok && lo_v && !lo_fl && (!bi_pt || lo_tg) && !c_sd && (c16 || (hi_v && !hi_tg && !hi_fl));
     assign c_pt    = lo_pt || (!c16 && hi_pt);
     assign c_end   = b_end + (c16 ? 3'd1 : 3'd2);
     assign c_stray = c_pt && hv[c_end] && !htg[c_end];
@@ -547,6 +554,7 @@ module rv64_fetch
       pb_grp       <= '0;
       pb_pt        <= '0;
       pb_tgt       <= '0;
+      pb_sd        <= '0;
       pb_flt       <= '0;
     end else if (redirect) begin
       after_taken <= 1'b0;
@@ -567,6 +575,7 @@ module rv64_fetch
           pb_off[i]   <= w_o[i];
           pb_grp[i]   <= grp;
           pb_pt[i]    <= !fpush && taken && (w_o[i] == bp_off);
+          pb_sd[i]    <= !fpush && straddle && (w_o[i] == bp_off);
           pb_tgt[i]   <= (w_k[i] == '0) && after_taken;
           pb_flt[i]   <= f_fault;
         end

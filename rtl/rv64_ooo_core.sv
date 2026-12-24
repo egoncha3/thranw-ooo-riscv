@@ -451,7 +451,7 @@ module rv64_ooo_core
   // Dispatch: what goes this cycle
   // ===========================================================================
   logic [1:0]  iq_space;
-  logic [RW:0]  rob_free, preg_free;
+  logic [RW:0]  rob_free;
   logic [SW:0] sq_free, sq_tail;
   logic        sy_v;                             // a system instruction is in flight
   logic        ck_free_v;
@@ -471,21 +471,19 @@ module rv64_ooo_core
   assign fire = room & {W{!redirect}};
   // Each only together with those before it, a system instruction alone. One checkpoint
   // per cycle. `u_*`: what it and those before it take
-  logic [W-1:0][1:0] u_rd, u_st;
+  // (physical registers can't run out before the ROB does: `rv64_ooo_rename`)
+  logic [W-1:0][1:0] u_st;
   logic [W-1:0]      u_cf2;                      // a second branch or jump
   for (genvar g = 0; g < W; g++) begin : g_room
     logic ok;
     assign ok = (rob_free > (RW+1)'(g)) && (d_sys[g] || iq_space > 2'(g)) &&
-                (!d_rdwe[g] || preg_free >= (RW+1)'(u_rd[g])) &&
                 (!d_st[g]   || sq_free >= (SW+1)'(u_st[g])) &&
                 (!d_cf[g]   || (ck_free_v && !u_cf2[g]));
     if (g == 0) begin : g_first
-      assign u_rd[g]  = {1'b0, d_rdwe[g]};
       assign u_st[g]  = {1'b0, d_st[g]};
       assign u_cf2[g] = 1'b0;
       assign room[g]  = q_valid[g] && !sy_v && ok;
     end else begin : g_next
-      assign u_rd[g]  = u_rd[g-1] + {1'b0, d_rdwe[g]};
       assign u_st[g]  = u_st[g-1] + {1'b0, d_st[g]};
       assign u_cf2[g] = d_cf[g] && (d_cf[g-1:0] != '0);
       assign room[g]  = room[g-1] && q_valid[g] && !d_sys[0] && !d_sys[g] && ok;
@@ -558,7 +556,6 @@ module rv64_ooo_core
     .rd_p     (d_new),
     .old_p    (d_old),
     .src_dep  (dep),
-    .free_cnt (preg_free),
     .ck_save  (ck_save),
     .ck_slot  (ck_slot),
     .ck_id    (ck_free),
@@ -1460,7 +1457,7 @@ module rv64_ooo_core
     logic          ok;
     logic [RW-1:0] n;
     assign n  = hw[g];
-    assign ok = hw_v[g] && rb_done[n] && !rb_sys[n] && !(ex_v && ex_rob == n) && !rb_rp[n];
+    assign ok = hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];   // (system instructions are never `rb_done`)
     if (g == 0) begin : g_0
       assign c_ok[g]   = ok && !irq_take && !fa_pend;
       assign commit[g] = c_ok[g] || sy_commit;

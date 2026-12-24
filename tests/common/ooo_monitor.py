@@ -100,8 +100,9 @@ async def monitor(dut, seen: Counter) -> None:
         # ---------------------------------------------------- check the state
         assert fields(i(rn.arat), pw, n_arch) == arat, "architectural rename table"
         assert fields(i(rn.rat), pw, n_arch) == rat, "rename table"
-        ring, free = fields(i(rn.ring), pw, n_rob), i(rn.free_cnt)
-        head = i(rn.head)
+        ring, head = fields(i(rn.ring), pw, n_rob), i(rn.head)
+        free = n_rob - (head - i(rn.chead)) % (2 * n_rob)
+        assert free >= n_rob - len(rob), "registers run out before the ROB does (dispatch counts on it)"
         frees = [ring[(head + k) % n_rob] for k in range(free)]
         live = arat + [e[3] for e in rob if e[1]]
         assert sorted(frees + live) == list(range(n_phys)), "a physical register is lost or in two places"

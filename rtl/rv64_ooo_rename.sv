@@ -36,7 +36,6 @@ module rv64_ooo_rename #(
   output logic [W-1:0][PW-1:0] rd_p,                  // new register
   output logic [W-1:0][PW-1:0] old_p,                 // the one it replaces
   output logic [W-1:0][2:0]  src_dep,            // {rs3, rs2, rs1} is the result of an earlier slot
-  output logic [RW:0]      free_cnt,
 
   // Save a checkpoint after slot ck_slot's rename
   input  logic          ck_save,
@@ -64,7 +63,6 @@ module rv64_ooo_rename #(
   logic [NA*PW-1:0] ck_rat  [RCK];
   logic [RW:0]       ck_head [RCK];
 
-  assign free_cnt = (RW+1)'(ROB) - (head - chead);
 
   // ---------------------------------------------------------------- lookup
   // For reading, entries padded to a power of two: an index into 6- or 7-bit ones would be
