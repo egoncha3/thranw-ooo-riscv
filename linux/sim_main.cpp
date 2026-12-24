@@ -1,7 +1,8 @@
 // sim_main.cpp - runs rv64_soc as a computer: UART on the terminal, no test bench
 //
-//   Vsoc +hex=image.hex [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+quiet]
+//   Vsoc +hex=image.hex [+max=CYCLES] [+type=TEXT] [+after=PROMPT] [+quiet] [+trace=FILE]
 //
+// +trace writes the committed control flow for scripts/bpmodel (format: struct Rec there).
 // Ends when the program writes TOHOST, after +max cycles, or when nothing has
 // committed for 200000 cycles (a hang; prints the last instructions).
 // +type is typed on the UART (\n for enter) each time +after has been printed.
@@ -20,6 +21,45 @@ static std::string arg(const char* name, const char* dflt) {
     return *m ? std::string(m + 1 + strlen(name)) : std::string(dflt);
 }
 
+// Committed control flow, one record per branch, jump, and any other point where fetch starts again
+// (traps, xRET, fences that refetch). "next" is where the program went on, from the next commit or trap.
+class Trace {
+#pragma pack(push, 1)
+    struct Rec { uint64_t pc, next; uint8_t kind, len, rd, rs1; uint32_t insts; } r = {};
+#pragma pack(pop)
+    FILE* f = nullptr; bool open = false; uint32_t n = 0;
+    void close(uint64_t next) {                             // the instruction before went on at `next`
+        if (open && (r.kind != 8 || next != r.pc + r.len || refetch)) { r.next = next; fwrite(&r, sizeof r, 1, f); }
+        open = false;
+    }
+    bool refetch = false;
+public:
+    void start(const std::string& name) { if (!name.empty() && !(f = fopen(name.c_str(), "wb"))) { perror(name.c_str()); exit(1); } }
+    ~Trace() { if (f) fclose(f); }
+    void commit(uint64_t pc, uint32_t inst) {
+        if (!f) return;
+        close(pc);
+        unsigned op = inst & 0x7f, f3 = inst >> 13 & 7, crs = inst >> 7 & 31;
+        r = {pc, 0, 8, uint8_t((inst & 3) == 3 ? 4 : 2), 0, 0, ++n}; open = true;
+        refetch = inst == 0x0000100f || (inst & 0xfe007fff) == 0x12000073                       // FENCE.I, SFENCE.VMA
+               || (op == 0x73 && inst >> 20 == 0x180 && (inst >> 12 & 3));                      // satp
+        if (r.len == 4) {
+            if (op == 0x63) r.kind = 0;
+            if (op == 0x6f || op == 0x67) { r.kind = op == 0x6f ? 1 : 2; r.rd = crs; r.rs1 = op == 0x67 ? inst >> 15 & 31 : 0; }
+        } else if ((inst & 3) == 1) {
+            if (f3 >= 6) r.kind = 0;                                                            // C.BEQZ, C.BNEZ
+            if (f3 == 5) r.kind = 1;                                                            // C.J
+        } else if ((inst & 3) == 2 && f3 == 4 && !(inst & 0x7c) && crs) {                       // C.JR, C.JALR
+            r.kind = 2; r.rd = inst >> 12 & 1; r.rs1 = crs;
+        }
+    }
+    void trap(uint64_t epc) {                               // (the handler's first commit closes this one)
+        if (!f) return;
+        close(epc);
+        r = {epc, 0, 8, 0, 0, 0, n}; open = true; refetch = true;
+    }
+};
+
 static volatile sig_atomic_t poke = 0;       // kill -USR1: print the cycle count and the last PCs
 
 int main(int argc, char** argv) {
@@ -37,6 +77,7 @@ int main(int argc, char** argv) {
     auto t0 = std::chrono::steady_clock::now();
     const char* why = "cycle limit";
 
+    Trace trace; trace.start(arg("trace=", ""));
     signal(SIGUSR1, [](int) { poke = 1; });
     top->clk = 0; top->rst_n = 0; top->ext_irq = 0; top->uart_rx_valid = 0;
     for (int i = 0; i < 10; i++) { top->clk ^= 1; top->eval(); }
@@ -50,8 +91,9 @@ int main(int argc, char** argv) {
         }
         top->eval();
         top->clk = 1; top->eval(); cyc++;
-        if (top->retire_valid) { insts++; last = cyc; hist[h++ & 15] = top->retire_pc; }
-        if (top->retire_valid1) insts++;
+        if (top->retire_valid) { insts++; last = cyc; hist[h++ & 15] = top->retire_pc; trace.commit(top->retire_pc, top->retire_inst); }
+        if (top->retire_valid1) { insts++; trace.commit(top->retire_pc1, top->retire_inst1); }
+        if (top->trap_valid) trace.trap(top->trap_pc);
         traps += top->trap_valid; miss += top->bp_mispredict;
         if (poke) {
             poke = 0; fprintf(stderr, "\n[cycle %llu, %llu instructions, time %llu]", (unsigned long long)cyc, (unsigned long long)insts, (unsigned long long)(cyc - last));
