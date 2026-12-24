@@ -129,7 +129,7 @@ async def monitor(dut, seen: Counter) -> None:
                 (core.ex0_pc, core.ex0_ck)
             ck = i(ck)
             seen["redirect lane 1" if one else "redirect lane 0"] += 1
-            if one and g.groups[ck][1] != g.groups[i(core.ex0_ck)][1]:
+            if one and g.groups[ck][1][:3] != g.groups[i(core.ex0_ck)][1][:3]:   # (another state to go back to)
                 seen["lane 1 in another group"] += 1
             jump = None
             if not one and i(core.mispredict0):

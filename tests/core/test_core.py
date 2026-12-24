@@ -2396,8 +2396,8 @@ def test_predictor_checkpoints(kind):
     if kind == "ras":
         res = check_vs_iss(name, programs.wrap(_wrong_path_return_program(True)), bp_check=True)
     elif kind == "lane1_groups":
-        # The stale lane-1 instruction (5:) is in the next fetch group, behind
-        # a known not-taken branch: it has its own checkpoint and history. The
+        # The stale lane-1 instruction (5:) is the target of a taken branch in lane 0, so
+        # in the next fetch group: it has its own checkpoint and history. The
         # divide holds the branch back until both can issue together.
         res = check_vs_iss(name, programs.wrap("""
         .option push
@@ -2407,8 +2407,10 @@ def test_predictor_checkpoints(kind):
         .align 3
 3:      addi x17, x5, -20
         seqz x17, x17
-4:      divu x14, x17, x18
-        bnez x14, 6f            # taken the first time only
+4:      divu x14, x5, x18
+        bnez x14, 5f            # always taken
+        addi x6, x6, 1
+        .balign 8
 5:      j    6f                 # patched to an addi later
         addi x6, x6, 1
 6:      addi x5, x5, -1
