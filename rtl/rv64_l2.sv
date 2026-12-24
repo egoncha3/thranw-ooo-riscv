@@ -24,8 +24,10 @@
 //                 write-back queue if it is dirty
 //   whole line written, miss    replaces a line without reading memory
 //   part of a line written, miss    the line is fetched, then the write tried again
-//   prefetch      a read that misses also fetches the other half of its 64 bytes (PREFETCH).
-//                 A read that finds its line on its way as a prefetch takes it over
+//   prefetch      a read that misses also fetches the next PREFETCH lines, and the first read
+//                 of a prefetched line the one PREFETCH further on, within 4 KiB. (A tag bit
+//                 says "prefetched, not read yet".) A read that finds its line on its way as a
+//                 prefetch takes it over. What can't start at once is forgotten
 // Can't be done now: the line is on its way in or out, no free MSHR, write-back queue full,
 // the way to replace is itself being filled, or (reads) the line is in the write queue.
 //
@@ -35,7 +37,7 @@ module rv64_l2 #(
   parameter int KB       = 256,
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
-  parameter bit PREFETCH = 1'b1
+  parameter int PREFETCH = 2                     // lines ahead (0..3; 0: none)
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -105,17 +107,17 @@ module rv64_l2 #(
   localparam logic [1:0] READ = 2'd0, WRITE = 2'd1, FETCH = 2'd2;
 
   // ============================================================ block RAMs
-  // Tags: {valid, dirty, tag} per way. Data: {set, beat}. One read and one write port each;
+  // Tags: {prefetched, valid, dirty, tag} per way. Data: {set, beat}. One read and one write port each;
   // the pseudo-LRU tree of a set is stored alike.
   logic [IW-1:0]           rd_idx;               // read address ...
   logic [1:0]              rd_beat;
   logic                    rd_first;             // ... of a new operation: tags too
-  logic [WAYS*(TW+2)-1:0]  tag_q;
+  logic [WAYS*(TW+3)-1:0]  tag_q;
   logic [WAYS*64-1:0]      data_q;
   logic [WAYS-2:0]         lru_q;
   logic [WAYS-1:0]         tw_en;
   logic [IW-1:0]           tw_idx;
-  logic [TW+1:0]           tw_data;
+  logic [TW+2:0]           tw_data;
   logic                    lw_en;
   logic [WAYS-2:0]         lw_data;
   logic [WAYS-1:0]         dw_en;
@@ -124,9 +126,9 @@ module rv64_l2 #(
   logic [63:0]             dw_data;
 
   for (genvar w = 0; w < WAYS; w++) begin : g_way
-    logic [TW+1:0] tags [SETS];
+    logic [TW+2:0] tags [SETS];
     logic [63:0]   data [SETS*4];
-    logic [TW+1:0] tq;
+    logic [TW+2:0] tq;
     logic [63:0]   dq;
     always_ff @(posedge clk) begin
       if (rd_first) tq <= tags[rd_idx];
@@ -137,7 +139,7 @@ module rv64_l2 #(
       for (int b = 0; b < 8; b++)
         if (dw_en[w] && dw_be[b]) data[dw_addr][8*b +: 8] <= dw_data[8*b +: 8];
     end
-    assign tag_q[w*(TW+2) +: TW+2] = tq;
+    assign tag_q[w*(TW+3) +: TW+3] = tq;
     assign data_q[w*64 +: 64]      = dq;
   end
 
@@ -224,8 +226,11 @@ module rv64_l2 #(
   logic [1:0]  st_kind;
   logic [26:0] st_line;
   logic [1:0]  st_off;
-  logic        pf_v;                             // a line to prefetch
-  logic [26:0] pf_line;
+  // Lines to prefetch: two jobs of `n` lines each, from `line` on
+  logic [1:0]  pf_n0, pf_n1;
+  logic [26:0] pf_line, pf_line1;
+  logic        pf_v;
+  assign pf_v = pf_n0 != 2'd0;
   logic [3:0]  of_n;                             // output queue: beats in it
   logic [2:0]  late;                             // a beat from memory has waited this long
   logic [2:0]  wq_have;                          // complete writes
@@ -264,11 +269,12 @@ module rv64_l2 #(
   logic             op_full;                     // a write of the whole line
   logic             go_hit, go_miss, go_join;
   logic             go_evict;
+  logic             was_pf, first_use;           // the line was prefetched; and this is its first read
   assign dec     = op_v && ph == 2'd1;
   assign op_full = op_kind == WRITE && wq_be[wq_ap[1:0]] == 32'hFFFF_FFFF;
 
   for (genvar w = 0; w < WAYS; w++) begin : g_hit
-    assign hit_w[w] = tag_q[w*(TW+2) + TW+1] && tag_q[w*(TW+2) +: TW] == op_line[26:IW];
+    assign hit_w[w] = tag_q[w*(TW+3) + TW+1] && tag_q[w*(TW+3) +: TW] == op_line[26:IW];
     assign vic_w[w] = vic == WW'(w);
   end
   if (WAYS == 8) begin : g_vic8                  // the tree: 0 top, 1 2 halves, 3..6 quarters; 1: upper one next
@@ -285,8 +291,8 @@ module rv64_l2 #(
     vic_dirty = 1'b0;
     vic_tag   = '0;
     for (int w = 0; w < WAYS; w++) if (vic_w[w]) begin
-      vic_dirty = tag_q[w*(TW+2) + TW] && tag_q[w*(TW+2) + TW+1];
-      vic_tag   = vic_tag | tag_q[w*(TW+2) +: TW];
+      vic_dirty = tag_q[w*(TW+3) + TW] && tag_q[w*(TW+3) + TW+1];
+      vic_tag   = vic_tag | tag_q[w*(TW+3) +: TW];
     end
   end
 
@@ -315,6 +321,23 @@ module rv64_l2 #(
   assign go_join  = take && op_kind == READ && (ms_same & ~ms_dem & ~ms_begun) != '0;
   assign go_evict = go_miss && vic_dirty;
   assign use_w    = hit ? hit_w : vic_w;
+  always_comb begin
+    was_pf = 1'b0;
+    for (int w = 0; w < WAYS; w++) if (hit_w[w]) was_pf = tag_q[w*(TW+3) + TW+2];
+  end
+  assign first_use = (go_hit || go_join) && op_kind == READ && was_pf;
+
+  // What to prefetch: from which line on, how many (up to the end of the 4 KiB)
+  logic [6:0]  pa_at, pa_max;
+  logic [1:0]  pa_n;
+  always_comb begin
+    pa_at  = op_line[6:0] + (first_use ? 7'(PREFETCH) : 7'd1);
+    pa_max = 7'd127 - op_line[6:0];              // lines after this one
+    pa_n   = 2'd0;
+    if (first_use)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'd1 : 2'd0;
+    else if (go_miss && op_kind == READ) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'(PREFETCH) : pa_max[1:0];
+    if (PREFETCH == 0) pa_n = 2'd0;
+  end
 
   logic go_read, go_write, go_fetch, retry;
   assign go_read  = go_hit && op_kind == READ;
@@ -358,7 +381,7 @@ module rv64_l2 #(
   logic [26:0]     line_q;                       // of the operation whose beats these are
   logic [31:0]     be_now;
   assign be_now  = wq_be[wq_ap[1:0]];
-  assign wr_done = b_write && b_n == 2'd3;       // (its last beat is being read from the queue)
+  assign wr_done = b_write_q && b_last_q;        // (its last beat is being read from the queue)
 
   // ================================================= beats from the memory
   // A beat goes into the RAM, and out if somebody waits for it, in the same cycle: when neither the
@@ -406,7 +429,7 @@ module rv64_l2 #(
   // Written in ph 2: the new line, or that this one is dirty now. The LRU tree points away from the way
   logic            t_tag, t_lru;
   logic [WAYS-1:0] t_way;
-  logic            t_dirty;
+  logic            t_dirty, t_pf;
   logic [WAYS-2:0] t_tree, tree_n;
   logic [IW-1:0]   init_idx;
   if (WAYS == 8) begin : g_tree8
@@ -424,7 +447,7 @@ module rv64_l2 #(
   end
   assign tw_en   = init ? '1 : t_way & {WAYS{t_tag}};
   assign tw_idx  = init ? init_idx : line_q[IW-1:0];
-  assign tw_data = init ? '0 : {1'b1, t_dirty, line_q[26:IW]};
+  assign tw_data = init ? '0 : {t_pf, 1'b1, t_dirty, line_q[26:IW]};
   assign lw_en   = init || t_lru;
   assign lw_data = init ? '0 : t_tree;
 
@@ -462,14 +485,14 @@ module rv64_l2 #(
       b_last_q <= 1'b0;
       way_q    <= '0;
       b_read_q <= 1'b0;  b_evict_q <= 1'b0;  b_write_q <= 1'b0;
-      t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_tree <= '0;
+      t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_pf <= 1'b0;  t_tree <= '0;
       wr_v     <= 1'b0;  wr_way <= '0;  wr_addr <= '0;  wr_be <= '0;  wr_data <= '0;
       rq_n     <= '0;  rq_v <= '0;  rq_w <= '0;
       wq_aw    <= '0;  wq_w <= '0;  wq_ap <= '0;  wq_b <= '0;  wq_beat <= '0;
       wq_wait  <= 1'b0;  w_first <= 1'b0;
       eq_a     <= '0;  eq_f <= '0;  eq_aw <= '0;  eq_w <= '0;  eq_b <= '0;  eq_beat <= '0;
       ms_v     <= '0;  ms_sent <= '0;  ms_dem <= '0;
-      pf_v     <= 1'b0;  pf_line <= '0;
+      pf_n0    <= '0;  pf_n1 <= '0;  pf_line <= '0;  pf_line1 <= '0;
       fr_v     <= 1'b0;  fr_ms <= '0;  fr_data <= '0;  late <= '0;
       of_n     <= '0;  of_rd <= '0;  of_wr <= '0;  turn <= 1'b0;
       s_rvalid <= 1'b0;  s_rid <= '0;  s_rdata <= '0;  s_rlast <= 1'b0;
@@ -492,20 +515,28 @@ module rv64_l2 #(
         op_kind <= st_kind;  op_line <= st_line;  op_off <= st_off;
         op_len  <= rq_len[rq_sel];  op_id <= rq_id[rq_sel];  op_src <= rq_sel;
         line_q  <= st_line;  off_q <= st_off;  len_q <= rq_len[rq_sel];  id_q <= rq_id[rq_sel];
-        if (st_kind == FETCH) pf_v <= 1'b0;
       end else if (ph != 2'd0) begin
         ph <= ph + 2'd1;
       end else begin
         op_v <= 1'b0;
       end
       b_last_q <= ph == 2'd3;
+      // --- what to prefetch: the job under way, and one more. A third replaces the second
+      if (pa_n != 2'd0) begin
+        if (pf_v) begin pf_n1 <= pa_n;  pf_line1 <= {op_line[26:7], pa_at}; end
+        else      begin pf_n0 <= pa_n;  pf_line  <= {op_line[26:7], pa_at}; end
+      end else if (start && st_kind == FETCH) begin
+        if (pf_n0 == 2'd1) begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end
+        else               begin pf_n0 <= pf_n0 - 2'd1;  pf_line[6:0] <= pf_line[6:0] + 7'd1; end
+      end
       if (dec) begin
         way_q <= use_w;  b_read_q <= go_read;  b_evict_q <= go_evict;  b_write_q <= go_write;
       end
-      t_tag   <= go_miss || go_write;
+      t_tag   <= go_miss || go_write || first_use;   // (a prefetched line isn't dirty before its first use)
       t_lru   <= go_miss || (go_hit && op_kind != FETCH);
       t_way   <= use_w;
       t_dirty <= go_write;
+      t_pf    <= op_kind == FETCH;
       t_tree  <= tree_n;
       if (go_evict) begin
         eq_line[eq_a[1:0]] <= {vic_tag, op_line[IW-1:0]};
@@ -569,7 +600,6 @@ module rv64_l2 #(
         ms_id[ms_free]   <= op_id;
         ms_off[ms_free]  <= op_off;
         ms_len[ms_free]  <= op_len;
-        if (op_kind == READ && PREFETCH) begin pf_v <= 1'b1; pf_line <= op_line ^ 27'd1; end
       end
       for (int k = 0; k < MSHRS; k++) if (go_join && ms_same[k]) begin
         ms_dem[k] <= 1'b1;  ms_id[k] <= op_id;  ms_off[k] <= op_off;  ms_len[k] <= op_len;

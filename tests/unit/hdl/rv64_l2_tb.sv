@@ -4,7 +4,7 @@
 module rv64_l2_tb #(
   parameter int L2_KB   = 4,
   parameter int L2_WAYS = 4,
-  parameter int L2_PF   = 1
+  parameter int L2_PF   = 2
 )(
   input  logic              clk,
   input  logic              rst_n,
@@ -56,7 +56,7 @@ module rv64_l2_tb #(
   );
 
   if (L2_KB != 0) begin : g_l2
-    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .PREFETCH (L2_PF != 0)) u_l2 (
+    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .PREFETCH (L2_PF)) u_l2 (
       .clk (clk), .rst_n (rst_n),
       .s_awaddr (x_awaddr), .s_awlen (x_awlen), .s_awvalid (x_awvalid), .s_awready (x_awready),
       .s_wdata (x_wdata), .s_wstrb (x_wstrb), .s_wlast (x_wlast), .s_wvalid (x_wvalid), .s_wready (x_wready),

@@ -9,7 +9,8 @@ from cocotb.triggers import ReadOnly, RisingEdge
 
 READ, WRITE, FETCH = 0, 1, 2
 CASES = ["read hit", "write hit", "read miss", "whole line written without reading it", "part of a line written: line fetched first",
-         "dirty victim", "prefetch starts", "prefetch: line already there", "prefetch dropped", "read takes over a prefetch",
+         "dirty victim", "prefetch starts", "prefetch: line already there", "prefetch dropped", "first read of a prefetched line",
+         "prefetch stops at the end of 4 KiB", "a second prefetch job waits", "read takes over a prefetch",
          "read waits for a line on its way", "read waits for a write to its line", "miss waits for the write-back of its line",
          "miss waits: write-back queue full", "miss waits: no free MSHR", "miss waits: way being filled", "write waits",
          "younger read goes first", "hit under a miss", "several misses in flight", "output queue used", "beat of a miss waits for a hit",
@@ -22,6 +23,7 @@ async def monitor(dut, u, seen: Counter) -> None:
         return int(h.value)
 
     ways = len(u.hit_w)
+    unread: set[int] = set()                      # prefetched lines that nobody has read yet
     while True:
         await RisingEdge(dut.clk)
         await ReadOnly()
@@ -50,7 +52,31 @@ async def monitor(dut, u, seen: Counter) -> None:
         assert not coming or h, "a line on its way has no tag"
         assert bin(i(u.ms_same)).count("1") <= 1, "a line is fetched twice"
         go_hit, go_miss = i(u.go_hit), i(u.go_miss)
+        victims = [i(u.tag_q) >> k * (len(u.tag_q) // ways) for k in range(ways)]
+        dirty = victims[i(u.vic)] >> len(u.vic_tag) & 1
+        assert bool(i(u.go_evict)) == bool(go_miss and dirty), "written back without need, or not at all"
         part = kind == READ and i(u.op_len) != 3
+        first = i(u.first_use)
+        seen["first read of a prefetched line"] += first
+        line = i(u.op_line)
+        if (go_hit or i(u.go_join)) and kind == READ:
+            assert bool(first) == (line in unread), f"line {32 * line:#x}: first read of a prefetched line? {first}"
+        if go_miss and kind == FETCH:
+            unread.add(line)
+        elif go_hit and kind != FETCH or go_miss or i(u.go_join):
+            unread.discard(line)
+        ahead = u.PREFETCH.value.to_unsigned()
+        if kind == READ and ahead and (first or go_miss):
+            line = i(u.op_line) % 128                         # (128 lines are 4 KiB)
+            want = [line + ahead] if first else [line + k for k in range(1, ahead + 1)]
+            inside = [x for x in want if x < 128]
+            n, at = i(u.pa_n), i(u.pa_at)
+            assert [at + k for k in range(n)] == inside, f"line {line}, first use {first}: prefetches {n} from {at}"
+            seen["prefetch stops at the end of 4 KiB"] += len(inside) < len(want)
+            seen["a second prefetch job waits"] += i(u.pf_v) and n > 0
+        else:
+            assert not i(u.pa_n)
+        assert not (first and i(u.vic_dirty) and h & i(u.vic_w)), "a prefetched line is dirty before it is used"
         seen["dirty victim"] += i(u.go_evict)
         if kind == READ:
             seen["read hit"] += go_hit
@@ -64,6 +90,7 @@ async def monitor(dut, u, seen: Counter) -> None:
         elif kind == WRITE:
             seen["write hit"] += go_hit
             seen["whole line written without reading it"] += go_miss and i(u.op_full)
+            seen["whole line written while all MSHRs are taken"] += go_miss and i(u.op_full) and i(u.ms_full)
             seen["part of a line written: line fetched first"] += go_miss and not i(u.op_full)
             seen["write waits"] += i(u.retry) and not go_miss
         else:

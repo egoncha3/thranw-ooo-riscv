@@ -194,7 +194,9 @@ async def l2_random(dut):
               dict(base, write=.8, whole=1, send=1, near=.1), dict(base, read=.15, write=.05), dict(base, read=.9, write=.1, near=.8, send=1, take=1),
               dict(base, read=.03, write=.5, whole=0),
               dict(base, read=.9, write=.1, near=0, send=1, take=1, sets=1, more=12),        # misses, all in one set
-              dict(base, read=.3, write=.3, near=.6, send=1, take=1, more=12)]               # misses in pairs
+              dict(base, read=.9, write=.9, whole=1, near=.1, send=1, take=1, more=8),       # both, as fast as it goes
+              dict(base, read=.3, write=.2, near=.8, end=1),
+              dict(base, read=.3, write=.3, near=.6, send=1, take=1, more=12)]              # misses in pairs
     n = int(os.environ.get("N_L2", "1200"))
     seed = int(os.environ.get("L2_SEED", "0"))
     rng = random.Random(seed)
@@ -202,8 +204,10 @@ async def l2_random(dut):
     for k, p in enumerate(phases):
         # three sets and their neighbours, more lines in each than there are ways
         at = rng.sample(range(sets // 2), min(p.get("sets", 3), sets // 2))
+        if p.get("end"):
+            at = [sets // 2 - 1]                  # up to the end of a 4 KiB page
         lines = [0x8000_0000 + 32 * (2 * x + y + sets * t) for x in at for y in range(p.get("sets", 2))
-                 for t in range(i(dut.L2_WAYS) + p.get("more", 3))]
+                 for t in range(p.get("end", 0) and 128 // sets - 4, i(dut.L2_WAYS) + p.get("more", 3) + (p.get("end", 0) and 128 // sets))]
         used |= set(lines)
         masters = [Master(q, random.Random(seed * 100 + 10 * k + q), model, lines,
                           p if q == 0 else dict(p, read=p["read"] / 4, write=p["write"] / 4)) for q in (0, 1)]
@@ -269,3 +273,24 @@ async def l2_timing(dut):
     assert one == [3, 4, 5, 6], one
     assert warm == list(range(3, 35)), warm
     assert cold[0] == 30 + 7, cold
+
+
+@cocotb.test()
+async def l2_write_beside_misses(dut):
+    """With every MSHR taken, a whole line can still be written: it needs none. (Memory 30 cycles away.)"""
+    await reset(dut)
+    seen, model, s, done = Counter(), Model(), {"last": (0, 0)}, Counter()
+    cocotb.start_soon(l2_monitor.monitor(dut, dut.g_l2.u_l2, seen))
+    p = dict(read=0, write=0, whole=1, near=0, send=1, take=1)
+    m, other = Master(0, random.Random(1), model, [0], p), Master(1, random.Random(1), model, [0], p)
+    reads = [(rid, 0x8000_0000 + 32 * k, 3) for k, rid in enumerate(IDS[0][:8])]
+    wrote = False
+    for _ in range(600):
+        if m.ar is None and reads:
+            m.ar = reads.pop(0)
+        if not reads and m.ar is None and not wrote:
+            wrote = True
+            m.todo += [[0x8000_0400 + 32 * k, [(m.rng.getrandbits(64), FULL) for _ in range(4)]] for k in range(4)]
+        await step(dut, [m, other], model, s, done)
+    assert m.idle() and wrote and done["reads"] == 8
+    assert seen["whole line written while all MSHRs are taken"], dict(seen)

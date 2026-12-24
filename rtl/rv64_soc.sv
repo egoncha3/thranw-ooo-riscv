@@ -32,7 +32,7 @@ module rv64_soc #(
   parameter int          ROB            = 32,       // its reorder buffer entries
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
-  parameter int          L2_PF          = 1         // ... does it prefetch?
+  parameter int          L2_PF          = 2         // ... lines it prefetches ahead
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -310,7 +310,7 @@ module rv64_soc #(
   );
 
   if (L2_KB != 0) begin : g_l2
-    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .PREFETCH (L2_PF != 0)) u_l2 (
+    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .PREFETCH (L2_PF)) u_l2 (
       .clk (clk), .rst_n (rst_n),
       .s_awaddr (x_awaddr), .s_awlen (x_awlen), .s_awvalid (x_awvalid), .s_awready (x_awready),
       .s_wdata (x_wdata), .s_wstrb (x_wstrb), .s_wlast (x_wlast), .s_wvalid (x_wvalid), .s_wready (x_wready),

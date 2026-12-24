@@ -5,8 +5,8 @@ MUL_LATENCY=2 (default) or 1 selects the core's multiplier configuration.
 FPU=0 builds the cores without F and D.
 IC_KB= / DC_KB= (4, 8 or 16; default 16) set the cache sizes, IC_PF= the lines the I$ prefetches
 ahead (default 2, 0: none). 4 KiB caches evict and refill much more often.
-L2_KB= (default 0: none) puts a second-level cache in front of the RAM, L2_WAYS=4 or 8, L2_PF=0 without
-its prefetch. L2_KB=4 is smaller than the first-level caches: it evicts all the time.
+L2_KB= (default 0: none) puts a second-level cache in front of the RAM, L2_WAYS=4 or 8, L2_PF= the lines
+it prefetches ahead (default 2). L2_KB=4 is smaller than the first-level caches: it evicts all the time.
 CORE=inorder (default) or ooo selects the core; ROB=32 (default) sets the
 out-of-order core's reorder buffer (16, 32, 64, ...).
 BP_CKPTS=16 (default; 32 for the out-of-order core), or a smaller power of two >= 4, sets the number of
@@ -41,7 +41,7 @@ BP_CKPTS = int(os.environ.get("BP_CKPTS", BP_CKPTS_DEFAULT))
 assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be inorder or ooo"
 ROB = int(os.environ.get("ROB", "32"))
 FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and D
-_CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 2, "IC_MSHRS": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 1}
+_CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 2, "IC_MSHRS": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 2}
 CACHES = {k: int(os.environ.get(k, v)) for k, v in _CACHES.items()}
 CACHES_TAG = "".join(f"_{k.lower()}{v}" for k, v in CACHES.items() if v != _CACHES[k])
 SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")

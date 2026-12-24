@@ -30,6 +30,7 @@ import os
 import random
 
 import bp_monitor
+import l2_monitor
 import mem_monitor
 import ooo_debug
 import ooo_monitor
@@ -108,6 +109,8 @@ async def run_program(dut):
         cocotb.start_soon(mem_monitor.icache(dut, core.u_fetch, mem_seen))
         if not ooo:
             cocotb.start_soon(mem_monitor.monitor(dut, mem_seen))
+        if "g_l2" in {h._name for h in dut}:
+            cocotb.start_soon(l2_monitor.monitor(dut, dut.g_l2.u_l2, mem_seen))
 
     want_log = bool(case.get("commit_log"))
     commits: list[list[int]] = []
