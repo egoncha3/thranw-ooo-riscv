@@ -31,8 +31,10 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1187 | 83 |
-| Out-of-order | 1198 | 72 |
+| In-order | 1195 | 83 |
+| Out-of-order | 1206 | 72 |
+| In-order, `L2_KB=4` | 1187 | 91 |
+| Out-of-order, `L2_KB=4` | 1198 | 80 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -48,9 +50,12 @@ Verilator comes first on `PATH`.
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
   earlier versions. **Vivado: 130 MHz in order, 111 MHz out of order** (ZU7EV; `fpga/README.md`).
+- A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 256 KiB recommended) takes a quarter of the cycles off
+  Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
+  It has not run on Icarus either.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 600 injected bugs, all caught, each when its file last changed.
+- 651 injected bugs, all caught, each when its file last changed.
 
 ## Next steps, in the order I'd take them
 

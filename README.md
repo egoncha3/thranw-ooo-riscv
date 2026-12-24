@@ -44,7 +44,7 @@ MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
-make mutation          # inject 600 realistic bugs, check every one is caught
+make mutation          # inject 651 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -79,6 +79,7 @@ instruction is compared with the reference ISS (see Verification).
 | Test group | Tests | Result (both cores) |
 |---|---:|---|
 | Unit (ALU incl. W/B forms, both register files, decoder + imm gen, LSU, branch, mul, div, RVC expander exhaustive with and without FP, FPU, FP divide / square root, branch predictor, bus unit, UART and PLIC vs models) | 16 | pass |
+| Second-level cache: random traffic of two masters vs a model on six configurations; what a hit costs, reads right after writes, fairness | 7 | pass |
 | RVC reference model vs GNU toolchain (legality of all 49152 RV64C encodings with and without FP, expansion) | 3 | pass |
 | Directed programs (hazards, M, A, B, C, RV64 W ops, CSRs, traps, faults above 4 GiB, FENCE.I, caches, pairing, fetch groups) | 47 | pass |
 | Directed S/U + Sv39 programs (every bad-PTE kind, SUM/MXR, delegation, MPRV, SFENCE.VMA, straddling fetch fault, satp, counter gating, TW/TVM/TSR, PTEs written on a wrong path or just before a walk, stale predictions beside a TLB miss) | 17 | pass |
@@ -93,7 +94,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory corner cases (every one must occur), hit under miss, store misses | 4 | pass |
 | Timing checks (IPC, stalls, multiplier, divider, traps, predictor and its recovery, RVC fetch, instruction page walks) | 22 | pass |
 | Cache checks: capacity, replacement, prefetch | 5 | pass |
-| Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost | 29 | pass |
+| Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost; the copying device itself | 30 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers) | 7 | pass |
 | Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
@@ -107,7 +108,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 600/600 bugs caught (152 in the out-of-order modules) | |
+| Mutation check | 651/651 bugs caught (152 in the out-of-order modules) | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -189,6 +190,24 @@ The I$ made most of the difference: 64 misses per 1000 instructions with 4 KiB, 
 What is left, in order: 18% of the cycles nothing is fetched, 16% wait for a missed load, 8% the
 memory pipe stalls.
 
+With the **second-level cache** (`L2_KB`), and with a memory twice as slow:
+
+| | In-order | Out-of-order |
+|---|---:|---:|
+| none | 61.6 | 50.7 |
+| 128 KiB | 48.1 | 40.9 |
+| **256 KiB, 4-way** | **44.7** | **37.7** |
+| 512 KiB | 44.0 | 37.1 |
+| 256 KiB without its prefetch | | 39.8 |
+| a memory as fast as a hit in it (the limit) | 41.2 | 34.2 |
+| 60 cycles before each read: none | 86.8 | 71.7 |
+| 60 cycles: **256 KiB** | **48.6** | **41.2** |
+| 60 cycles: 512 KiB | 47.1 | 39.9 |
+
+That is 26 to 27% fewer cycles at 30 cycles of latency and 43 to 44% at 60. 256 KiB is the recommended size: twice as
+much gives another 2 to 3%. A hit that took one cycle more would cost 1.0% (out of order) and 1.3% (in order).
+CoreMark and the C kernels above, which fit into the first-level caches, take the same cycles with and without it.
+
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
 30 cycles before each read reaches the bus). "Before": 16 KiB caches, but one write-back at a time
 and a refill for a store only when it is its turn:
@@ -202,6 +221,13 @@ and a refill for a store only when it is its turn:
 | update | 42197 | 42234 | 14391 | 19709 |
 | histogram | 35082 | 35082 | 23833 | 23833 |
 | scatter | 31992 | 90814 | 26958 | 90428 |
+
+With 256 KiB of second-level cache, which holds all their data (so this shows what a hit is worth, not what a program gains):
+
+| | triad | copy | stride | chase | update | histogram | scatter |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| In-order | 18522 | 10808 | 13875 | 9829 | 17951 | 19222 | 17811 |
+| Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
 The kernels start with a clean D$. `triad` got 4% slower out of order: early refills for its stores
 take MSHRs that its loads could use.
@@ -664,7 +690,7 @@ the write-back of its own line, ...) and a test fails if any stops occurring.
 port through it, whole lines, parts and byte strobes, to lines that compete for the same
 sets, on the same unhelpful memory as everything else. A model knows every version of each doubleword: a read may
 return the one that was confirmed before the read was sent, or a newer one, never an older one
-than somebody has already seen. `tests/common/l2_monitor.py` counts 33 corner cases that must occur
+than somebody has already seen. `tests/common/l2_monitor.py` counts 34 corner cases that must occur
 and checks each decision. `L2_KB=4` runs every other test with a cache so small that it evicts all the time.
 
 **Out-of-order core.** `tests/common/ooo_monitor.py` is a shadow model of the
@@ -754,7 +780,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 600 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 651 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
