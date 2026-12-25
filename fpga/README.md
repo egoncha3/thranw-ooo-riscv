@@ -204,7 +204,8 @@ Without F and D, Yosys for the ECP5, no routing; ns are estimates of `paths.py`:
 
 **The rows "LUT" and "Longest path" say little about the L2's size.** The core is the same logic in both builds, and it is
 the core that got 8,000 LUTs smaller and 4.5 ns slower: flattened, a small change makes the synthesis choose differently everywhere. The paths
-that end in the L2 don't grow consistently, so 512 KiB should do for the board, but Vivado has to confirm it first (`timing.tcl top=board`).
+that end in the L2 don't grow consistently, so 512 KiB is the board's default. Vivado (ZU7EV,
+`top=board`, commit 89e2430): 126.8 MHz, 97,866 LUTs, 141 block RAMs; none of the reported slowest paths touches the L2.
 
 Of the new modules, out of order and counted alone: `rv64_ptw` with the second-level TLB 1,558 LUTs, 841 flip-flops, 64 LUT-RAM cells;
 `rv64_dpf` 190 LUTs, 206 flip-flops.
