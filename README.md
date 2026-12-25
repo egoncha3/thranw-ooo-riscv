@@ -263,6 +263,7 @@ The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 3
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
 
 **All of it together with the three-wide core**, out of order, the same measurement: 49.93 (three wide alone) -> **42.96** million cycles, IPC 1.05.
+With a second memory port for store addresses: **41.83**, IPC 1.08.
 
 There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
 first-level caches and run without translation: within 0.4% of the cycles they took before.
@@ -908,7 +909,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 851 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 873 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

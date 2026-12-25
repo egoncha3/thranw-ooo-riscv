@@ -41,6 +41,11 @@ EVENTS = [
     "fetch marker decoded in the second slot",
     "mispredict squashes branch in EX", "older branch in EX behind a mispredict",
     "mispredict squashes fetch outside RAM",
+    "load and store address in one cycle", "store goes back to the first port", "store's base from load align stage",
+    "early read found by the store port", "early read in lookup found by the store port",
+    "store address finds its data there", "store address and data in one cycle",
+    "store address arrives with a load for the same doubleword",
+    "mispredict squashes a store in the store port", "store address during a special access",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
 WIDE_EVENTS = [                        # with three instructions per cycle
@@ -132,7 +137,7 @@ async def monitor(dut, seen: Counter) -> None:
         same = [a == i(lsu.m1_addr) >> 3 for a in fields(i(lsu.sq_addr), 29, n_sq)]
         assert i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
         stays = i(lsu.m1_v) and not i(lsu.nx_in) and not i(lsu.m1_acc)
-        seen["store gets its address while a load stays in lookup"] += stays and i(lsu.sq_wr) != 0
+        seen["store gets its address while a load stays in lookup"] += stays and (i(lsu.sq_wr) | i(lsu.sq_wb)) != 0
         seen["load stays in lookup, its result wanted"] += i(lsu.ln_hold) and waits != 0
 
         # -------------------------------------------- what this cycle will do
@@ -148,6 +153,24 @@ async def monitor(dut, seen: Counter) -> None:
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
+        if i(lsu.b_go):
+            assert not i(lsu.sq_av) >> i(lsu.bx) & 1, "a store gets a second address"
+            assert idx.get(i(lsu.b_rob)) is not None and rob[idx[i(lsu.b_rob)]][5], "address for something that isn't a store in flight"
+            pa, be, age = i(lsu.b_pa) >> 3, i(lsu.b_be), idx[i(lsu.b_rob)]
+            hits = [k for k, (a, m) in enumerate(zip(fields(i(lsu.lt_addr), 29, n_rob), fields(i(lsu.lt_be), 8, n_rob)))
+                    if i(lsu.lt_v) >> k & 1 and a == pa and m & be and idx.get(k, -1) > age]
+            seen["early read found by the store port"] += hits != []
+            if i(lsu.iq_lk_done) and i(lsu.m1_addr) >> 3 == pa and i(lsu.m1_be) & be and idx.get(i(lsu.m1_rob), -1) > age:
+                hits.append(i(lsu.m1_rob))
+                seen["early read in lookup found by the store port"] += 1
+            assert all(i(c.viol) >> k & 1 for k in hits), "load that read too early"
+            seen["load and store address in one cycle"] += i(lsu.a_go_ld)
+            seen["store's base from load align stage"] += i(lsu.b_op1_ld)
+            seen["store address finds its data there"] += i(lsu.bs_done)
+            seen["store address and data in one cycle"] += i(lsu.sd_v) and i(lsu.sd_ix) == i(lsu.bx)
+            seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
+            seen["store address during a special access"] += i(lsu.sp_busy)
+        seen["store goes back to the first port"] += i(lsu.iq_b_retry)
         seen["load run again"] += i(c.rp_take)
         todo = i(iq.todo) & i(iq.ready) & ~i(iq.fl) & ~i(iq.may)
         seen["load held for store addresses"] += bool(todo & i(iq.wt) & ~i(iq.st) & ~i(iq.amo) & ~i(iq.ho) & ~i(iq.hd))
@@ -260,6 +283,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["mispredict keeps an older instruction of the same three"] += k0 > 0 and rob[k0 - 1][8] == rob[k0][8]
             seen["mispredict, older branch in flight"] += any(
                 e[6] and not e[7] for e in list(rob)[:k0])
+            seen["mispredict squashes a store in the store port"] += i(lsu.b_v) and inside(i(lsu.b_rob))
             seen["mispredict squashes load in lookup"] += lk and inside(i(lsu.m1_rob))
             seen["mispredict squashes missed load"] += any(qv >> k & 1 and inside(q_rob[k]) for k in range(8))
             seen["mispredict squashes divide"] += i(c.dv_v) and not i(c.dv_dead) and inside(i(c.dv_rob))

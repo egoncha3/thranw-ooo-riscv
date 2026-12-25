@@ -103,6 +103,10 @@ go somewhere else, and is run again if that was wrong.
 
 - **AGU:** address, D-TLB, all memory exceptions. Stores put their address in
   their store-queue entry; they are done once the data is there too.
+- **Second AGU, for stores:** an ordinary store (aligned, cached, allowed, page in the D-TLB) only needs its address
+  put into the store queue. It does that through a port of its own, beside a load. Any other goes back to the issue queue after
+  a cycle and then through the first AGU (`ga`), so faults, walks and devices still start in one place. The port never waits,
+  so it can't deadlock. Its TLB is a copy of the D-TLB with the same fills and flushes.
 - **Lookup:** D$ and store queue together, byte by byte. Only older stores
   count (each load knows the queue position at its dispatch), and of those only
   the ones with an address. If one of them still lacks the data for a byte the
@@ -270,17 +274,36 @@ Not built: a second branch port (1%), fusion of instruction pairs (GCC schedules
 1000 on CoreMark), ports chosen at dispatch (costs 2 to 4%; the fallback if picking the third-oldest ALU
 op ever limits the clock).
 
+## The second memory port
+
+The model again, on the core with second-level TLB and prefetchers (Ubuntu's user part, L2 256 KiB; it is 9% faster than the RTL
+there, so only the differences count):
+
+| | Ubuntu, user part | CoreMark |
+|---|---:|---:|
+| a load and a store address per cycle | +3.6% | +0.3% |
+| two loads per cycle, two full read ports | +5.3% | +2.7% |
+| two loads, D$ in two banks by address bit 3 | +5.1% | +3.2% |
+| `ROB=48`, issue queue of 24 | +1.5% | +1.0% |
+| ... and a store address / two loads, banked | +4.9% / +6.3% | +1.4% / +4.7% |
+
+Built: load + store address. It has no second result to align, wake up and write back, which is where the slowest paths are.
+In the RTL: Ubuntu's user part 42.93 -> **41.83** million cycles (+2.6%), CoreMark +0.3%, the small kernels unchanged.
+Cost, by the ECP5 estimate without placement: load/store unit 42,232 -> 48,275 LUTs, longest path 20.7 -> 21.3 ns; issue queue
+10,403 -> 10,770 LUTs, 15.4 -> 16.4 ns. Whether it pays off depends on the clock in Vivado: it must not lose more than 2.6%.
+
+Measured in the RTL on top and not kept: 8 D$ misses in flight +0.3%, with a store queue of 32 as well +1.6% (the queue is on one
+of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4 to 7 are the devices' (`rv64_axi_merge`).
+
 ## Next steps, not in this version
 
-1. A second load port: the best next piece, +5% on Ubuntu's programs by the model (D$ and D-TLB banks, a
-   second lookup, one more wakeup).
-2. More than four D$ misses in flight, or some kept for loads.
-3. Redirect jumps that the BTB doesn't know before EX. In 45 million instructions of Ubuntu's programs these are
+1. A second load, with the D$ in two banks: about 1.5% more on Ubuntu, 3% on CoreMark by the model.
+2. Redirect jumps that the BTB doesn't know before EX. In 45 million instructions of Ubuntu's programs these are
    48,000 direct jumps and calls, 18,000 returns and 12,000 backward branches, mostly new code (a BTB four times as big saves
    only 6% of all mispredicts). Direct jumps alone, from the decode register: about 0.3% of the cycles (an estimate). All of
    them: 0.7 to 1%, but then the return stack and the branch history have to be put right at decode too.
    Restoring the whole return stack after a mispredict, not only its top, was measured: 0.04%.
-4. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
+3. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
-5. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
+4. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
    longest paths.
