@@ -1,0 +1,2 @@
+branch main, commit cda1c2be9b062a34ef5930d337582bfb3a7cbf7d
+In-order core (core=inorder mhz=150), without second-level cache.
