@@ -541,6 +541,9 @@ def test_ooo_corner_cases():
         run(f"rand{k}", programs.random_program(2000 + k, length=700), mem_maxlat=lat, mem_minlat=extra)
         run(f"irq{k}", programs.random_program(2100 + k, length=700, irq={"timer_first": 300, "external": True}),
             ext_irq={"seed": k, "min_gap": 20, "max_gap": 200}, mem_maxlat=lat, mem_minlat=extra)
+    cbo = {"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}
+    run("walk_special", programs.wrap(_walk_beside_special(SPECIAL["device"], rounds=12), paged=cbo), mem_minlat=20)
+    run("walk_flush", programs.wrap(_walk_beside_flush(rounds=8), paged=cbo), mem_minlat=20)
     run("paged", programs.random_program(2200, length=800, paged={"mode": "S", "pages": "4k"}))
     run("wrong", programs.wrap("    mv x20, x19\n" + "".join(
         _wrong_path(*WRONG_PATH[w], rounds=4) for w in ("csr", "exceptions", "misses", "registers"))))
