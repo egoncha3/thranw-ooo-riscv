@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 23 December 2026, moved from a Claude chat to Claude Code. The README
+State as of 25 December 2026, moved from a Claude chat to Claude Code. The README
 says what the design is; this file has what it doesn't: setup, where things
 stand, lessons, and what comes next.
 
@@ -31,10 +31,14 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1236 | 93 |
-| Out-of-order | 1256 | 73 |
-| In-order, `L2_KB=4` | 1195 | 90 |
-| Out-of-order, `L2_KB=4` | 1205 | 80 |
+| In-order | 1257 | 93 |
+| Out-of-order | 1269 | 79 |
+| In-order, `L2_KB=256`, `tests/core` | 419 | 63 |
+| Out-of-order, `L2_KB=256`, `tests/core` | 436 | 46 |
+| Out-of-order, `ROB=64`, `tests/core` | 446 | 36 |
+| Out-of-order, `WIDTH=2`, `tests/core` | 444 | 38 |
+
+(The full out-of-order run was made just before the last tests were added; it has a few more now.)
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -49,19 +53,25 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 146 MHz in order, 128 MHz out of order (132 two wide)** (ZU7EV; `fpga/README.md`).
-- A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 256 KiB recommended) takes a quarter of the cycles off
+  earlier versions. **Vivado: 146 MHz in order (before the latest memory work), 130 MHz out of order (132 two wide)** (ZU7EV; `fpga/README.md`).
+- A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
 - Predictor and second-level cache (256 KiB) together, Ubuntu, 30-cycle memory: 61.6 -> 41.1 million cycles in
   order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
+- On top of the 256 KiB cache, on Ubuntu's programs (45 million instructions from the first user-mode one, 30-cycle memory): data prefetching
+  (4 lines ahead in the L2, a stride table in front of the D$), address translation (second-level TLB, remembered
+  upper levels, SFENCE.VMA for one page) and fetch (jump targets, its own second-level I-TLB): 64.9 -> 57.3 million cycles
+  in order, 55.3 -> 47.3 out of order; with 512 KiB 54.5 and 44.9.
+  Together with the three-wide core: 49.9 -> 43.0 (256 KiB).
 - The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
   starting, +12% on Ubuntu's programs.
-  Vivado: 127.8 MHz against 132.3 two wide, 8% more LUTs. That was commit c50cd8d; small changes since then haven't been in Vivado.
-- Injected bugs of the files changed for it: 440 run on 051716e. fetch_lane0_target_of_first_half survived (its test comes with the next merge);
-  7 or 8 were caught only by a test that was out of date and are being rerun. The other files' bugs were not run again.
+  In Vivado 127.8 MHz against 132.3 two wide (-3.4%) and 8% more LUTs. That was commit c50cd8d. With the
+  prefetching, address translation and fetch work above: 129.9 MHz, 96,088 LUTs.
+- 851 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
+  again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
@@ -88,10 +98,13 @@ Verilator comes first on `PATH`.
    | 32 KiB, 4-way | 19 | 4 | 15 |
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
-   Page walks took 2.6% of the cycles at most: the 8-entry TLBs can wait.
+   (All of this is the start of the kernel. On programs the D$ misses 28.6 times per 1000 instructions; 32 KiB with 8 ways would
+   remove 14% of that.) Translation is done for now: bigger 8-entry TLBs (16 + 16) would give another 0.5%, ASIDs nothing, as Linux hardly
+   writes `satp` there (45 times in 45 million instructions).
+   I$ misses still leave nothing to decode for about 9% of the out-of-order core's cycles there.
 5. Size, if it matters again: a register file of their own for f registers (`rv64_ooo_prf` has 13 read and 5 write ports now).
 6. The predictor is done for now: 2 mispredicts per 1000 instructions of Ubuntu. Left, in thousands (model): direction 54,
-   branches and jumps never seen or forgotten 23, indirect targets 5. Direct jumps redirected at decode would save 7.
+   branches and jumps never seen or forgotten 23, indirect targets 5 (that is the kernel starting; programs have 7 per 1000, see `docs/ooo.md`, next steps).
    Clean-up: the cores still carry an "after" bit for the old predictor (`q_after`, `rec_after`; always 0).
 7. Sstc and hardware A/D updates (Svadu) for Linux.
 
@@ -115,6 +128,12 @@ Verilator comes first on `PATH`.
 
 ## Lessons
 
+- **A caught bug proves something only if the test passes without the bug.** Nine records came from a test that failed anyway,
+  others from a full disk. The mutation check looks at both now.
+- **What makes the core faster can disarm a test.** Fetch's second-level I-TLB hid the shared one from the timing test, remembered
+  pointers made walks too short to meet a flush. After such a change, run the injected bugs of the neighbours too.
+- **A flush of one entry has a hole that a flush of everything hasn't:** what is written in the same cycle. A walk's result that
+  overwrote an entry just then came out valid and stale (`rv64_itlb2`). Drop fills during any flush, and test that cycle.
 - **An index into packed elements whose width isn't a power of two becomes a
   multiplier** in Yosys (`arr[i]` with 38-bit elements). Use a loop with
   `if (idx == i)`, or an AND-OR read. For a large table read by number, a copy of it padded
@@ -158,6 +177,15 @@ Verilator comes first on `PATH`.
   mispredicts were a BTB that was too small. Small kernels can't show that.
 - **A bug that is "caught" by a test that fails anyway isn't caught.** After the last change, run the whole suite on the
   unchanged tree, then repeat every injected bug whose test failed there.
+- **Judge by programs, not by the start of Linux.** `FROM=user`. On the kernel's start the stride prefetcher looked useless and
+  page walks harmless; on programs they were worth 1.5% and 7 to 9%.
+- **Work out the most an idea can give first**, with a model on a trace: `scripts/dpfmodel`, `scripts/tlbmodel`. It ruled out ASIDs
+  and bigger TLBs before there was RTL.
+- **Don't edit the tree while injected bugs run**: `git worktree add` a frozen copy and run them there.
+- **A prefetcher spoils tests that count misses.** Loads in equal steps no longer miss. Tests of capacity and of hits under a
+  miss now visit their lines in irregular steps.
+- **What only costs cycles needs a check of its own.** Four injected bugs in the prefetcher's priorities got through until the
+  monitor checked the rules themselves.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
 
 ## Measuring
@@ -167,6 +195,8 @@ Verilator comes first on `PATH`.
   first: `linux/ubuntu.sh`). The number that counts for caches, predictor and memory.
 - Second-level cache: add `-GL2_KB=256` to it, `MEM=60` for a slower memory. `scripts/l2model/`: records what reaches the
   RAM and models hit rates by size, ways, line size and prefetch (2 seconds). It said what to build before there was RTL.
+- Data side: `scripts/record.py data|tlb` records loads and stores or page walks of Ubuntu; `scripts/dpfmodel/` (prefetchers, kinds of misses) and
+  `scripts/tlbmodel/` (TLB levels, pointers, kinds of flush) model them in seconds.
 - `scripts/bpmodel/`: a predictor model on branch traces, to try ideas before writing RTL. `TRACE=file scripts/measure_ubuntu.sh ...`
   records Ubuntu's (or `+trace=file` on the simulator); a run of the model takes 4 seconds, so sweeps are cheap. It has
   been within 2% of the in-order RTL each time.
@@ -183,4 +213,6 @@ Verilator comes first on `PATH`.
   core's state (`tests/common/ooo_debug.py`).
 - `WAVES=1` writes waveforms. For OOO questions a few lines in a cocotb monitor that
   print events per cycle were usually quicker than waves.
+- A hang or a rare wrong value: `python3 tests/stress/run.py --core ooo --minutes 8`, then `--one SEED` on a failing
+  program. `RTL_DIR=` runs it on another copy of the RTL (is an injected bug found?).
 - One mutant by hand: `python3 scripts/mutation_check.py -k NAME`.

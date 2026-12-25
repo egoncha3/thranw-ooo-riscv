@@ -4,7 +4,7 @@
 module rv64_l2_tb #(
   parameter int L2_KB   = 4,
   parameter int L2_WAYS = 4,
-  parameter int L2_PF   = 2
+  parameter int L2_PF   = 4
 )(
   input  logic              clk,
   input  logic              rst_n,

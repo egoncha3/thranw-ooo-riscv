@@ -28,6 +28,7 @@ make synth ; python3 fpga/synth.py --check # synthesis ; does Yosys accept it? (
 make linux-boot ; make ubuntu-boot         # needs `make linux` / `make ubuntu` once
 ```
 Useful variables: `CORE=ooo`, `FPU=0` (no F and D), `ROB=16|32|64`, `BP_CKPTS=`, `MUL_LATENCY=1`,
+`L2_KB=` (0), `L2_PF=` (4), `DPF=` (4; 0: no data prefetcher),
 `SIM=icarus`, `BP_CHECK=1` (OOO shadow model on every test), `OOO_PROFILE=1` (where
 dispatch slots go; `pytest -s`), `N_RANDOM= N_RANDOM_IRQ= N_RANDOM_PAGED= N_MEMORY=`,
 `RTL_DIR=`, `BUILD_DIR=`, `WAVES=1`.

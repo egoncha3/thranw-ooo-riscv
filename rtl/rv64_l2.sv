@@ -37,7 +37,7 @@ module rv64_l2 #(
   parameter int KB       = 256,
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
-  parameter int PREFETCH = 2                     // lines ahead (0..3; 0: none)
+  parameter int PREFETCH = 4                     // lines ahead (0..7; 0: none)
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -227,10 +227,10 @@ module rv64_l2 #(
   logic [26:0] st_line;
   logic [1:0]  st_off;
   // Lines to prefetch: two jobs of `n` lines each, from `line` on
-  logic [1:0]  pf_n0, pf_n1;
+  logic [2:0]  pf_n0, pf_n1;
   logic [26:0] pf_line, pf_line1;
   logic        pf_v;
-  assign pf_v = pf_n0 != 2'd0;
+  assign pf_v = pf_n0 != 3'd0;
   logic [3:0]  of_n;                             // output queue: beats in it
   logic [2:0]  late;                             // a beat from memory has waited this long
   logic [2:0]  wq_have;                          // complete writes
@@ -332,14 +332,14 @@ module rv64_l2 #(
   // What to prefetch (ph 2): from which line on, how many (up to the end of the 4 KiB)
   logic        pa_first, pa_miss;                // the operation was a first use / a miss of a read
   logic [6:0]  pa_at, pa_max;
-  logic [1:0]  pa_n;
+  logic [2:0]  pa_n;
   always_comb begin
     pa_at  = line_q[6:0] + (pa_first ? 7'(PREFETCH) : 7'd1);
     pa_max = 7'd127 - line_q[6:0];              // lines after this one
-    pa_n   = 2'd0;
-    if (pa_first)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'd1 : 2'd0;
-    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'(PREFETCH) : pa_max[1:0];
-    if (PREFETCH == 0) pa_n = 2'd0;
+    pa_n   = 3'd0;
+    if (pa_first)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 3'd1 : 3'd0;
+    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 3'(PREFETCH) : pa_max[2:0];
+    if (PREFETCH == 0) pa_n = 3'd0;
   end
 
   logic go_read, go_write, go_fetch, retry;
@@ -530,12 +530,12 @@ module rv64_l2 #(
       end
       b_last_q <= ph == 2'd3;
       // --- what to prefetch: the job under way, and one more. A third replaces the second
-      if (pa_n != 2'd0) begin
+      if (pa_n != 3'd0) begin
         if (pf_v) begin pf_n1 <= pa_n;  pf_line1 <= {line_q[26:7], pa_at}; end
         else      begin pf_n0 <= pa_n;  pf_line  <= {line_q[26:7], pa_at}; end
       end else if (start && st_kind == FETCH) begin
-        if (pf_n0 == 2'd1) begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end
-        else               begin pf_n0 <= pf_n0 - 2'd1;  pf_line[6:0] <= pf_line[6:0] + 7'd1; end
+        if (pf_n0 == 3'd1) begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 3'd0; end
+        else               begin pf_n0 <= pf_n0 - 3'd1;  pf_line[6:0] <= pf_line[6:0] + 7'd1; end
       end
       if (dec) begin
         way_q <= use_w;  b_read_q <= go_read;  b_evict_q <= go_evict;  b_write_q <= go_write;

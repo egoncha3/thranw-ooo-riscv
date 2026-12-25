@@ -72,6 +72,9 @@ module rv64_dcache #(
   input  logic [31:0]   pf_addr,
   /* verilator lint_on UNUSEDSIGNAL */
   output logic          pf_done,                 // ... whose line is here or on its way
+  input  logic          hp_req,                  // a line that may be wanted soon (rv64_dpf)
+  input  logic [26:0]   hp_line,
+  output logic          hp_done,                 // it has had its chance
 
   // Refill beats
   output logic          fill_valid,
@@ -166,8 +169,9 @@ module rv64_dcache #(
   logic          p1_req, p0_wbh, p1_wbh;          // (wbh: in the write-back queue)
   assign p0_line = ld_addr[31:5];
   logic          pf_turn;                         // port 1 looks up `pf`, not the store
-  logic [26:0]   pf_line;                         // (noted the cycle before: it can't change)
-  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_turn ? pf_line : st_addr[31:5];
+  logic          pf_hw;                           // ... no, `hp`
+  logic [26:0]   alt_line;                        // the line of either, chosen the cycle before
+  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_turn ? alt_line : st_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
   assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
   assign p1_req  = ((pf_turn || st_req) && state == S_IDLE) || (state == S_LOOK);
@@ -285,7 +289,7 @@ module rv64_dcache #(
   assign go_dirty = go0 ? p0_vd : p1_vd;
   assign go_line  = go0 ? p0_line : p1_line;
   assign go_idx   = go_line[IW-1:0];
-  assign miss_event = go;
+  assign miss_event = go && (go0 || !pf_hw);        // (not those that rv64_dpf asked for)
 
   // ========================================================== data arrays
   logic [IW-1:0]    r_idx;
@@ -371,7 +375,8 @@ module rv64_dcache #(
   assign st_clash = (fill_valid && fill_beat == st_addr[4:3]) ||
                     (ld_req && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);
   assign st_ack   = st_hit && !st_clash;
-  assign pf_done  = pf_turn && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
+  assign hp_done  = pf_hw;
+  assign pf_done  = pf_turn && !pf_hw && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
 
   assign w_st   = st_ack || amo_write;
   assign w_way  = amo_write ? amo_way : p1_h;
@@ -457,6 +462,17 @@ module rv64_dcache #(
   assign fl_wb  = (state == S_FLUSH) && p1_d != '0 && !wb_full;
   assign sp_done = (state == S_DONE);
 
+  // A line for rv64_dpf gets port 1 for a cycle when no store wants it (or after 7 cycles), and only while
+  // two MSHRs are free: loads and stores that miss come first. One try, then it is forgotten
+  logic       hp_go;
+  logic [2:0] hp_late;
+  logic       two_free;
+  always_comb begin
+    two_free = 1'b0;
+    for (int i = 0; i < MSHRS; i++) for (int j = 0; j < i; j++) if (!m_v[i] && !m_v[j]) two_free = 1'b1;
+  end
+  assign hp_go = hp_req && !pf_hw && !sp_req && state == S_IDLE && !pf_turn && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
+
   // ================================================================= state
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -474,7 +490,9 @@ module rv64_dcache #(
       wb_todo    <= '0;
       unc_sent   <= 1'b0;
       pf_turn    <= 1'b0;
-      pf_line    <= '0;
+      pf_hw      <= 1'b0;
+      alt_line   <= '0;
+      hp_late    <= '0;
       f_set      <= '0;
       amo_way    <= '0;
       amo_dw     <= 64'b0;
@@ -485,8 +503,10 @@ module rv64_dcache #(
       sp_new     <= 64'b0;
     end else begin
       // The store's line is on its way, no beat of it yet: time for a later store
-      pf_turn <= (state == S_IDLE) && !pf_turn && st_req && p1_mm && !fill_valid && pf_req;
-      pf_line <= pf_addr[31:5];
+      pf_turn <= ((state == S_IDLE) && !pf_turn && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
+      pf_hw   <= hp_go;
+      alt_line <= hp_go ? hp_line : pf_addr[31:5];     // (pf_req and pf_addr stay as they are for the next cycle)
+      hp_late <= (!hp_req || pf_hw) ? 3'd0 : (hp_late == 3'd7) ? 3'd7 : hp_late + 3'd1;
 
       // ---- write-back queue
       if (wb_push) begin

@@ -300,6 +300,17 @@ def alias_va(kind: str) -> int:
     return ALIAS_VA + ALIAS[kind] * 0x20_0000
 
 
+def out_of_caches(reg: str, flush: bool = False, tmp: str = "x5") -> str:
+    """The line at (reg), in the first 1 MiB of the RAM, leaves both data caches, so that a walk that reads it has to wait
+    for the memory: eight others of the same set in each of them, all through one 2 MiB translation. (With a second-level
+    cache CBO.FLUSH alone isn't enough: that is part of the memory.) Uses `tmp`, x25, x26."""
+    return (f"        {cbo(2, reg)}\n" if flush else "") + f"""
+        li   x25, {alias_va("rw") - 0x8000_0000 + 0x1_0000:#x}
+        add  x25, x25, {reg}
+        lui  x26, 16
+""" + f"        ld   {tmp}, 0(x25)\n        add  x25, x25, x26\n" * 8
+
+
 def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: int = 0,
                 menvcfg: int = 0, senvcfg: int = 0) -> str:
     """M-mode prologue fragment: page tables, satp, then MRET into `mode`
@@ -1026,7 +1037,7 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
             b = base()
             out.append(f"    {m} {r()}, {off}({b})\n")
         else:
-            out.append("    sfence.vma\n")
+            out.append(rng.choice(["    sfence.vma\n", f"    sfence.vma {base()}\n"]))
     return wrap("".join(out), rng, paged=paged)
 
 
@@ -1201,3 +1212,355 @@ def random_device(seed: int, length: int = 160, paged: dict | None = None) -> st
         paged = {"menvcfg": MENV_PBMTE | ENV_CBCFE | rng.choice([ENV_FLUSH, ENV_INVAL]),
                  "senvcfg": ENV_CBCFE | rng.choice([ENV_FLUSH, ENV_INVAL]), **paged}
     return wrap("".join(out), rng, paged=paged)
+
+
+# ---------------------------------------------------------------------------
+# Stress: something abandoned is still under way when something special starts
+# ---------------------------------------------------------------------------
+STRESS_PAGES = 24                                         # data pages: three times the D-TLB
+STRESS_FAR = 0x2_0000_0000                                # everything again, this much higher (root[10])
+
+
+# Delegated exceptions: like the M-mode handler, but in S mode, so its own accesses are translated.
+# (An M-mode interrupt may come in the middle.)
+_STRESS_S_HANDLER = """
+    .align 2
+s_handler:
+    sd   x29, -24(x31)
+    sd   x28, -32(x31)
+    csrr x29, scause
+    add  x27, x27, x29
+    slli x27, x27, 3
+    csrr x28, stval
+    xor  x27, x27, x28
+    csrr x28, sstatus
+    xor  x27, x27, x28
+    csrr x28, sepc
+    sub  x27, x27, x28
+    addi x29, x29, -1            # fetch faults: resume at x1
+    beqz x29, 1f
+    addi x29, x29, -11
+    beqz x29, 1f
+    lhu  x29, 0(x28)
+    andi x29, x29, 3
+    addi x29, x29, -3
+    seqz x29, x29
+    slli x29, x29, 1
+    addi x29, x29, 2
+    add  x28, x28, x29
+2:  csrw sepc, x28
+    ld   x28, -32(x31)
+    ld   x29, -24(x31)
+    sret
+1:  mv   x28, x1
+    j    2b
+"""
+
+
+def random_stress(seed: int, blocks: int = 60, rounds: int = 2, slow: bool = False) -> str:
+    """Paged (S or U mode) programs for tests/stress. Each block: translations and page-table lines
+    thrown out, a branch that depends on something slow, and on both sides of it whatever is awkward
+    to have under way or to start beside something else: loads and stores that need a walk,
+    atomics, device and uncached accesses, CBOs, fences, FENCE.I behind patched code, SFENCE.VMA and
+    satp writes, page-table changes, faults, CSRs, FP. Lines are picked so that data and page-table entries
+    fight for the same cache sets. Interrupts as usual. slow: for a slow memory (fewer interrupts).
+
+    x1..x10 data, x11 = 1, x12 = STRESS_FAR, x13..x15 and x30 scratch, x16 the data pages + 2 KiB, x17 their page-table
+    entries, x18 the pages that get remapped (behind the data pages), x20 the page tables, x21 CLINT, x22 UART,
+    x23 uncached memory, x24 the two values of satp (XOR), x26 rounds."""
+    rng = random.Random(seed)
+    mode = rng.choice("SSSU")
+    pages, remap = STRESS_PAGES, 8
+    offs = [rng.choice([8 * rng.randrange(-256, 256), 8 * rng.randrange(0, 4), 8 * rng.randrange(0, 32)]) for _ in range(5)]
+    items, slots, labels = [], 4, iter(range(10 ** 6))
+    rd = lambda: f"x{rng.randint(1, 10)}"  # noqa: E731
+    favourites = [rng.randrange(pages) for _ in range(3)]
+    # (some programs concentrate on a few kinds)
+    taste = [rng.choice([0.2, 1, 1, 1, 3, 8]) for _ in range(40)]
+
+    def address(size: int = 8, kinds: str = "ppppfr") -> str:
+        """x14 = an address in one of the pages: near, far, remapped."""
+        k = rng.choice(kinds)
+        off = rng.choice(offs) + rng.randrange(0, 8, size)
+        page = rng.choice(favourites) if rng.random() < 0.3 else rng.randrange(pages)
+        if k == "r":
+            page = pages + rng.randrange(remap)
+        asm = f"lui x14, {page}\n    add x14, x14, x16\n"
+        if k == "f":
+            asm += "    add x14, x14, x12\n"
+        return asm + f"    addi x14, x14, {min(off, 2047)}\n    "
+
+    def pte_line() -> str:
+        """x15 = a page-table entry that matters."""
+        return rng.choice([f"addi x15, x17, {8 * rng.randrange(pages + remap)}", f"addi x15, x17, {8 * rng.randrange(pages + remap)}",
+                           "addi x15, x20, 16", "addi x15, x20, 80",
+                           "lui x15, 1\n    add x15, x15, x20", "lui x15, 3\n    add x15, x15, x20"])
+
+    def patch() -> str:
+        """New code in a slot (it may straddle two blocks), FENCE.I, and into it."""
+        k = rng.randrange(slots)
+        n = rng.randint(-2000, 2000)
+        inst = rng.choice([(n & 0xFFF) << 20 | 5 << 15 | 5 << 7 | 0x13,           # addi x5, x5, n
+                           (n & 0xFFF) << 20 | 6 << 15 | 4 << 12 | 6 << 7 | 0x13,  # xori x6, x6, n
+                           0x0080006F, 0x0080006F, 0x00000463,                      # j .+8; beq x0, x0, .+8
+                           0x0000A011 | 0x00010000 | 0,                              # c.j .+4; c.nop
+                           0x00010285, 0x02850001, 0x000F0067])                      # c.addi + c.nop, c.nop + c.addi, jr x30
+        call = rng.choice([f"jal x30, smc{k}",
+                           f"la x15, smc{k}\n    add.uw x15, x15, x0\n    add x15, x15, x12\n    jalr x30, 0(x15)"])
+        before = f"jal x30, smc{k}\n    " if rng.random() < 0.5 else ""
+        between = "\n    ".join([""] + [op(simple=True) for _ in range(rng.randint(0, 2))]) if rng.random() < 0.5 else ""
+        return (f"{before}la x15, smc{k}\n    li x14, {inst:#x}\n    sh x14, 0(x15)\n    srli x14, x14, 16\n    sh x14, 2(x15)"
+                f"{between}\n    fence.i\n    {call}")
+
+    def remap_pte() -> str:
+        k = rng.randrange(remap)
+        to = 0x80100 + rng.randrange(pages)
+        flags = rng.choice([0xCF, 0xCF, 0xCF, 0xCF, 0xC3, 0x4F, 0x8F, 0, 0xC4]) | (PTE_U if mode == "U" else 0)
+        near = f"lui x15, {pages + k}\n    add x15, x15, x16\n    "
+        fence = rng.choice(["sfence.vma", f"{near}sfence.vma x15"])
+        after = f"\n    {near}ld {rd()}, {rng.choice(offs)}(x15)" if rng.random() < 0.6 else ""
+        before = f"{near}ld {rd()}, {rng.choice(offs)}(x15)\n    " if rng.random() < 0.4 else ""
+        return f"{before}li x14, {to << 10 | flags:#x}\n    sd x14, {8 * (pages + k)}(x17)\n    {fence}{after}"
+
+    def op(simple: bool = False) -> str:
+        names = ["load", "store", "amo", "amo_near", "lrsc", "device", "uart", "uncached", "cbo", "cbo_pte", "alu", "muldiv", "fp",
+                 "fault", "fp_mem", "near", "chain"]
+        w = [14, 8, 5, 4, 3, 4, 3, 5, 3, 3, 5, 3, 4, 3, 3, 4, 3]
+        if not simple:
+            names += ["fence", "fence_i", "sfence", "csr", "alias", "fetch_fault", "satp", "remap", "patch", "hop", "illegal", "branch",
+                      "irq", "indirect", "pte_amo", "fp_state"]
+            w += [4, 3, 5, 4, 4, 2, 2, 4, 4, 3, 1, 4, 1, 2, 2, 1]
+        w = [a * t for a, t in zip(w, taste)]
+        if mode == "U":                                       # (these only trap)
+            for n in ("sfence", "csr"):
+                if n in names:
+                    w[names.index(n)] *= 0.3
+            for n in ("satp", "remap"):
+                if n in names:
+                    w[names.index(n)] = 0
+        kind = rng.choices(names, w)[0]
+        if kind == "load":
+            m, n = rng.choice([("ld", 8), ("ld", 8), ("lw", 4), ("lwu", 4), ("lh", 2), ("lbu", 1)])
+            return address(n) + f"{m} {rd()}, 0(x14)"
+        if kind == "store":
+            m, n = rng.choice([("sd", 8), ("sd", 8), ("sw", 4), ("sh", 2), ("sb", 1)])
+            return address(n) + f"{m} {rd()}, 0(x14)"
+        if kind == "near":
+            return rng.choice([f"ld {rd()}, {8 * rng.randrange(8)}(x31)", f"sd {rd()}, {8 * rng.randrange(8)}(x31)",
+                               f"sw {rd()}, {4 * rng.randrange(16)}(x31)"])
+        if kind == "chain":                                   # the address comes from memory
+            return (f"ld x14, {8 * rng.randrange(8)}(x31)\n    andi x14, x14, 15\n    slli x14, x14, 12\n    add x14, x14, x16\n"
+                    f"    {rng.choice(['ld', 'sd'])} {rd()}, {rng.choice(offs)}(x14)")
+        if kind in ("amo", "amo_near"):
+            m = rng.choice(AMOS)
+            where = f"addi x14, x31, {8 * rng.randrange(8)}\n    " if kind == "amo_near" else address(8)
+            return where + f"{m} {rd()}, {rd()}, (x14)"
+        if kind == "pte_amo":                                 # (changes nothing)
+            return f"addi x15, x17, {8 * rng.randrange(pages)}\n    amoor.d {rd()}, x0, (x15)"
+        if kind == "lrsc":
+            t = rng.choice("wd")
+            mid = rng.choice(["", f"add {rd()}, {rd()}, x11\n    ", f"ld {rd()}, 0(x31)\n    "])
+            return address(8) + f"lr.{t} {rd()}, (x14)\n    {mid}sc.{t} {rd()}, {rd()}, (x14)"
+        if kind == "device":
+            return rng.choice([f"ld {rd()}, 0(x21)", f"lw {rd()}, 0(x21)", f"lbu {rd()}, 56(x22)", f"sb {rd()}, 56(x22)"])
+        if kind == "uart":                                    # takes a byte out
+            return f"lbu {rd()}, 0(x22)"
+        if kind == "uncached":
+            return uncached(4096 * rng.randrange(3) + 8 * rng.randrange(4))
+        if kind == "cbo":
+            return address(8) + cbo(rng.choice([0, 1, 2, 2]), "x14")
+        if kind == "cbo_pte":
+            return pte_line() + "\n    " + cbo(2, "x15")
+        if kind == "alu":
+            return "\n    ".join(f"{rng.choice(['add', 'xor', 'sub', 'sh1add', 'rol'])} {rd()}, {rd()}, {rd()}" for _ in range(rng.randint(1, 5)))
+        if kind == "muldiv":
+            return f"{rng.choice(MULDIV + MULDIVW)} {rd()}, {rd()}, {rd()}"
+        if kind == "fp":
+            return "\n    ".join(fp_op(rng, rd) for _ in range(rng.randint(1, 3)))
+        if kind == "fp_mem":
+            return address(8) + rng.choice([f"fld f{rng.randrange(32)}, 0(x14)", f"fsd f{rng.randrange(32)}, 0(x14)", f"flw f{rng.randrange(32)}, 4(x14)"])
+        if kind == "fault":
+            return rng.choice([f"addi x14, x31, {rng.randint(1, 3)}\n    {rng.choice(['ld', 'sd', 'lw'])} {rd()}, 0(x14)",
+                               f"li x14, {rng.choice([0x1_0000_0000, 0x3_0000_0000, 1 << 45, 0x8020_0000])}\n    {rng.choice(['ld', 'sd'])} {rd()}, 0(x14)",
+                               f"amoadd.w {rd()}, {rd()}, (x21)"])
+        if kind == "alias":
+            k = rng.choice([n for n, *_ in ALIAS_KINDS if n not in ("nc", "io")])
+            return (f"li x14, {alias_va(k) - 0x8000_0000 + 0x800}\n    add x14, x14, x16\n    lui x15, {rng.randrange(pages)}\n    add x14, x14, x15\n"
+                    f"    {rng.choice(['ld', 'ld', 'sd', 'lbu'])} {rd()}, {rng.choice(offs)}(x14)")
+        if kind == "fence":
+            return rng.choice(["fence", "fence", "fence r, r", "fence w, r", "fence.tso"])
+        if kind == "fence_i":
+            return "fence.i"
+        if kind == "sfence":
+            return rng.choice(["sfence.vma", "sfence.vma", "sfence.vma x16", "sfence.vma x0, x5"])
+        if kind == "csr":
+            return rng.choice([f"csrrw {rd()}, sscratch, {rd()}", f"csrr {rd()}, sstatus", f"csrr {rd()}, instret", f"csrrs {rd()}, fflags, x0",
+                               f"csrwi frm, {rng.randrange(5)}", f"csrrw {rd()}, fflags, {rd()}",
+                               f"lui x15, {rng.choice(['0x40', '0x80', '0xC0'])}\n    {rng.choice(['csrs', 'csrc'])} sstatus, x15"])
+        if kind == "fp_state":
+            return fp_item(rng, "fp_state", rd, {"mode": mode}, False).replace("x28", "x15")
+        if kind == "fetch_fault":
+            t = rng.choice([alias_va("rw"), alias_va("other_u_x") + 0x100, 0x1_0000_0000, 1 << 45, 0x200_4000, 0xF000_1000])
+            return f"li x15, {t}\n    jalr x1, 0(x15)"
+        if kind == "satp":
+            return f"csrr x15, satp\n    xor x15, x15, x24\n    csrw satp, x15{rng.choice(['', chr(10) + '    sfence.vma'])}"
+        if kind == "remap":
+            return remap_pte()
+        if kind == "patch":
+            return patch()
+        if kind == "hop":                                     # on in the other copy of the program: I-TLB misses
+            n = next(labels)
+            return (f"la x15, H{n}\n    add.uw x15, x15, x0\n" + ("    add x15, x15, x12\n" if rng.random() < 0.6 else "") +
+                    f"    jr x15\n    ld {rd()}, 0(x31)\nH{n}:")
+        if kind == "illegal":
+            return rng.choice([".word 0", "mret", f"csrr {rd()}, mstatus", "ebreak"] + ["wfi"] * (2 if mode == "S" else 0))
+        if kind == "branch":
+            n = next(labels)
+            return (f"{rng.choice(['beq', 'bne', 'bltu', 'bge'])} {rd()}, {rd()}, B{n}\n    " +
+                    rng.choice([address(8) + f"ld {rd()}, 0(x14)", f"add {rd()}, {rd()}, {rd()}", f"amoadd.d {rd()}, x11, (x31)"]) + f"\nB{n}:")
+        if kind == "irq":
+            return f"li x15, 0x2000000\n    sw x11, 0(x15)"
+        n = next(labels)                                      # indirect: one of two targets
+        r = rd()
+        return (f"la x15, I{n}\n    andi x14, {r}, 1\n    sh3add x15, x14, x15\n    jr x15\n    .balign 8\n    .option push\n    .option norvc\n"
+                f"I{n}:  addi {rd()}, {rd()}, 1\n    j 7f\n    ld {rd()}, 0(x31)\n    addi {rd()}, {rd()}, 2\n7:\n    .option pop")
+
+    def uncached(off: int) -> str:
+        via = 0x20_0000 if rng.random() < 0.3 else 0          # the page "io" instead of "nc"
+        access = rng.choice([f"ld {rd()}", f"ld {rd()}", f"lw {rd()}", f"sd {rd()}", f"sw {rd()}", "fld f1", "fsd f2"])
+        return f"li x14, {off + via}\n    add x14, x14, x23\n    " + \
+            (f"amoadd.d {rd()}, {rd()}, (x14)" if rng.random() < 0.05 else f"{access}, 0(x14)")
+
+    def slow_value() -> str:
+        """x13 = a bit that is known late."""
+        bit = rng.randrange(8)
+        src = rng.choice([address(8, "ppf") + "ld x13, 0(x14)", address(8, "ppf") + "ld x13, 0(x14)", f"ld x13, {8 * rng.randrange(8)}(x31)",
+                          f"divu x13, {rd()}, x26\n" + "    divu x13, x13, x11\n" * rng.randint(0, 2), f"mv x13, {rd()}",
+                          f"fdiv.d f1, f{rng.randrange(8)}, f2\n    fmv.x.d x13, f1", f"amoadd.d x13, x11, (x31)",
+                          f"mul x13, {rd()}, {rd()}\n    mul x13, x13, {rd()}"])
+        return f"{src}\n" + "    addi x13, x13, 1\n" * rng.choice([0, 0, 1, 3, rng.randrange(30)]) + f"    andi x13, x13, {1 << bit}"
+
+    for b in range(blocks):
+        prep = []
+        if rng.random() < 0.5:
+            prep.append("sfence.vma")
+        for _ in range(rng.choice([0, 0, 1, 1, 2])):
+            prep.append(pte_line() + "\n    " + cbo(2, "x15"))
+        if rng.random() < 0.3:
+            prep.append("fence")
+        rng.shuffle(prep)
+        side = lambda n: [op() for _ in range(rng.randint(1, n))]  # noqa: E731
+        if rng.random() < 0.6:                                # the wrong path starts with something that takes long
+            first = [address(8) + rng.choice([f"ld {rd()}, 0(x14)", f"ld {rd()}, 0(x14)", f"sd {rd()}, 0(x14)"])]
+        else:
+            first = []
+        # (the predictor starts with "not taken", so the wrong path is mostly the one behind the branch)
+        items += prep + [slow_value() + f"\n    {rng.choice(['beqz', 'bnez', 'bnez'])} x13, T{b}"] + first + side(3)
+        if rng.random() < 0.3:
+            items.append(".balign 32")
+        items.append(f"T{b}:")
+        items += side(3)
+
+    init = "".join(f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in range(1, 11)) + f"""
+    li   x11, 1
+    li   x12, {STRESS_FAR:#x}
+    li   x16, 0x80100800
+    la   x20, pt_root
+    li   x15, 10240
+    add  x17, x20, x15
+    li   x21, 0x2004000
+    li   x22, 0xF0001000
+    li   x23, {alias_va("nc") + 0x18_0000:#x}
+    li   x18, {0x8010_0800 + (pages << 12):#x}
+    ld   x15, 16(x20)                       # root[10]: all of it again, far away
+    sd   x15, 80(x20)
+    li   x14, 0x801C0000                    # a second set of tables: there, neighbouring far pages change places
+    li   x26, 16
+1:  ld   x15, 0(x20)
+    sd   x15, 0(x14)
+    addi x20, x20, 8
+    addi x14, x14, 8
+    addi x26, x26, -1
+    bnez x26, 1b
+    la   x20, pt_root
+    li   x14, 0x801C0000
+    li   x15, {0x801C1 << 10 | 1:#x}
+    sd   x15, 80(x14)
+    li   x15, {0x801C2 << 10 | 1:#x}
+    lui  x13, 1
+    add  x14, x14, x13
+    sd   x15, 0(x14)
+    add  x14, x14, x13
+    lui  x15, 2
+    add  x13, x20, x15
+    li   x26, 256
+2:  ld   x15, 0(x13)
+    sd   x15, 0(x14)
+    addi x30, x13, 2040
+    ld   x15, 8(x30)
+    xori x30, x14, 8
+    addi x30, x30, 2040
+    sd   x15, 8(x30)
+    addi x13, x13, 8
+    addi x14, x14, 8
+    addi x26, x26, -1
+    bnez x26, 2b
+    li   x24, 0x801C0
+    srli x15, x20, 12
+    xor  x24, x24, x15
+    li   x13, {pages}                       # random data
+    mv   x14, x16
+    li   x15, {rng.getrandbits(63) | 1:#x}
+3:
+""" + "".join(f"    sd   x15, {o}(x14)\n    slli x30, x15, 13\n    xor  x15, x15, x30\n    srli x30, x15, 7\n    xor  x15, x15, x30\n"
+              f"    slli x30, x15, 17\n    xor  x15, x15, x30\n" for o in sorted(set(offs))) + """    lui  x30, 1
+    add  x14, x14, x30
+    addi x13, x13, -1
+    bnez x13, 3b
+    li   x15, 0x07                          # UART: FIFOs on, loop, 16 bytes
+    sb   x15, 16(x22)
+    li   x15, 0x10
+    sb   x15, 32(x22)
+""" + "".join(f"    li   x15, {rng.randrange(1, 256)}\n    sb   x15, 0(x22)\n" for _ in range(14)) + "    ld   x15, 0(x21)\n" * 4 + f"""
+    li   x26, {rounds}
+again:
+"""
+    body = init + "".join(f"    {i}\n" for i in items) + f"""
+    addi x26, x26, -1
+    beqz x26, 4f
+    la   x15, again
+    jr   x15
+4:  la   x15, 5f                            # back to where the addresses are the physical ones
+    add.uw x15, x15, x0
+    jr   x15
+5:  li   x13, {pages}                       # what is in memory now
+    mv   x14, x16
+6:
+""" + "".join(f"    ld   x{1 + k % 10}, {o & -8}(x14)\n" for k, o in enumerate(sorted(set(offs)))) + """    lui  x30, 1
+    add  x14, x14, x30
+    addi x13, x13, -1
+    bnez x13, 6b
+    j    8f
+    .balign 32
+""" + "".join(f"    .balign 32\n" + "    c.nop\n" * rng.choice([0, 1, 6, 7, 7, 15, 15]) +
+              f"smc{k}:\n    .option push\n    .option norvc\n    addi x5, x5, 1\n    addi x6, x6, 3\n    addi x7, x7, 5\n    jr x30\n    .option pop\n"
+              for k in range(slots)) + "8:\n"
+    # S mode: some exceptions to a handler that runs under Sv39 itself
+    medeleg = (rng.getrandbits(16) & 0xB0FE if rng.random() < 0.7 else 0) if mode == "S" else 0
+    irq = {"timer_first": rng.randrange(3000, 9000), "external": True, "software": True}
+    # (a quarter of the programs may not use some of the CBOs: they trap)
+    env = random.Random(f"envcfg {seed}")
+    cbos = [env.choice([0, ENV_CBCFE, ENV_FLUSH]) if env.random() < 0.2 else ENV_CBCFE | ENV_FLUSH for _ in range(2)]
+    asm = wrap(body, rng, irq=irq, fp=True,
+               paged={"mode": mode, "pages": "4k", "medeleg": medeleg, "menvcfg": MENV_PBMTE | cbos[0], "senvcfg": cbos[1]})
+    step = rng.choice([1500, 3000, 9000]) if slow else rng.choice([200, 400, 1000, 4000])
+    for old, new in [(f"addi x29, x29, {TIMER_STEP}\n", f"li   x28, {step}\n    add  x29, x29, x28\n    lui  x28, 0x2004\n"),
+                     ("lhu  x29, 0(x28)", "add.uw x29, x28, x0\n    lhu  x29, 0(x29)"),     # (from the far copy)
+                     (f"li   x29, {BIG_BYTES // 8} ", "li   x29, 8 "),
+                     ("    csrw mtvec, x29\n", "    csrw mtvec, x29\n    li   x25, 0\n    li   x27, 0\n    li   x28, 0\n    li   x30, 0\n"
+                      "    la   x29, s_handler\n    csrw stvec, x29\n"),
+                     ("save:\n    .dword 0, 0 ", "save:\n    .dword 0, 0, 0, 0 "),
+                     ("    .data\n", _STRESS_S_HANDLER + "    .data\n")]:
+        assert asm.count(old) == 1, old
+        asm = asm.replace(old, new)
+    return asm
