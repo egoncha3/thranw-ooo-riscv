@@ -287,7 +287,7 @@ WHOLE_LINES = {
     # five lines of one set, twice: the new line itself may be replaced; loads of it at once and from all sides
     "one_set": "\n".join(f"{_LINE}        andi x9, x4, 0\n{'        addi x9, x9, 0\n' * (k % 18)}        add  x9, x9, x20\n        ld   x5, 24(x9)\n        ld   x6, 16(x9)\n        add  x4, x5, x6\n        lw   x7, {4 * (k % 8)}(x20)\n"
                          f"        {'li   x21, -20480' if k % 6 == 5 else 'lui  x21, 1'}\n        add  x20, x20, x21\n"
-                         for k in range(36)),
+                         for k in range(90)),
     # misses fill the MSHRs
     "busy": "        li   x22, 16384\n        add  x22, x22, x20\n" + "\n".join(
         "".join(f"        ld   x{5 + j}, {j * 32}(x22)\n" for j in range(4)) +
@@ -418,14 +418,15 @@ def test_ooo_whole_line_of_ptes():
 def test_ooo_whole_line_of_code():
     """Four stores write eight instructions; FENCE.I; they run."""
     code = lambda k: [0x00138393 + (k << 20), 0x00239393, 0x0063C3B3, 0x00008067] * 2  # noqa: E731  (addi, slli, xor x7; ret)
-    body = _ALIGNED + "        li   x6, 0x1357\n"
-    for k in range(20):
+    body = _ALIGNED + "        li   x6, 0x1357\n        li   x10, -1\n        li   x11, 1\n"
+    for k in range(48):
         c = code(k)
         body += "".join(f"        li   x{2 + j}, {c[2 * j + 1] << 32 | c[2 * j]:#x}\n" for j in range(4))
+        body += "        mul  x10, x10, x11\n" * (k // 2 % 6)          # (the first commits when all four have their addresses, or not yet)
         body += "".join(f"        sd   x{2 + j}, {8 * j}(x20)\n" for j in range(4))
         body += f"        fence.i\n        jalr x1, {16 * (k & 1)}(x20)\n        addi x20, x20, {32 if k % 4 else 1024}\n        li   x6, 0x1357\n"
     seen = check_vs_iss("whole_line_of_code", programs.wrap(body), bp_check=True, mem_minlat=12)["ooo_seen"]
-    assert seen["line that isn't read"] >= 2, {k: v for k, v in seen.items() if "line" in k}
+    assert seen["line that isn't read"] >= 8, {k: v for k, v in seen.items() if "line" in k}
 
 
 def test_ooo_whole_line_and_a_device():
@@ -493,7 +494,9 @@ def test_ooo_atomic_beside_every_beat(op):
         add  x6, x6, x7
         addi x20, x20, 64
 """ for k in range(96))
-    seen = check_vs_iss(f"every_beat_{op}", programs.wrap(body), bp_check=True, mem_minlat=6, mem_maxlat=0)["ooo_seen"]
+    seen = Counter()
+    for lat in (6, 7, 9):                        # (the program has a rhythm of its own, another one for each WIDTH)
+        seen.update(check_vs_iss(f"every_beat_{op}{lat}", programs.wrap(body), bp_check=True, mem_minlat=lat, mem_maxlat=0)["ooo_seen"])
     assert seen["atomic waits for the bank that a refill writes"] >= 4, dict(seen)
 
 
