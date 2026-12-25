@@ -1,0 +1,240 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2025 Advanced Micro Devices, Inc. All Rights Reserved.
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2025.1 (win64) Build 6140274 Thu May 22 00:12:29 MDT 2025
+| Date         : Fri Dec 25 06:35:50 2026
+| Command      : report_utilization -hierarchical -hierarchical_depth 6 -file fpga/vivado/build/boom_medium_100MHz_xczu7ev/size_by_module.txt
+| Design       : BoomTile
+| Device       : xczu7ev-ffvc1156-2-e
+| Speed File   : -2
+| Design State : Routed
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Utilization Design Information
+
+Table of Contents
+-----------------
+1. Utilization by Hierarchy
+
+1. Utilization by Hierarchy
+---------------------------
+
++----------------------------------+--------------------------------------------+------------+------------+---------+------+-------+--------+--------+------+------------+
+|             Instance             |                   Module                   | Total LUTs | Logic LUTs | LUTRAMs | SRLs |  FFs  | RAMB36 | RAMB18 | URAM | DSP Blocks |
++----------------------------------+--------------------------------------------+------------+------------+---------+------+-------+--------+--------+------+------------+
+| BoomTile                         |                                      (top) |     116911 |     115948 |     928 |   35 | 61830 |      8 |     54 |    0 |         61 |
+|   (BoomTile)                     |                                      (top) |          0 |          0 |       0 |    0 |   287 |      0 |      0 |    0 |          0 |
+|   core                           |                                   BoomCore |      78682 |      78526 |     124 |   32 | 34195 |      0 |      0 |    0 |         61 |
+|     (core)                       |                                   BoomCore |        542 |        542 |       0 |    0 |   513 |      0 |      0 |    0 |          0 |
+|     FpPipeline                   |                                 FpPipeline |      21391 |      21282 |      80 |   29 |  8905 |      0 |      0 |    0 |         20 |
+|       (FpPipeline)               |                                 FpPipeline |          0 |          0 |       0 |    0 |    74 |      0 |      0 |    0 |          0 |
+|       fp_issue_unit              |                        IssueUnitCollapsing |       2507 |       2507 |       0 |    0 |  1268 |      0 |      0 |    0 |          0 |
+|         slots_9                  |                               IssueSlot_79 |         98 |         98 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_0                  |                                  IssueSlot |         17 |         17 |       0 |    0 |    81 |      0 |      0 |    0 |          0 |
+|         slots_1                  |                               IssueSlot_65 |        235 |        235 |       0 |    0 |    80 |      0 |      0 |    0 |          0 |
+|         slots_10                 |                               IssueSlot_66 |        139 |        139 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_11                 |                               IssueSlot_67 |        219 |        219 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_12                 |                               IssueSlot_68 |         49 |         49 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_13                 |                               IssueSlot_69 |        160 |        160 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_14                 |                               IssueSlot_70 |        228 |        228 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_15                 |                               IssueSlot_71 |        307 |        307 |       0 |    0 |    78 |      0 |      0 |    0 |          0 |
+|         slots_2                  |                               IssueSlot_72 |        138 |        138 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_3                  |                               IssueSlot_73 |        216 |        216 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_4                  |                               IssueSlot_74 |        103 |        103 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_5                  |                               IssueSlot_75 |         40 |         40 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_6                  |                               IssueSlot_76 |        192 |        192 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_7                  |                               IssueSlot_77 |        246 |        246 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|         slots_8                  |                               IssueSlot_78 |        126 |        126 |       0 |    0 |    79 |      0 |      0 |    0 |          0 |
+|       fpu_exe_unit               |                                 FPUExeUnit |      13793 |      13684 |      80 |   29 |  3036 |      0 |      0 |    0 |         20 |
+|         FDivSqrtUnit             |                               FDivSqrtUnit |       1773 |       1773 |       0 |    0 |  1084 |      0 |      0 |    0 |          9 |
+|           (FDivSqrtUnit)         |                               FDivSqrtUnit |        135 |        135 |       0 |    0 |   295 |      0 |      0 |    0 |          0 |
+|           divsqrt                |                              DivSqrtRecF64 |       1468 |       1468 |       0 |    0 |   789 |      0 |      0 |    0 |          9 |
+|             ds                   |                    DivSqrtRecF64_mulAddZ31 |       1242 |       1242 |       0 |    0 |   636 |      0 |      0 |    0 |          0 |
+|             mul                  |                                      Mul54 |        226 |        226 |       0 |    0 |   153 |      0 |      0 |    0 |          9 |
+|           downvert_d2s           |                            RecFNToRecFN_63 |        170 |        170 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|             roundAnyRawFNToRecFN | RoundAnyRawFNToRecFN_ie11_is53_oe8_os24_64 |        170 |        170 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|         FPUUnit                  |                                    FPUUnit |       9111 |       9082 |       0 |   29 |  1530 |      0 |      0 |    0 |         11 |
+|           (FPUUnit)              |                                    FPUUnit |       2502 |       2473 |       0 |   29 |    81 |      0 |      0 |    0 |          0 |
+|           fpu                    |                                        FPU |       6609 |       6609 |       0 |    0 |  1449 |      0 |      0 |    0 |         11 |
+|             (fpu)                |                                        FPU |          2 |          2 |       0 |    0 |   209 |      0 |      0 |    0 |          0 |
+|             dfma                 |                          FPUFMAPipe_l4_f64 |       4325 |       4325 |       0 |    0 |   479 |      0 |      0 |    0 |          9 |
+|             fpiu                 |                                    FPToInt |        923 |        923 |       0 |    0 |   139 |      0 |      0 |    0 |          0 |
+|             fpmu                 |                                     FPToFP |        331 |        331 |       0 |    0 |   343 |      0 |      0 |    0 |          0 |
+|             sfma                 |                          FPUFMAPipe_l4_f32 |       1028 |       1028 |       0 |    0 |   279 |      0 |      0 |    0 |          2 |
+|         fp_sdq                   |                      BranchKillableQueue_5 |        175 |        135 |      40 |    0 |   128 |      0 |      0 |    0 |          0 |
+|           (fp_sdq)               |                      BranchKillableQueue_5 |        126 |        126 |       0 |    0 |   128 |      0 |      0 |    0 |          0 |
+|         queue                    |                      BranchKillableQueue_4 |       2735 |       2695 |      40 |    0 |   294 |      0 |      0 |    0 |          0 |
+|           (queue)                |                      BranchKillableQueue_4 |       2602 |       2602 |       0 |    0 |   294 |      0 |      0 |    0 |          0 |
+|           ram_ext                |                                   ram_7x78 |        134 |         94 |      40 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       fregfile                   |                  RegisterFileSynthesizable |       4549 |       4549 |       0 |    0 |  4231 |      0 |      0 |    0 |          0 |
+|         (fregfile)               |                  RegisterFileSynthesizable |          0 |          0 |       0 |    0 |    71 |      0 |      0 |    0 |          0 |
+|         regfile_ext              |                              regfile_64x65 |       4549 |       4549 |       0 |    0 |  4160 |      0 |      0 |    0 |          0 |
+|       fregister_read             |                               RegisterRead |        542 |        542 |       0 |    0 |   296 |      0 |      0 |    0 |          0 |
+|     alu_exe_unit                 |                               ALUExeUnit_1 |       9848 |       9801 |      44 |    3 |   747 |      0 |      0 |    0 |         31 |
+|       ALUUnit                    |                                    ALUUnit |       5431 |       5428 |       0 |    3 |   227 |      0 |      0 |    0 |          0 |
+|         (ALUUnit)                |                                    ALUUnit |       5431 |       5428 |       0 |    3 |   227 |      0 |      0 |    0 |          0 |
+|       IntToFPUnit                |                                IntToFPUnit |       1547 |       1547 |       0 |    0 |   170 |      0 |      0 |    0 |          0 |
+|         (IntToFPUnit)            |                                IntToFPUnit |         51 |         51 |       0 |    0 |    28 |      0 |      0 |    0 |          0 |
+|         ifpu                     |                                    IntToFP |       1496 |       1496 |       0 |    0 |   142 |      0 |      0 |    0 |          0 |
+|           (ifpu)                 |                                    IntToFP |        692 |        692 |       0 |    0 |   142 |      0 |      0 |    0 |          0 |
+|           i2fResults_i2f         |                       INToRecFN_i64_e8_s24 |        313 |        313 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|             roundAnyRawFNToRecFN |     RoundAnyRawFNToRecFN_ie7_is64_oe8_os24 |        313 |        313 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|           i2fResults_i2f_1       |                      INToRecFN_i64_e11_s53 |        499 |        499 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|             roundAnyRawFNToRecFN |    RoundAnyRawFNToRecFN_ie7_is64_oe11_os53 |        499 |        499 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       PipelinedMulUnit           |                           PipelinedMulUnit |       2338 |       2338 |       0 |    0 |   203 |      0 |      0 |    0 |         31 |
+|         (PipelinedMulUnit)       |                           PipelinedMulUnit |        124 |        124 |       0 |    0 |    27 |      0 |      0 |    0 |          0 |
+|         imul                     |                        PipelinedMultiplier |       2214 |       2214 |       0 |    0 |   176 |      0 |      0 |    0 |         31 |
+|       queue                      |                      BranchKillableQueue_3 |        533 |        489 |      44 |    0 |   147 |      0 |      0 |    0 |          0 |
+|         (queue)                  |                      BranchKillableQueue_3 |        323 |        323 |       0 |    0 |   147 |      0 |      0 |    0 |          0 |
+|         ram_ext                  |                                   ram_5x78 |        210 |        166 |      44 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     alu_exe_unit_1               |                               ALUExeUnit_2 |       8840 |       8840 |       0 |    0 |   345 |      0 |      0 |    0 |         10 |
+|       ALUUnit                    |                                  ALUUnit_1 |       7812 |       7812 |       0 |    0 |   106 |      0 |      0 |    0 |          0 |
+|         (ALUUnit)                |                                  ALUUnit_1 |       7812 |       7812 |       0 |    0 |   106 |      0 |      0 |    0 |          0 |
+|       DivUnit                    |                                    DivUnit |       1028 |       1028 |       0 |    0 |   239 |      0 |      0 |    0 |         10 |
+|         div                      |                                     MulDiv |       1027 |       1027 |       0 |    0 |   209 |      0 |      0 |    0 |         10 |
+|     csr                          |                                    CSRFile |       1442 |       1442 |       0 |    0 |  1283 |      0 |      0 |    0 |          0 |
+|     dec_brmask_logic             |                  BranchMaskGenerationLogic |         68 |         68 |       0 |    0 |    12 |      0 |      0 |    0 |          0 |
+|     decode_units_0               |                                 DecodeUnit |        242 |        242 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     decode_units_1               |                              DecodeUnit_30 |        242 |        242 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     fp_rename_stage              |                              RenameStage_1 |       2957 |       2957 |       0 |    0 |  3489 |      0 |      0 |    0 |          0 |
+|       (fp_rename_stage)          |                              RenameStage_1 |         28 |         28 |       0 |    0 |    96 |      0 |      0 |    0 |          0 |
+|       busytable                  |                          RenameBusyTable_1 |        127 |        127 |       0 |    0 |    64 |      0 |      0 |    0 |          0 |
+|       freelist                   |                           RenameFreeList_1 |       1602 |       1602 |       0 |    0 |   833 |      0 |      0 |    0 |          0 |
+|       maptable                   |                           RenameMapTable_1 |       1200 |       1200 |       0 |    0 |  2496 |      0 |      0 |    0 |          0 |
+|     int_issue_unit               |                      IssueUnitCollapsing_2 |       6379 |       6379 |       0 |    0 |  2662 |      0 |      0 |    0 |          0 |
+|       slots_9                    |                            IssueSlot_16_61 |        510 |        510 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_0                    |                            IssueSlot_16_42 |        298 |        298 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_1                    |                            IssueSlot_16_43 |        252 |        252 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_10                   |                            IssueSlot_16_44 |        153 |        153 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_11                   |                            IssueSlot_16_45 |        187 |        187 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_12                   |                            IssueSlot_16_46 |        159 |        159 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_13                   |                            IssueSlot_16_47 |        328 |        328 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_14                   |                            IssueSlot_16_48 |        176 |        176 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_15                   |                            IssueSlot_16_49 |        110 |        110 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_16                   |                            IssueSlot_16_50 |        442 |        442 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_17                   |                            IssueSlot_16_51 |        109 |        109 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_18                   |                            IssueSlot_16_52 |        991 |        991 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_19                   |                            IssueSlot_16_53 |        187 |        187 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_2                    |                            IssueSlot_16_54 |        873 |        873 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_3                    |                            IssueSlot_16_55 |        210 |        210 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_4                    |                            IssueSlot_16_56 |        215 |        215 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_5                    |                            IssueSlot_16_57 |         45 |         45 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_6                    |                            IssueSlot_16_58 |        927 |        927 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_7                    |                            IssueSlot_16_59 |         62 |         62 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|       slots_8                    |                            IssueSlot_16_60 |        165 |        165 |       0 |    0 |   133 |      0 |      0 |    0 |          0 |
+|     iregfile                     |                RegisterFileSynthesizable_1 |      10304 |      10304 |       0 |    0 |  5120 |      0 |      0 |    0 |          0 |
+|       regfile_ext                |                              regfile_80x64 |      10304 |      10304 |       0 |    0 |  5120 |      0 |      0 |    0 |          0 |
+|     iregister_read               |                             RegisterRead_1 |       3126 |       3126 |       0 |    0 |  1217 |      0 |      0 |    0 |          0 |
+|     mem_issue_unit               |                      IssueUnitCollapsing_1 |       2039 |       2039 |       0 |    0 |  1166 |      0 |      0 |    0 |          0 |
+|       (mem_issue_unit)           |                      IssueUnitCollapsing_1 |       1154 |       1154 |       0 |    0 |     2 |      0 |      0 |    0 |          0 |
+|       slots_0                    |                               IssueSlot_16 |         17 |         17 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_1                    |                            IssueSlot_16_31 |         83 |         83 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_10                   |                            IssueSlot_16_32 |         84 |         84 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_11                   |                            IssueSlot_16_33 |         86 |         86 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_2                    |                            IssueSlot_16_34 |         76 |         76 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_3                    |                            IssueSlot_16_35 |         76 |         76 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_4                    |                            IssueSlot_16_36 |         76 |         76 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_5                    |                            IssueSlot_16_37 |         82 |         82 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_6                    |                            IssueSlot_16_38 |         75 |         75 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_7                    |                            IssueSlot_16_39 |         76 |         76 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_8                    |                            IssueSlot_16_40 |         82 |         82 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|       slots_9                    |                            IssueSlot_16_41 |         76 |         76 |       0 |    0 |    97 |      0 |      0 |    0 |          0 |
+|     rename_stage                 |                                RenameStage |       4646 |       4646 |       0 |    0 |  4231 |      0 |      0 |    0 |          0 |
+|       (rename_stage)             |                                RenameStage |        213 |        213 |       0 |    0 |   287 |      0 |      0 |    0 |          0 |
+|       busytable                  |                            RenameBusyTable |        159 |        159 |       0 |    0 |    80 |      0 |      0 |    0 |          0 |
+|       freelist                   |                             RenameFreeList |       3029 |       3029 |       0 |    0 |  1043 |      0 |      0 |    0 |          0 |
+|       maptable                   |                             RenameMapTable |       1247 |       1247 |       0 |    0 |  2821 |      0 |      0 |    0 |          0 |
+|     rob                          |                                        Rob |       6625 |       6625 |       0 |    0 |  4505 |      0 |      0 |    0 |          0 |
+|   dcache                         |                      BoomNonBlockingDCache |       3960 |       3800 |     160 |    0 |  3270 |      4 |      4 |    0 |          0 |
+|     (dcache)                     |                      BoomNonBlockingDCache |         89 |         89 |       0 |    0 |   825 |      0 |      0 |    0 |          0 |
+|     amoalu                       |                                     AMOALU |         69 |         69 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     data                         |                    BoomDuplicatedDataArray |        663 |        663 |       0 |    0 |   256 |      4 |      0 |    0 |          0 |
+|       (data)                     |                    BoomDuplicatedDataArray |        535 |        535 |       0 |    0 |   256 |      0 |      0 |    0 |          0 |
+|     mshrs                        |                               BoomMSHRFile |       2760 |       2600 |     160 |    0 |  1552 |      0 |      0 |    0 |          0 |
+|       sdq_ext                    |                                  sdq_17x64 |         55 |         15 |      40 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       lb_ext                     |                                   lb_16x64 |        104 |         64 |      40 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       mmios_0                    |                                 BoomIOMSHR |        178 |        178 |       0 |    0 |   194 |      0 |      0 |    0 |          0 |
+|       mshrs_0                    |                                   BoomMSHR |       1040 |       1020 |      20 |    0 |   612 |      0 |      0 |    0 |          0 |
+|         (mshrs_0)                |                                   BoomMSHR |        351 |        351 |       0 |    0 |    91 |      0 |      0 |    0 |          0 |
+|         rpq                      |                     BranchKillableQueue_25 |        691 |        671 |      20 |    0 |   521 |      0 |      0 |    0 |          0 |
+|           (rpq)                  |                     BranchKillableQueue_25 |        622 |        622 |       0 |    0 |   521 |      0 |      0 |    0 |          0 |
+|           ram_ext                |                               ram_16x46_26 |         69 |         49 |      20 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       mshrs_1                    |                                BoomMSHR_24 |       1157 |       1137 |      20 |    0 |   612 |      0 |      0 |    0 |          0 |
+|         (mshrs_1)                |                                BoomMSHR_24 |        300 |        300 |       0 |    0 |    91 |      0 |      0 |    0 |          0 |
+|         rpq                      |                        BranchKillableQueue |        862 |        842 |      20 |    0 |   521 |      0 |      0 |    0 |          0 |
+|           (rpq)                  |                        BranchKillableQueue |        690 |        690 |       0 |    0 |   521 |      0 |      0 |    0 |          0 |
+|           ram_ext                |                                  ram_16x46 |        172 |        152 |      20 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       respq                      |                      BranchKillableQueue_2 |        224 |        184 |      40 |    0 |   101 |      0 |      0 |    0 |          0 |
+|         (respq)                  |                      BranchKillableQueue_2 |        165 |        165 |       0 |    0 |   101 |      0 |      0 |    0 |          0 |
+|         ram_ext                  |                                   ram_4x65 |         59 |         19 |      40 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     prober                       |                              BoomProbeUnit |         73 |         73 |       0 |    0 |    50 |      0 |      0 |    0 |          0 |
+|     wb                           |                          BoomWritebackUnit |        261 |        261 |       0 |    0 |   564 |      0 |      0 |    0 |          0 |
+|   frontend                       |                               BoomFrontend |      18891 |      18244 |     644 |    3 | 16758 |      4 |     48 |    0 |          0 |
+|     (frontend)                   |                               BoomFrontend |          1 |          1 |       0 |    0 |   315 |      0 |      0 |    0 |          0 |
+|     bpd                          |                            BranchPredictor |       8227 |       7872 |     352 |    3 |  8166 |      0 |     44 |    0 |          0 |
+|       banked_predictors_0        |                ComposedBranchPredictorBank |       8227 |       7872 |     352 |    3 |  8142 |      0 |     44 |    0 |          0 |
+|         bim                      |                     BIMBranchPredictorBank |         53 |         53 |       0 |    0 |    81 |      0 |      4 |    0 |          0 |
+|           (bim)                  |                     BIMBranchPredictorBank |         16 |         16 |       0 |    0 |    81 |      0 |      0 |    0 |          0 |
+|         btb                      |                     BTBBranchPredictorBank |       1618 |       1522 |      96 |    0 |   443 |      0 |     16 |    0 |          0 |
+|           (btb)                  |                     BTBBranchPredictorBank |        598 |        598 |       0 |    0 |   443 |      0 |      0 |    0 |          0 |
+|           btb_1_ext              |                              btb_128x56_20 |        100 |        100 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           ebtb_ext               |                                ebtb_128x40 |        275 |        179 |      96 |    0 |     0 |      0 |      0 |    0 |          0 |
+|           meta_0_ext             |                               meta_128x124 |        218 |        218 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           meta_1_ext             |                            meta_128x124_21 |        386 |        386 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|         loop                     |                    LoopBranchPredictorBank |       2736 |       2733 |       0 |    3 |  2761 |      0 |      0 |    0 |          0 |
+|           (loop)                 |                    LoopBranchPredictorBank |         44 |         41 |       0 |    3 |    71 |      0 |      0 |    0 |          0 |
+|           columns_0              |                  LoopBranchPredictorColumn |        778 |        778 |       0 |    0 |   728 |      0 |      0 |    0 |          0 |
+|           columns_1              |               LoopBranchPredictorColumn_17 |        634 |        634 |       0 |    0 |   654 |      0 |      0 |    0 |          0 |
+|           columns_2              |               LoopBranchPredictorColumn_18 |        646 |        646 |       0 |    0 |   654 |      0 |      0 |    0 |          0 |
+|           columns_3              |               LoopBranchPredictorColumn_19 |        634 |        634 |       0 |    0 |   654 |      0 |      0 |    0 |          0 |
+|         tage                     |                    TageBranchPredictorBank |       1634 |       1378 |     256 |    0 |  1094 |      0 |     24 |    0 |          0 |
+|           (tage)                 |                    TageBranchPredictorBank |         91 |         91 |       0 |    0 |   332 |      0 |      0 |    0 |          0 |
+|           tt_0_1                 |                                  TageTable |        196 |        164 |      32 |    0 |   111 |      0 |      4 |    0 |          0 |
+|             (tt_0_1)             |                                  TageTable |         49 |         49 |       0 |    0 |   104 |      0 |      0 |    0 |          0 |
+|             table_ext            |                            table_128x44_16 |         91 |         91 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           tt_1_1                 |                                TageTable_1 |        198 |        166 |      32 |    0 |   115 |      0 |      4 |    0 |          0 |
+|             (tt_1_1)             |                                TageTable_1 |         54 |         54 |       0 |    0 |   108 |      0 |      0 |    0 |          0 |
+|             table_ext            |                               table_128x44 |         87 |         87 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           tt_2_1                 |                                TageTable_2 |        250 |        186 |      64 |    0 |   134 |      0 |      4 |    0 |          0 |
+|             (tt_2_1)             |                                TageTable_2 |         60 |         60 |       0 |    0 |   118 |      0 |      0 |    0 |          0 |
+|             table_ext            |                            table_256x48_11 |        101 |        101 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           tt_3_1                 |                                TageTable_3 |        320 |        256 |      64 |    0 |   134 |      0 |      4 |    0 |          0 |
+|             (tt_3_1)             |                                TageTable_3 |        103 |        103 |       0 |    0 |   118 |      0 |      0 |    0 |          0 |
+|             lo_us_ext            |                                mem_256x4_8 |         51 |         19 |      32 |    0 |     0 |      0 |      0 |    0 |          0 |
+|             table_ext            |                               table_256x48 |        126 |        126 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           tt_4_1                 |                                TageTable_4 |        283 |        251 |      32 |    0 |   131 |      0 |      4 |    0 |          0 |
+|             (tt_4_1)             |                                TageTable_4 |        103 |        103 |       0 |    0 |   117 |      0 |      0 |    0 |          0 |
+|             table_ext            |                             table_128x52_7 |        123 |        123 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|           tt_5_1                 |                                TageTable_5 |        276 |        244 |      32 |    0 |   131 |      0 |      4 |    0 |          0 |
+|             (tt_5_1)             |                                TageTable_5 |         61 |         61 |       0 |    0 |   117 |      0 |      0 |    0 |          0 |
+|             table_ext            |                               table_128x52 |        159 |        159 |       0 |    0 |     0 |      0 |      4 |    0 |          0 |
+|         ubtb                     |              FAMicroBTBBranchPredictorBank |       2199 |       2199 |       0 |    0 |  3763 |      0 |      0 |    0 |          0 |
+|     f3                           |                        Queue1_FrontendResp |       1948 |       1948 |       0 |    0 |   182 |      0 |      0 |    0 |          0 |
+|     f3_bpd_resp                  |              Queue1_BranchPredictionBundle |        116 |        116 |       0 |    0 |   285 |      0 |      0 |    0 |          0 |
+|     f4                           |                         Queue1_FetchBundle |       1110 |       1110 |       0 |    0 |   414 |      0 |      0 |    0 |          0 |
+|     f4_btb_corrections           |              Queue2_BranchPredictionUpdate |        164 |         28 |     136 |    0 |     3 |      0 |      0 |    0 |          0 |
+|       ram_ext                    |                                  ram_2x281 |        162 |         26 |     136 |    0 |     0 |      0 |      0 |    0 |          0 |
+|     fb                           |                                FetchBuffer |        931 |        931 |       0 |    0 |   753 |      0 |      0 |    0 |          0 |
+|     ftq                          |                           FetchTargetQueue |       4425 |       4269 |     156 |    0 |  3605 |      0 |      0 |    0 |          0 |
+|       (ftq)                      |                           FetchTargetQueue |       4014 |       4014 |       0 |    0 |  3590 |      0 |      0 |    0 |          0 |
+|       ghist_0_ext                |                                ghist_32x72 |        144 |        102 |      42 |    0 |     0 |      0 |      0 |    0 |          0 |
+|       ghist_1_ext                |                              ghist_32x72_3 |        131 |         89 |      42 |    0 |     5 |      0 |      0 |    0 |          0 |
+|       meta_0_ext                 |                              meta_0_32x120 |        136 |         64 |      72 |    0 |    10 |      0 |      0 |    0 |          0 |
+|     icache                       |                                     ICache |        569 |        569 |       0 |    0 |   319 |      4 |      4 |    0 |          0 |
+|       (icache)                   |                                     ICache |        112 |        112 |       0 |    0 |   303 |      0 |      0 |    0 |          0 |
+|       dataArrayWay_2_ext         |                      dataArrayWay_512x64_1 |         64 |         64 |       0 |    0 |     0 |      1 |      0 |    0 |          0 |
+|       dataArrayWay_3_ext         |                      dataArrayWay_512x64_2 |         83 |         83 |       0 |    0 |     0 |      1 |      0 |    0 |          0 |
+|       repl_way_prng              |                     MaxPeriodFibonacciLFSR |        271 |        271 |       0 |    0 |    16 |      0 |      0 |    0 |          0 |
+|     ras                          |                                    BoomRAS |        373 |        373 |       0 |    0 |  1327 |      0 |      0 |    0 |          0 |
+|     tlb                          |                                       ITLB |       1031 |       1031 |       0 |    0 |  1389 |      0 |      0 |    0 |          0 |
+|   lsu                            |                                        LSU |      13242 |      13242 |       0 |    0 |  5723 |      0 |      0 |    0 |          0 |
+|     (lsu)                        |                                        LSU |      11909 |      11909 |       0 |    0 |  5119 |      0 |      0 |    0 |          0 |
+|     dtlb                         |                                     NBDTLB |       1296 |       1296 |       0 |    0 |   604 |      0 |      0 |    0 |          0 |
+|       (dtlb)                     |                                     NBDTLB |       1066 |       1066 |       0 |    0 |   604 |      0 |      0 |    0 |          0 |
+|       pmp_0                      |                              PMPChecker_s3 |        230 |        230 |       0 |    0 |     0 |      0 |      0 |    0 |          0 |
+|   ptw                            |                                        PTW |       2283 |       2283 |       0 |    0 |  1584 |      0 |      2 |    0 |          0 |
+|     (ptw)                        |                                        PTW |       2185 |       2185 |       0 |    0 |  1584 |      0 |      0 |    0 |          0 |
+|     l2_tlb_ram_0_ext             |                        l2_tlb_ram_0_512x45 |         98 |         98 |       0 |    0 |     0 |      0 |      2 |    0 |          0 |
++----------------------------------+--------------------------------------------+------------+------------+---------+------+-------+--------+--------+------+------------+
+* Note: The sum of lower-level cells may be larger than their parent cells total, due to cross-hierarchy LUT combining
+
+

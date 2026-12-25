@@ -1,0 +1,6 @@
+BOOM medium xczu7ev-ffvc1156-2-e effort=fast retiming=0: 102.7 MHz (target 100, slack 0.265 ns)
+slowest path: 23 levels of logic, frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C -> frontend/ras/io_read_addr_REG_2_reg[33]/D
+CLB LUTs: 116911
+CLB Registers: 61830
+Block RAM Tile: 35
+DSPs: 61
