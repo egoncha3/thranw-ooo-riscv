@@ -70,8 +70,9 @@ Verilator comes first on `PATH`.
   prefetching, address translation and fetch work above: 129.9 MHz, 96,088 LUTs.
 - Second memory port for store addresses (`docs/ooo.md`): Ubuntu's user part 42.93 -> 41.83 million cycles, Dhrystone +9%.
   In Vivado (commit 19a19ac) 131.8 MHz, 97,112 LUTs: no clock lost.
-- The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
-  before the second memory port), 5.2 billion two wide.
+- The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
+  memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),
+  no failed unit, disk contents read back right, ping. Not run on our core: ssh, apt, gcc, python3, reboot, swap; the in-order core.
 - 878 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.

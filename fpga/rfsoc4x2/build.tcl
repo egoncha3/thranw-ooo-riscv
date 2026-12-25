@@ -6,7 +6,7 @@
 #
 #   core=ooo|inorder   which core                                                (default ooo)
 #   fpu=1|0            with F and D                                              (default 1)
-#   l2=<KiB>           second-level cache; this design needs one                 (default 256)
+#   l2=<KiB>           second-level cache; this design needs one                 (default 512)
 #   mhz=<n>            core clock                                                (default 100)
 #   effort=fast|high   high: more optimisation, 2 to 3 times as long             (default fast)
 #   jobs=<n>           CPUs                                                      (default 4)

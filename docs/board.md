@@ -107,7 +107,11 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
   passes `e2fsck`, and a file of random bytes written by the processor reads back the same on the outside.
 - **Restart** (in-order): a file written before `reboot` is there after it. **`attach`** (out-of-order): the ARM's program leaves in the middle of
   300 disk reads and comes back 300,000 clocks later; all are answered.
-- **Ubuntu 24.04's base system** from a 1 GB virtio disk (out-of-order): dpkg, perl, a file written and found on the image afterwards.
+- **Ubuntu 24.04 with systemd**, image of `ubuntu-disk.sh`, 512 MiB of RAM, 256 KiB L2 (out-of-order only, RTL of commit 89e2430): first boot to the login prompt in
+  1.87 billion clocks, 19 s at 100 MHz. Logged in on the console: programs, perl, ping, a file of random bytes that reads back the same directly from the disk,
+  `systemctl is-system-running` says `running`, no failed units. The boots ran with a check in every clock for an atomic access beside a table walk (a bug that is
+  fixed in that commit); it never fired.
+  Only in QEMU, not on our processor: ssh, `apt-get`, gcc and python3, reboot, use of the swap file.
 - **Block tests:** `tests/unit/test_board.py`, on both cores. Injected bugs: `python3 scripts/mutation_check.py -k board_`.
 - **Yosys** accepts the top with both cores, with and without F and D.
 - **The ARM's program outside simulation:** compiles for the ARM; copies and terminal tested on a PC with a file as memory. The real network interface
@@ -115,5 +119,5 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
 - **The Vivado scripts** only with stand-ins (`tests/unit/test_vivado_scripts.py`): names, connections, addresses. Not whether AMD's blocks
   accept their settings.
 
-**Not tested at all:** AMD's blocks (SmartConnect, DDR4 controller, PS), clocks and resets on the chip, clock speed with this top, more than 128 MiB of RAM,
+**Not tested at all:** AMD's blocks (SmartConnect, DDR4 controller, PS), clocks and resets on the chip, clock speed with this top, more than 512 MiB of RAM, Ubuntu on the in-order core,
 Icarus with the new files.

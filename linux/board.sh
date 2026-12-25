@@ -2,7 +2,7 @@
 # Linux for the RFSoC 4x2 (docs/board.md), into build/linux/board: firmware.bin, Image, board.dtb and a disk.
 #
 #   linux/board.sh              kernel, firmware and a small disk with BusyBox (disk.img, 16 MB)
-#   linux/board.sh ubuntu [MB]  also ubuntu.img: Ubuntu 24.04's base system, ready for the network (default 2000 MB)
+#   linux/board.sh ubuntu [MB]  also ubuntu.img: a complete Ubuntu 24.04 with systemd (ubuntu-disk.sh; default 4000 MB)
 #
 # The same files run on the board and in simulation (make board-linux).
 # Needs what build.sh needs, and e2fsprogs.
@@ -51,18 +51,5 @@ for a in ifconfig route ping dd sync mount umount reboot wget nc httpd udhcpc ho
 run mke2fs -q -t ext4 -O ^has_journal -b 4096 -L busybox -d "$r" "$b/disk.img" 16M
 [ "${1:-}" = ubuntu ] || exit 0
 
-# --- Ubuntu: as in ubuntu.sh, but bigger, ext4 with a journal, and with the network set up
-u=$out/ubuntu
-[ -e "$u/disk.img" ] || "$here/ubuntu.sh"
-size=${2:-2000}
-r=$b/ubuntu; rm -rf "$r" "$b/ubuntu.img"; mkdir -p "$r"
-tar=$(ls "$u"/ubuntu-base-*-riscv64.tar.gz)
-run tar xzf "$tar" -C "$r" --exclude='./dev/*' --exclude='dev/*'
-run install -m 755 "$here/ubuntu-init" "$r/init"
-echo "nameserver 1.1.1.1" > "$r/etc/resolv.conf"
-run mke2fs -q -t ext4 -b 4096 -L ubuntu -d "$r" "$b/ubuntu.img" "${size}M"
-tar tvzf "$tar" | sed -nE 's/^l.* [0-9]{2}:[0-9]{2} (\.\/)?(.*) -> (\/.*)$/\2 \3/p' | while read -r name target; do
-    [ -L "$r/$name" ] || printf 'rm /%s\nsymlink /%s %s\n' "$name" "$name" "$target"
-done > "$b/links.cmd"
-debugfs -w -f "$b/links.cmd" "$b/ubuntu.img" > "$b/links.log" 2>&1
-e2fsck -fn "$b/ubuntu.img" > /dev/null
+# --- Ubuntu
+"$here/ubuntu-disk.sh" "$b/ubuntu.img" "${2:-4000}"
