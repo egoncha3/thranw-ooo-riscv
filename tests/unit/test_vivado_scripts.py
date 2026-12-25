@@ -71,9 +71,11 @@ def test_addresses_agree():
     assert int(re.search(r"cpu/S_AXI_MEM/\* +(0x\w+)", tcl)[1], 16) == window + 0x80000000
 
 
-@pytest.mark.parametrize("args", [(), ("windows", "size=mega", "stop=synth", "mhz=70"), ("size=large", "effort=high", "retiming=1")])
+@pytest.mark.parametrize("args", [(), ("windows", "size=mega", "stop=synth", "mhz=70"), ("size=large", "effort=high", "retiming=1"), ("retiming=1", "stop=count")])
 def test_boom(args):
     """fpga/vivado/boom.tcl (docs/boom-comparison.md)"""
     r = run("fpga/vivado/boom.tcl", *args)
     assert r.returncode == 0, r.stderr
-    assert "aiming for" in r.stdout and ("MHz (target" in r.stdout) == ("stop=synth" not in args)
+    assert ("aiming for" in r.stdout) == ("stop=count" not in args)
+    assert ("MHz (target" in r.stdout) == (not any(a.startswith("stop=") for a in args))
+    assert all(f"REGISTERS {u}: 2, 2, 2, 2, 0.25\n" in r.stdout for u in ("core", "dfma", "sfma", "imul"))

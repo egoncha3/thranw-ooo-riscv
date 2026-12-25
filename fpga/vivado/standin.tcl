@@ -149,8 +149,10 @@ proc synth_design {args} { set ::synthesised 1
 }
 foreach c {opt_design place_design phys_opt_design write_checkpoint} { proc $c {args} {} }
 proc route_design {args} { set ::routed 1 }
+proc open_checkpoint {f} { set ::synthesised 1 }
+proc get_cells {args} { if {!$::synthesised} { fail "no design" }; if {![string match "REF_NAME =~ *" [flag $args -filter]]} { fail "get_cells $args" }; return {r1 r2} }
 proc get_clocks {args} { return clk_out1_rv64sys_clk_0 }
-proc get_timing_paths {args} { if {!$::routed} { fail "no routed design" }; return [expr {[flag $args -max_paths] > 1 ? {p1 p2 p3} : "p1"}] }
+proc get_timing_paths {args} { if {!$::routed && !($::synthesised && "-quiet" in $args)} { fail "no routed design" }; return [expr {[flag $args -max_paths] > 1 ? {p1 p2 p3} : "p1"}] }
 foreach c {report_timing_summary report_timing report_utilization report_design_analysis report_ram_utilization report_drc report_clock_interaction report_cdc} {
     proc $c {args} { if {!$::routed && !($::synthesised && [string match "*_synth*" $args])} { fail "no routed design" }
         set f [open [flag $args -file] w]; puts $f "| CLB LUTs                   | 71234 |     0 |\n| Block RAM Tile | 88.5 |"; close $f }
