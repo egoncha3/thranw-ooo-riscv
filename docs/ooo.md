@@ -78,6 +78,12 @@ decided at dispatch: the instruction before it in the decode register may still 
   that dependent is cancelled at the end of the same cycle and it stays in the
   queue. Nothing ever has to be replayed. The value comes from the load's
   align stage through a bypass in EX.
+- **The select starts from registers.** Whether an entry's operands are ready (`rq`) is worked out as the wakeups
+  arrive, a cycle ahead. Whether a memory instruction has nothing older in its way (`clr`) comes from the cycle before, too:
+  that may let it go a cycle late, never too early, as what is older only gets less. A retry clears it.
+- **Every operand knows where it is** (`b1` .. `b3`): the register file's bank, and whether it is being written in this
+  very cycle. The wakeup says so, or the register file's table at dispatch. So a read needs no lookup and no compare
+  with the write ports. `checks.sv` compares every read with what that would have said.
 
 ## Floating point
 
@@ -102,7 +108,9 @@ A load doesn't wait for older stores that don't have one yet: it assumes they
 go somewhere else, and is run again if that was wrong.
 
 - **AGU:** address, D-TLB, all memory exceptions. Stores put their address in
-  their store-queue entry; they are done once the data is there too.
+  their store-queue entry; they are done once the data is there too. It has two places, used in turn: one works, the
+  other takes the next instruction. So the issue queue sees from a register whether there is room, and needn't
+  wait for what the translation says.
 - **Second AGU, for stores:** an ordinary store (aligned, cached, allowed, page in the D-TLB) only needs its address
   put into the store queue. It does that through a port of its own, beside a load. Any other goes back to the issue queue after
   a cycle and then through the first AGU (`ga`), so faults, walks and devices still start in one place. The port never waits,
@@ -110,7 +118,14 @@ go somewhere else, and is run again if that was wrong.
 - **Lookup:** D$ and store queue together, byte by byte. Only older stores
   count (each load knows the queue position at its dispatch), and of those only
   the ones with an address. If one of them still lacks the data for a byte the
-  load wants, the load has to wait.
+  load wants, the load has to wait. Entries are compared where they are: which are older than the load, and which of two is
+  the younger, is known from the cycle before (`sq_old`, `sq_yng`). An entry that has just gone to the D$ may still answer, with the
+  same data.
+- **Aligned first, chosen then** (`rv64_ldfmt`): every source (D$ way, store-queue entry, refill beat) is aligned and extended
+  while the tags are compared, so the align stage holds the finished result. Data that arrives late is aligned on its way into
+  the load-miss queue.
+- **A refill may start** only if no older store has the load's doubleword, or a cycle later if they didn't have all of it:
+  how much they have is known too late for the D$.
 - **Load table:** address and bytes of every load that has read, by ROB number.
   A store that gets its address compares it with all younger loads, and with
   the one in the lookup stage in that cycle. A match means the load read too
@@ -139,7 +154,7 @@ go somewhere else, and is run again if that was wrong.
   a refill at worst.
 - **Misses** wait in the load-miss queue and write back when their doubleword
   arrives, in any order. Later loads and everything else carry on.
-- **Stores** go to the D$ after commit, in order, from the store queue.
+- **Stores** go to the D$ after commit, in order, from a copy of the two entries at the head of the store queue, in registers.
 - **`FENCE`** (before loads) sits in the issue queue like an atomic, so younger loads wait for it,
   and is done once it is the oldest instruction: then the older loads have their data.
 - **Atomics, `cbo.*` and uncached accesses** execute when they are the oldest
@@ -155,7 +170,7 @@ go somewhere else, and is run again if that was wrong.
   younger one.
 - Interrupts are taken between instructions, on the oldest one, in a cycle
   that commits nothing. Not while an atomic / uncached access or a serialising
-  instruction is executing.
+  instruction is executing. They act a cycle after they are there; `time` is a cycle old, too.
 - **Serialising ("system") instructions:** CSR accesses, ECALL, EBREAK, xRET,
   WFI, FENCE.I, SFENCE.VMA, illegal instructions and every fetch fault marker.
   Nothing is dispatched behind one until it has finished; it executes as the
