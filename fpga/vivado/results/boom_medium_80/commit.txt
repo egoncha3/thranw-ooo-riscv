@@ -1,0 +1,2 @@
+branch boom-comparison, commit f22bee884e33e50dcae0cb725c1c5991830d6e00
+size=medium mhz=80, Vivado 2025.1, effort=fast.
