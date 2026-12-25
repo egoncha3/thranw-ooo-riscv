@@ -57,7 +57,7 @@ Verilator comes first on `PATH`.
   order, 50.7 -> 34.2 out of order.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
-- 715 injected bugs, all caught, each when its file last changed.
+- 717 injected bugs, all caught, each when its file last changed.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
@@ -110,6 +110,9 @@ Verilator comes first on `PATH`.
 
 ## Lessons
 
+- **A complete system finds what the tests don't.** Ubuntu with systemd hung the OOO core after a billion clocks, where random programs, compliance
+  tests and small Linux had all passed: a walk whose load was gone met an atomic. The simulator's checkpoint showed the state
+  within minutes (`linux/board_sim.cpp`, `+save`/`+load`). Ask of every "the stage is empty": what may still enter it?
 - **An index into packed elements whose width isn't a power of two becomes a
   multiplier** in Yosys (`arr[i]` with 38-bit elements). Use a loop with
   `if (idx == i)`, or an AND-OR read. For a large table read by number, a copy of it padded
