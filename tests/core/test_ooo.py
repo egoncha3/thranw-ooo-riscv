@@ -211,6 +211,8 @@ def test_ooo_behind_csr(kind):
             "ports": ["CSR instruction waits for the write port", "mispredict behind a waiting CSR instruction"]}[kind]
     for what in want + ["dispatch behind a CSR instruction", "CSR operand read before it is the oldest"]:
         assert seen[what] >= 2, (what, dict(seen))
+    # once for each of the eight, then they go alone
+    assert seen["CSR write squashes what is behind it"] <= 8, dict(seen)
 
 
 def test_ooo_behind_csr_interrupts():
@@ -288,7 +290,7 @@ WHOLE_LINES = {
         sd   x4, {last}(x20)
         ld   x5, 24(x20)
         ld   x6, 16(x20)
-        add  x3, x5, x6""" for k, (odd, last) in enumerate([("nop", 32), ("sw x7, 24(x20)", 40), ("sd x4, 24(x20)", 24), ("sd x5, 0(x20)", 24), ("fence.i", 24),
+        add  x3, x5, x6""" for k, (odd, last) in enumerate([("nop", 32), ("nop", 8), ("sw x7, 24(x20)", 40), ("sd x4, 24(x20)", 24), ("sd x5, 0(x20)", 24), ("fence.i", 24),
                                                 ("amoadd.d.aqrl x5, x6, (x31)", 24), ("amoadd.d x5, x6, (x31)", 24), ("divu x4, x7, x2", 24),
                                                 ("fence", 24), ("sb x5, 25(x20)", 24)] * 5)),
 }
