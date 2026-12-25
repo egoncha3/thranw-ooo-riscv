@@ -509,6 +509,8 @@
  "plic_completes_for_other_context": "tests/unit/test_units.py::test_unit[rv64_plic]",
  "plic_threshold_read_claims": "tests/unit/test_units.py::test_unit[rv64_plic]",
  "device_read_always_8_bytes": "tests/core/test_core.py::test_plic_interrupts",
+ "csr_undelegated_s_interrupt_cause": "tests/core/test_core.py::test_irq_and_what_allows_it[mideleg]",
+ "csr_write_pairs_with_next": "tests/core/test_core.py::test_irq_and_what_allows_it[mie_bit]",
  "csr_seip_pin_latched": "tests/core/test_core.py::test_plic_interrupts",
  "csr_seip_pin_ignored": "tests/core/test_core.py::test_plic_interrupts",
  "fp_boxing_unchecked": "tests/unit/test_units.py::test_unit[rv64_fpu]",
