@@ -579,6 +579,15 @@ module rv64_ooo_core
   logic [NWK-1:0]       wk_v, wq_v;
   logic [NWK-1:0][PW-1:0]  wk_tag, wq_tag;
   logic [W-1:0]         d_r1, d_r2, d_r3;
+  // Where the register file has a source: {written in the next cycle, by which port}. The port's bank keeps it
+  // for good. By wakeup (below): load hit, [ALU 4,] special access, late load, DIV / FP divide / system, MUL / FP, ALU 1, ALU 0
+  localparam logic [NWK-1:0][2:0] WB = (NWK*3)'((W == 3) ? {3'd2, 3'd4, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0}
+                                                         : {3'd0, 3'd2, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0});
+  localparam logic [NWK-1:0]      WF = NWK'((W == 3) ? 8'b1110_0111 : 8'b0110_0111);
+  localparam int NWR = 2 + W;                    // write ports of the register file
+  localparam int BKW = $clog2(NWR);
+  logic [NA+ROB-1:0][BKW-1:0] lvt;
+  logic [W-1:0][3:0]    d_b1, d_b2, d_b3;
   for (genvar g = 0; g < W; g++) begin : g_rdy
     logic [NWK-1:0] m1, m2, m3;
     logic [2:0]     dp;
@@ -592,6 +601,21 @@ module rv64_ooo_core
     assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) && !dp[0];
     assign d_r2[g] = (prdy[d_s2[g]] || m2 != '0) && !dp[1];
     assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !dp[2];
+    always_comb begin
+      d_b1[g] = 4'(lvt[d_s1[g]]);
+      d_b2[g] = 4'(lvt[d_s2[g]]);
+      d_b3[g] = 4'(lvt[d_s3[g]]);
+      for (int w = 0; w < NWK; w++) begin
+        if (wq_v[w] && wq_tag[w] == d_s1[g]) d_b1[g] = {1'b0,  WB[w]};
+        if (wq_v[w] && wq_tag[w] == d_s2[g]) d_b2[g] = {1'b0,  WB[w]};
+        if (wq_v[w] && wq_tag[w] == d_s3[g]) d_b3[g] = {1'b0,  WB[w]};
+      end
+      for (int w = 0; w < NWK; w++) begin
+        if (wk_v[w] && wk_tag[w] == d_s1[g]) d_b1[g] = {WF[w], WB[w]};
+        if (wk_v[w] && wk_tag[w] == d_s2[g]) d_b2[g] = {WF[w], WB[w]};
+        if (wk_v[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], WB[w]};
+      end
+    end
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -787,6 +811,8 @@ module rv64_ooo_core
   logic [NIP-1:0]      i_v, i_s1_ld, i_s2_ld;
   logic [NIP-1:0][RW-1:0] i_rob;
   logic [NIP-1:0][PW-1:0] i_s1, i_s2, i_d;
+  logic [NIP-1:0][3:0]    i_b1, i_b2;            // where the register file has the source
+  logic [3:0]             i_b3, sa_b1;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [IXW-1:0]  i_ix, ag_ix, lk_ix;
   logic            iq_ag_done, iq_ag_retry, iq_lk_done, iq_lk_retry, iq_st_data, old_v;
@@ -799,7 +825,8 @@ module rv64_ooo_core
   logic [PW-1:0]      lk_tag;
   logic [63:0]     ld_val;                       // load align stage: EX bypass
 
-  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1), .W(W)) u_iq (
+  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1), .W(W),
+              .WB(WB[NWK-2:0]), .WF(WF[NWK-2:0]), .LB(WB[NWK-1])) u_iq (
     .clk       (clk),
     .rst_n     (rst_n),
     .rob_head  (h0),
@@ -817,6 +844,9 @@ module rv64_ooo_core
     .d_r1      (d_r1),
     .d_r2      (d_r2),
     .d_r3      (d_r3),
+    .d_b1      (d_b1),
+    .d_b2      (d_b2),
+    .d_b3      (d_b3),
     .d_d       (d_new),
     .space     (iq_space),
     .wk_v      (wk_v[NWK-2:0]),                  // (all but load hits: it knows those)
@@ -835,6 +865,10 @@ module rv64_ooo_core
     .i_s2      (i_s2),
     .i_s1_ld   (i_s1_ld),
     .i_s2_ld   (i_s2_ld),
+    .i_b1      (i_b1),
+    .i_b2      (i_b2),
+    .i_b3      (i_b3),
+    .sa_b1     (sa_b1),
     .i_s3      (i_s3),
     .i_s3_ld   (i_s3_ld),
     .i_d       (i_d),
@@ -866,8 +900,8 @@ module rv64_ooo_core
   // Writes: port 0, port 1, loads, MUL / DIV / FP / system, port 4.
   localparam int NRC = 3 + 2 * W;                // where the commit trace begins
   localparam int NRD = NRC + W + 1 + (FPU ? 1 : 0);
-  localparam int NWR = 2 + W;
   logic [NRD-1:0][PW-1:0]  pr_ra;
+  logic [NRD-1:0][BKW:0]   pr_src;
   logic [NRD-1:0][63:0] pr_rd;
   logic [63:0]          rd_s3;
   logic [NWR-1:0]         pr_we;
@@ -876,19 +910,27 @@ module rv64_ooo_core
   logic             sy_read;
   logic [PW-1:0]       sy_s1;
   if (FPU) begin : g_rd3
-    assign pr_ra[NRD-1] = i_s3;
+    assign pr_ra[NRD-1]  = i_s3;
+    assign pr_src[NRD-1] = {i_b3[3], i_b3[BKW-1:0]};
     assign rd_s3        = pr_rd[NRD-1];
   end else begin : g_no_rd3
     assign rd_s3        = 64'b0;
   end
-  assign pr_ra[6:0] = {i_s2[3], i_s2[2], i_s1[2], i_s2[1], i_s1[1], i_s2[0], sy_read ? sy_s1 : i_s1[0]};
+  // (a system instruction is alone: port 0 selects nothing and its number is 0)
+  assign pr_ra[6:0] = {i_s2[3], i_s2[2], i_s1[2], i_s2[1], i_s1[1], i_s2[0], i_s1[0] | (sy_s1 & {PW{sy_read}})};
+  assign pr_src[6:1] = {i_b2[3][3], i_b2[3][BKW-1:0], i_b2[2][3], i_b2[2][BKW-1:0], i_b1[2][3], i_b1[2][BKW-1:0],
+                        i_b2[1][3], i_b2[1][BKW-1:0], i_b1[1][3], i_b1[1][BKW-1:0], i_b2[0][3], i_b2[0][BKW-1:0]};
+  assign pr_src[0]   = {i_b1[0][3], i_b1[0][BKW-1:0] | (lvt[sy_s1] & {BKW{sy_read}})};
   if (W == 3) begin : g_rd4
-    assign pr_ra[8:7] = {i_s2[4], i_s1[4]};
+    assign pr_ra[8:7]  = {i_s2[4], i_s1[4]};
+    assign pr_src[8:7] = {i_b2[4][3], i_b2[4][BKW-1:0], i_b1[4][3], i_b1[4][BKW-1:0]};
   end
   assign pr_ra[NRC +: W] = c_new;
   assign pr_ra[NRC + W]  = sa_s1;
-  rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .NW(NWR)) u_prf (
-    .clk (clk), .rst_n (rst_n), .ra (pr_ra), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd)
+  assign pr_src[NRC +: W] = '0;
+  assign pr_src[NRC + W]  = {sa_b1[3], sa_b1[BKW-1:0]};
+  rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .L0(NRC), .NL(W), .NW(NWR)) u_prf (
+    .clk (clk), .rst_n (rst_n), .ra (pr_ra), .src (pr_src), .lvt (lvt), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd)
   );
 
   // ===========================================================================
@@ -1646,6 +1688,12 @@ module rv64_ooo_core
   // ===========================================================================
   // CSR file
   // ===========================================================================
+  // The time, a cycle old: the CLINT may be far away
+  logic [63:0] mtime_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) mtime_q <= 64'b0;
+    else        mtime_q <= mtime;
+  end
   rv64_csr #(.MTVEC_RESET(MTVEC_RESET), .FPU(FPU)) u_csr (
     .clk             (clk),
     .rst_n           (rst_n),
@@ -1677,7 +1725,7 @@ module rv64_ooo_core
     .fp_dirty        (c_fwe),
     .frm_o           (frm),
     .fs_off          (fs_off),
-    .mtime           (mtime),
+    .mtime           (mtime_q),
     .irq_pending     (irq_pending),
     .irq_cause       (irq_cause),
     .minstret_lo     (trap_instret),

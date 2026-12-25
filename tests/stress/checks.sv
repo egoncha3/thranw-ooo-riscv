@@ -150,6 +150,29 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   `NEVER("more in flight than the ROB holds", (rob_tail - rob_head) > (RW+1)'(ROB))
 endmodule
 
+// A reader of the register file knows where its value is: the answer is the one the table and the write ports give
+module chk_prf #(parameter int NR = 8, L0 = 0, NL = 1, NW = 4, PW = 7, BW = 2, N = 96) (
+  input logic clk, rst_n,
+  input logic [NR-1:0][PW-1:0] ra,
+  input logic [NR-1:0][BW:0] src,
+  input logic [N-1:0][BW-1:0] lvt,
+  input logic [NW-1:0] we,
+  input logic [NW-1:0][PW-1:0] wa,
+  input logic [NR-1:0] rv                                 // reads that count
+);
+  logic wrong;
+  always_comb begin
+    logic [BW:0] want;
+    wrong = 1'b0;  want = '0;
+    for (int r = 0; r < NR; r++) begin
+      want = {1'b0, lvt[ra[r]]};
+      for (int w = 0; w < NW; w++) if (we[w] && wa[w] == ra[r]) want = {1'b1, BW'(w)};
+      if (rv[r] && ra[r] != '0 && !(r >= L0 && r < L0 + NL) && src[r] != want) wrong = 1'b1;
+    end
+  end
+  `NEVER("an operand is read from the wrong bank", wrong)
+endmodule
+
 // In-order core: an instruction traps or needs a walk, not both, and nothing traps while a walk runs
 module chk_core (
   input logic clk, rst_n, x_exc, x_walk, trap_take, walking, walk_q, ptw_busy, commit0
@@ -163,6 +186,11 @@ endmodule
 `ifndef NO_OOO
 bind rv64_ooo_lsu chk_ooo_lsu #(.LMQ(LMQ), .MSHRS(MSHRS), .SQ(SQ), .MW(MW), .SW(SW)) u_chk (
   .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .pt_tlb (u_ptw.state == 2'd3), .*);
+bind rv64_ooo_core chk_prf #(.NR(NRD), .L0(NRC), .NL(W), .NW(NWR), .PW(PW), .BW(BKW), .N(NA+ROB)) u_chk_prf (
+  .ra (pr_ra), .src (pr_src), .lvt (lvt), .we (pr_we), .wa (pr_wa), .*,
+  .rv (NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, W'(0), (2*W-4)'({i_v[NIP-1] && !i_s2_ld[NIP-1], i_v[NIP-1] && !i_s1_ld[NIP-1]}),
+             i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
+             i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})));
 bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR)) u_chk (.*);
 `else
 bind rv64_core chk_core u_chk (.*);
