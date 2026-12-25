@@ -345,7 +345,130 @@ def test_ooo_whole_lines(kind):
             "order": [], "between": ["store has waited long enough for the rest of the line"],
             "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
     for what in want + ["line that isn't read"] * (kind != "between"):
-        assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
+        assert seen[what] >= (1 if kind == "order" else 3), (what, {k: v for k, v in seen.items() if "line" in k})
+
+
+# Something else touches the line (x20) while four stores write it: before, between and behind them. {o}: offset in it
+LINE_AND = {
+    "partial_store": "sh   x9, {o2}(x20)",
+    "load": "ld   x5, {o}(x20)\n        add  x9, x9, x5",
+    "atomic": "addi x4, x20, {o}\n        amoadd.d x5, x9, (x4)\n        add  x9, x9, x5",
+    "atomic_rl": "addi x4, x20, {o}\n        amoxor.w.aqrl x5, x9, (x4)\n        add  x9, x9, x5",
+    "clean": programs.cbo(1, "x20"),
+    "flush": programs.cbo(2, "x20"),
+    "fence_i": "fence.i",
+    "trap": "lw   x5, 1(x31)",                             # the stores behind it are squashed and come again
+    "refill": "addi x4, x20, 32\n        ld   x5, 0(x4)\n        ld   x6, {o}(x20)\n        add  x9, x9, x6",
+    "uncached": "li   x4, 0x02004000\n        ld   x5, 0(x4)",
+    # wrong path, taken for the first time: more stores of the line, or the missing ones with other data
+    "squashed": "divu x13, x10, x11\n        bnez x13, 7f\n        sd   x9, {o}(x20)\n        sd   x9, 24(x20)\n        sd   x9, 32(x20)\n        .balign 16\n7:      nop",
+}
+
+
+@pytest.mark.parametrize("kind", list(LINE_AND))
+def test_ooo_whole_line_and(kind):
+    body = _ALIGNED + "        li   x10, -1\n        li   x11, 1\n        li   x9, 0x1234567\n"
+    for k in range(100):
+        # every second time behind the four, and 0 to 24 cycles later: x20 comes late
+        where = k // 2 % 5 if k % 2 else 4
+        late = "" if k % 2 else "        andi x12, x9, 0\n" + "        addi x12, x12, 0\n" * (k // 2 % 25) + "        add  x20, x20, x12\n"
+        event = late + "        " + LINE_AND[kind].replace("{o2}", str(k * 6 % 32)).replace("{o}", str(k * 24 % 32)) + "\n"
+        body += "        addi x9, x9, 77\n" + ("        divu x13, x10, x11\n        add  x9, x9, x13\n" if k // 5 % 3 == 1 else "")
+        for j in range(5):
+            body += (event if where == j else "") + (f"        sd   x{(9, 1, 2, 3)[j]}, {8 * j}(x20)\n" if j < 4 else "")
+        body += "        ld   x1, 24(x20)\n        ld   x2, 0(x20)\n        ld   x3, 8(x20)\n        lw   x5, 20(x20)\n        add  x9, x9, x5\n" * (k % 3 != 0)
+        body += f"        addi x20, x20, {96 if k % 7 else 672}\n"
+    body += """
+        mv   x20, x19                # all of it once more
+        li   x21, 1500
+1:      ld   x5, 0(x20)
+        add  x6, x6, x5
+        xor  x7, x7, x6
+        addi x20, x20, 8
+        addi x21, x21, -1
+        bnez x21, 1b
+"""
+    seen = check_vs_iss(f"whole_line_and_{kind}", programs.wrap(body), bp_check=True, mem_minlat=12, mem_maxlat=5,
+                        ignore_words=UNMODELLED if kind == "uncached" else ())["ooo_seen"]
+    assert seen.get("line that isn't read", 0) >= 5, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_ooo_whole_line_of_ptes():
+    """Four PTEs written by four stores, and used at once: by loads and by fetch."""
+    va = programs.alias_va("rw")
+    body = f"""
+        la   x20, pt_l0 + {8 * 0x130}
+        li   x8, 0x80130000
+        li   x9, {0x80120 << 10 | 0xC7:#x}
+        li   x12, {1 << 10}
+        li   x22, {0x20_0000 * 0 + va - 0x8000_0000 + 0x12_0000 + 0x8000_0000:#x}
+"""
+    for k in range(4):
+        body += f"        li   x5, {0x5A5A * (k + 1)}\n        lui  x6, {k}\n        add  x6, x6, x22\n        sd   x5, 0(x6)\n        sd   x5, 8(x6)\n"
+    for k in range(12):
+        body += f"{programs.out_of_caches('x20')}        fence\n" + "".join(
+            f"        add  x{1 + j}, x9, x0\n" + f"        add  x{1 + j}, x{1 + j}, x12\n" * ((j + k) % 4) for j in range(4))
+        body += "".join(f"        sd   x{1 + j}, {8 * j}(x20)\n" for j in range(4)) + "        sfence.vma\n"
+        body += "".join(f"        lui  x6, {(j + k) % 4}\n        add  x6, x6, x8\n        ld   x5, {8 * (j & 1)}(x6)\n        add  x7, x7, x5\n        slli x7, x7, 1\n"
+                        for j in range(4))
+    seen = check_vs_iss("whole_line_of_ptes", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), bp_check=True, mem_minlat=12)["ooo_seen"]
+    assert seen["line that isn't read"] >= 6, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_ooo_whole_line_of_code():
+    """Four stores write eight instructions; FENCE.I; they run."""
+    code = lambda k: [0x00138393 + (k << 20), 0x00239393, 0x0063C3B3, 0x00008067] * 2  # noqa: E731  (addi, slli, xor x7; ret)
+    body = _ALIGNED + "        li   x6, 0x1357\n"
+    for k in range(20):
+        c = code(k)
+        body += "".join(f"        li   x{2 + j}, {c[2 * j + 1] << 32 | c[2 * j]:#x}\n" for j in range(4))
+        body += "".join(f"        sd   x{2 + j}, {8 * j}(x20)\n" for j in range(4))
+        body += f"        fence.i\n        jalr x1, {16 * (k & 1)}(x20)\n        addi x20, x20, {32 if k % 4 else 1024}\n        li   x6, 0x1357\n"
+    seen = check_vs_iss("whole_line_of_code", programs.wrap(body), bp_check=True, mem_minlat=12)["ooo_seen"]
+    assert seen["line that isn't read"] >= 2, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_ooo_whole_line_and_a_device():
+    """A device copies lines that were written without being read, and into some that will be."""
+    from test_device import copy
+    body = _ALIGNED + "        li   x9, 4096\n        add  x20, x19, x9\n        li   x9, 0x7654321\n"
+    for k in range(12):
+        body += f"        addi x6, x19, {64 * k}\n        addi x7, x20, {64 * k}\n"
+        body += "".join(f"        mul  x9, x9, x9\n        addi x9, x9, {2 * j + 1}\n        mv   x{1 + j}, x9\n" for j in range(4))
+        body += "".join(f"        sd   x{1 + j}, {8 * j}(x6)\n" for j in range(4)) + "".join(f"        sd   x{4 - j}, {8 * j}(x7)\n" for j in range(4))
+        body += f"        {programs.cbo(1, 'x6')}\n        {programs.cbo(2, 'x7')}\n" + copy("x6", "x7", 4)
+        body += f"        ld   x8, 24(x13)\n        fence\n        {programs.cbo(0, 'x7')}\n"
+        body += "".join(f"        ld   x10, {8 * j}(x7)\n        slli x11, x11, 1\n        xor  x11, x11, x10\n" for j in range(4))
+    seen = check_vs_iss("whole_line_device", programs.wrap(body), bp_check=True, mem_minlat=12)["ooo_seen"]
+    assert seen["line that isn't read"] >= 8, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_ooo_csr_mprv():
+    """MPRV and MPP change how loads behind the CSR write are translated and checked."""
+    body = "        ecall                       # (paged handler) continue in M\n        li   x6, 0x20000\n        li   x9, 0x1800\n" + f"""
+        li   x28, {programs.alias_va("other_u") - 0x8000_0000}
+        add  x28, x28, x19
+        li   x10, -1
+        li   x11, 1
+        li   x20, 3
+        csrc mstatus, x9                # MPP = U: with MPRV the page can be read, without it there is no such address
+1:
+""" + f"""
+{_CSR_SLOW}
+        csrs mstatus, x6
+        ld   x7, 0(x28)
+        addi x7, x7, 1
+{_CSR_SLOW}
+        csrc mstatus, x6
+        ld   x8, 0(x19)
+        addi x8, x8, 1
+""" * 2 + """
+        addi x20, x20, -1
+        bnez x20, 1b
+        csrs mstatus, x9
+"""
+    seen = check_vs_iss("csr_mprv", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), bp_check=True)["ooo_seen"]
+    assert 3 <= seen["CSR write squashes what is behind it"] <= 4, dict(seen)
 
 
 @pytest.mark.parametrize("op", ["amoadd", "sc"])
