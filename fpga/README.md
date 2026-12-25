@@ -42,7 +42,8 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
-| **Out-of-order, three wide, with the memory work** (commit 89e2430) | **129.9 MHz** | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
+| **Out-of-order, three wide, second memory port** (commit 19a19ac) | **131.8 MHz** | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
+| the same without the second port (commit 89e2430) | 129.9 MHz | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
 | Two wide, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
 | the same without the registers | 116.1 MHz | 130 | | | |
 | Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
