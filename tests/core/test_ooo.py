@@ -394,7 +394,9 @@ _GROUPS = """
 
 @wide
 def test_ooo_groups_of_three():
-    code = "    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n" + (_GROUPS + "    nop\n") * 12
+    # (three times: at first the instructions come from the memory, too late to pile up behind the divide)
+    code = ("    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n    li x16, 3\n7:\n" + (_GROUPS + "    nop\n") * 12 +
+            "    addi x16, x16, -1\n    beqz x16, 8f\n    j 7b\n8:  nop\n")
     res = check_vs_iss("groups_of_three", programs.wrap(code), bp_check=True)
     seen = res["ooo_seen"]
     for what in ("three dispatched", "three committed", "three stores committed", "second branch waits for the next cycle",
@@ -483,6 +485,10 @@ def test_ooo_wrong_path_into_device(mode):
     assert res["ooo_seen"]["mispredict squashes fetch outside RAM"] >= 4, res["ooo_seen"]
 
 
+# The walker forgets its pointers to tables, so that the next walk starts at the root. The TLBs only lose this page, which nobody uses
+_FROM_ROOT = "        li   x26, 0x801F0000\n        sfence.vma x26\n"
+
+
 def _walk_beside_special(special: str, rounds: int = 64) -> str:
     # Each round: a wrong-path load starts a page-table walk, whose first reads miss the D$. The right path
     # goes on with a special access, which waits for the first miss as well; then the walk's next reads would run
@@ -510,8 +516,8 @@ def _walk_beside_special(special: str, rounds: int = 64) -> str:
         ld   x5, 0(x21)
         ld   x5, 0(x22)
         ld   x5, {8 * k}(x9)
-        {programs.cbo(2, 'x23')}
-        {programs.cbo(2, 'x20' if k & 1 else 'x24')}
+{programs.out_of_caches('x23', flush=True)}{programs.out_of_caches('x20' if k & 1 else 'x24', flush=True)}
+{_FROM_ROOT}
         fence
         ld   x13, 0(x31)            # (the branch gets ready some time after the fence, during the walk)
         or   x13, x13, x11
@@ -559,14 +565,14 @@ def _walk_beside_flush(rounds: int = 24) -> str:
         li   x8, {0x8010_0000 + 4096 * 4 * k:#x}
         addi x24, x9, {32 * k}
         addi x22, x21, {32 * k}
-        ld   x5, 0(x24)
-        {programs.cbo(2, 'x24')}
+{programs.out_of_caches('x24', flush=True)}
 """ + f"""        addi x7, x7, 3
         sd   x7, 0(x22)
         add  x22, x22, x18
 """ * 6 + f"""
         ld   x5, 0(x31)             # (after the stores' own walks, and before the root leaves the D$)
         ld   x5, 0(x20)
+{_FROM_ROOT}
         {programs.cbo(2, 'x20')}
         fence
         ld   x13, 0(x31)
@@ -632,9 +638,7 @@ def test_ooo_corner_cases():
 """ * 6))
     # page walks whose load is squashed, and a TLB flush during them
     run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
-    if sim.L2:       # it makes all walks short but a program's first
-        for lat in (40, 60, 80):
-            run(f"walk_flush{lat}", squashed_walk("flush"), mem_minlat=lat, mem_maxlat=0)
+    run("walk_tlb_flush", squashed_walk("flush"), mem_minlat=60, mem_maxlat=0)
     run("device", _wrong_path_into_device(False))
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
@@ -675,7 +679,7 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
 """
     for k in range(rounds):
         body += f"""
-        {programs.cbo(2, 'x23')}
+{programs.out_of_caches('x23', flush=True)}
         fence
         sfence.vma
         ld   x5, 0(x22)             # the first of eight translations
@@ -686,6 +690,7 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
         addi x24, x20, 32
         {programs.cbo(2, 'x24')}
         {programs.cbo(2, 'x21')}
+{_FROM_ROOT}
         li   x24, 0x80118000
         fence
         ld   x13, 1024(x8)

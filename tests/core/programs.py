@@ -300,6 +300,17 @@ def alias_va(kind: str) -> int:
     return ALIAS_VA + ALIAS[kind] * 0x20_0000
 
 
+def out_of_caches(reg: str, flush: bool = False, tmp: str = "x5") -> str:
+    """The line at (reg), in the first 1 MiB of the RAM, leaves both data caches, so that a walk that reads it has to wait
+    for the memory: eight others of the same set in each of them, all through one 2 MiB translation. (With a second-level
+    cache CBO.FLUSH alone isn't enough: that is part of the memory.) Uses `tmp`, x25, x26."""
+    return (f"        {cbo(2, reg)}\n" if flush else "") + f"""
+        li   x25, {alias_va("rw") - 0x8000_0000 + 0x1_0000:#x}
+        add  x25, x25, {reg}
+        lui  x26, 16
+""" + f"        ld   {tmp}, 0(x25)\n        add  x25, x25, x26\n" * 8
+
+
 def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: int = 0,
                 menvcfg: int = 0, senvcfg: int = 0) -> str:
     """M-mode prologue fragment: page tables, satp, then MRET into `mode`
