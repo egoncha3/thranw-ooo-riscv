@@ -3,7 +3,7 @@
 import json, math, pathlib, re
 root = pathlib.Path(__file__).resolve().parents[2]
 res = json.loads((root / "build/boom/results.json").read_text()); doc = root / "docs/boom-comparison.md"
-SIMS = [("boom-medium", "BOOM medium"), ("boom-large", "BOOM large"), ("boom-mega", "BOOM mega"), ("ours", "Ours, 2 wide"), ("ours_three-wide", "Ours, 3 wide")]
+SIMS = [("boom-medium", "BOOM medium"), ("boom-large", "BOOM large"), ("boom-mega", "BOOM mega"), ("ours_two-wide", "Ours, 2 wide"), ("ours_release-all", "Ours, 3 wide")]
 
 
 def head(sims, first=""):
@@ -50,6 +50,16 @@ def options():
     return out + ["| tree after warm-up, cycles | " + " | ".join(f"{t(x):,}" for x in s) + " |"]
 
 
+def speed():                                           # clocks by Vivado (branch vivado-results), MHz
+    mhz = {"boom-medium": 88.1, "ours_two-wide": 132.3, "ours_release-all": 129.9}
+    out = ["| Millions per second | BOOM medium, 88.1 MHz | Ours, 2 wide, 132.3 MHz | Ours, 3 wide, 129.9 MHz | Ours 3 wide / BOOM medium | Large needs | Mega needs |", "|---|" + "---:|" * 6]
+    for p, l, n in (("coremark64", 0, "CoreMark"), ("dhrystone", 0, "Dhrystone"), ("bench", 0, "`bench.c`"), ("branchbench", 0, "`branchbench.c`"), ("mem", 0, "`membench.c`"),
+                    ("membig", 30, "`membench.c`, 512 KiB, slow memory")):
+        i = {s: mean(res[f"{s}|{p}_gc|{l}"]) for s, _ in SIMS}; v = [i[s] * f for s, f in mhz.items()]
+        out.append(f"| {n} | " + " | ".join(f"{x:.0f}" for x in v) + f" | {v[2] / v[0]:.1f} | " + " | ".join(f"{v[2] / i[s]:.0f} MHz" for s in ("boom-large", "boom-mega")) + " |")
+    return out
+
+
 def zb():
     o = SIMS[3:]; out = ["| | " + " | ".join(f"{n}, {i}" for _, n in o for i in ("rv64gc", "+ Zb*")) + " |", "|---|" + "---:|" * 4]
     out.append("| CoreMark/MHz | " + " | ".join(f"{res[f'{s}|coremark64_{i}|0']['score']:.2f}" for s, _ in o for i in ("gc", "zb")) + " |")
@@ -60,5 +70,5 @@ def zb():
     return out
 
 
-T = {"summary": summary, "options": options, "zb": zb, **{f"{p} {l}": (lambda p=p, l=l: kernels(f"{p}_gc|{l}")) for p in ("bench", "branchbench", "benchw", "branchbenchw", "mem", "membig") for l in (0, 30)}}
+T = {"summary": summary, "options": options, "speed": speed, "zb": zb, **{f"{p} {l}": (lambda p=p, l=l: kernels(f"{p}_gc|{l}")) for p in ("bench", "branchbench", "benchw", "branchbenchw", "mem", "membig") for l in (0, 30)}}
 doc.write_text(re.sub(r"<!-- (.+?) -->\n.*?<!-- end -->", lambda m: "\n".join([f"<!-- {m[1]} -->", *T[m[1]](), "<!-- end -->"]), doc.read_text(), flags=re.S))
