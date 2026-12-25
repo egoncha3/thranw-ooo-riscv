@@ -197,7 +197,7 @@ Verilator comes first on `PATH`.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
 
 - **Ask what a late answer decides, and work it out for both cases.** "Does a load start next?" came last of all and then went through the
-  ready bits. Two sets of them and the answer in a register of its own cost 60 flip-flops and no cycle.
+  ready bits. Two sets of them and the answer in a register of its own cost about 80 flip-flops and no cycle.
 - **"Somebody there is waiting" isn't "the right one is".** A second result of a load arrived when its ROB slot had a new owner,
   and marked that one as finished. The check only asked whether the slot was waiting. Compare identities.
 - **An invariant that fires after a merge may be too strict rather than right**, but find out why before touching it.
