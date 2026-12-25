@@ -1,0 +1,2 @@
+branch boom-comparison, commit 0ea9b43d69097135ff3d3ade0a623930ff6bea81
+size=mega mhz=70 stop=synth, Vivado 2025.1, effort=fast. It doesn't fit the chip, so only its size was measured.
