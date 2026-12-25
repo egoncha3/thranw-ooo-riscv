@@ -931,7 +931,8 @@ module rv64_ooo_lsu
   logic        m2_v, m2_ptw;
   logic [RW-1:0]  m2_rob;
   logic [PW-1:0]  m2_d;
-  logic [63:0] m2_dw, sp_rdata, sp_new;          // m2_dw: the load's result
+  (* max_fanout = 16 *) logic [63:0] m2_dw;      // the load's result: wanted all over the core
+  logic [63:0] sp_rdata, sp_new;
   logic [63:0] sp_val;
   logic [31:0] sp_pa;                            // its address (below)
   /* verilator lint_off UNUSEDSIGNAL */
@@ -1023,13 +1024,20 @@ module rv64_ooo_lsu
   end
 
   // A special access uses its address from a register: straight from the AGU it would be a
-  // path through the TLB, the D$ and the whole bus. (It starts the cycle after a_go_sp anyway.)
+  // path through the TLB, the D$ and the whole bus. (It starts the cycle after a_go_sp anyway.) The rest likewise
   logic [7:0]  sp_be;
+  logic        sp_amo, sp_we, sp_dbl;
+  logic [1:0]  sp_cbo;
+  logic [4:0]  sp_op;
+  logic [63:0] sp_wdata;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      sp_pa <= 32'b0;  sp_be <= 8'b0;
+      sp_pa <= 32'b0;  sp_be <= 8'b0;  sp_wdata <= 64'b0;
+      {sp_amo, sp_we, sp_dbl, sp_cbo, sp_op} <= '0;
     end else if (a_go_sp) begin
       sp_pa <= pa;     sp_be <= a_be;
+      sp_wdata <= a_amo ? st_wdata : sq_data[ax];
+      {sp_amo, sp_we, sp_dbl, sp_cbo, sp_op} <= {a_amo, a_we, a_f3[0], a_cbo, a_amo_op};
     end
   end
   assign ur_addr = sp_pa;
@@ -1093,14 +1101,14 @@ module rv64_ooo_lsu
     .fill_data  (fl_data),
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
     .sp_flush   (fl_busy),
-    .sp_amo     (a_amo),
-    .sp_cbo     (a_cbo),                         // (sp_flush goes first)
-    .sp_we      (a_we),
+    .sp_amo     (sp_amo),
+    .sp_cbo     (sp_cbo),                        // (sp_flush goes first)
+    .sp_we      (sp_we),
     .sp_addr    (sp_pa),
-    .sp_wdata   (a_amo ? st_wdata : sq_data[ax]),
+    .sp_wdata   (sp_wdata),
     .sp_be      (sp_be),
-    .sp_amo_op  (a_amo_op),
-    .sp_amo_d   (a_f3[0]),
+    .sp_amo_op  (sp_op),
+    .sp_amo_d   (sp_dbl),
     .sp_done    (sp_done),
     .sp_rdata   (sp_rdata),
     .sp_wrote   (sp_wrote),

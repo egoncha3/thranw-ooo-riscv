@@ -53,6 +53,18 @@ MUTATIONS = {
         "assign n_ptgt[0]    = (n_fault[0] != 2'd0) ? n_ftval : n_ptgt0;",
         "assign n_ptgt[0]    = n_ptgt0;"),
     # ---- what is known a cycle ahead: readiness, permission, banks, ages, whether the ROB is empty
+    "ooo_iq_answer_about_new_load_lost": (
+        'rv64_ooo_iq.sv',
+        "      lg  <= ln_go;\n",
+        "      lg  <= 1'b0;\n"),
+    "ooo_iq_dispatch_ready_for_new_load_wrong": (
+        'rv64_ooo_iq.sv',
+        "rq_g[i]  <= (d_r1[k] || dt1[k]) && (",
+        "rq_g[i]  <= ("),
+    "special_operation_on_a_stores_line": (
+        'rv64_dcache.sv',
+        "alt_line <= sp_req ? sp_addr[31:5] : hp_go",
+        "alt_line <= hp_go"),
     "ooo_iq_goes_again_after_retry": (
         'rv64_ooo_iq.sv',
         " && !(ag_retry_old && ag_ix == EW'(g)) && !(lk_retry_data && lk_ix == EW'(g));",
@@ -173,8 +185,8 @@ MUTATIONS = {
         "pb_c[i]     <= pc16[w_o[i]];"),
     "ooo_mul_takes_load_too_early": (
         'rv64_ooo_iq.sv',
-        ' && ok3[g] && !(kmul[g] && (n1[g] || n2[g]));',
-        ' && ok3[g];'),
+        ' & (r3 | w3 | t3) & ~(kmul & (t1 | t2));',
+        ' & (r3 | w3 | t3);'),
     "ooo_mispredict_leaves_ex": (
         "rv64_ooo_core.sv",
         "assign x0_live   = x0_v && !flush && !(kill && x0_age > kill_age);",
@@ -199,20 +211,20 @@ MUTATIONS = {
     ),
     "ooo_iq_load_in_lookup_forgotten": (
         "rv64_ooo_iq.sv",
-        "assign n1[g]    = ln_go ? (ln_tag == s1[g]) : (l1[g] && ln_hold);",
-        "assign n1[g]    = ln_go && (ln_tag == s1[g]);"),
+        'assign h1[g]    = l1[g] && ln_hold;',
+        "assign h1[g]    = 1'b0;"),
     "ooo_iq_load_left_lookup": (
         "rv64_ooo_iq.sv",
-        "assign n2[g]    = ln_go ? (ln_tag == s2[g]) : (l2[g] && ln_hold);",
-        "assign n2[g]    = ln_go ? (ln_tag == s2[g]) : l2[g];"),
+        'assign h2[g]    = l2[g] && ln_hold;',
+        'assign h2[g]    = l2[g];'),
     "ooo_iq_dispatch_misses_load_entering_lookup": (
         "rv64_ooo_iq.sv",
-        "assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);",
-        "assign dl1[k] = !ln_go && ln_hold && ld_tag == d_s1[k];"),
+        'l1_g[i] <= dt1[k];',
+        "l1_g[i] <= 1'b0;"),
     "ooo_iq_dispatch_misses_load_staying_in_lookup": (
         "rv64_ooo_iq.sv",
-        "assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);",
-        "assign dl1[k] = ln_go && (ln_tag == d_s1[k]);"),
+        'assign dh1[k] = ln_hold && ld_tag == d_s1[k];',
+        "assign dh1[k] = 1'b0;"),
     "ooo_iq_hit_doesnt_wake": (
         "rv64_ooo_iq.sv",
         "assign w1[g]    = (m1 != '0) || (l1[g] && ld_hit);",
@@ -744,8 +756,8 @@ MUTATIONS = {
         'assign sd_op   = sd_val;'),
     "ooo_uncached_store_stale_data": (
         'rv64_ooo_lsu.sv',
-        '(a_amo ? st_wdata : sq_data[ax])',
-        '(st_wdata)'),
+        'sp_wdata <= a_amo ? st_wdata : sq_data[ax];',
+        'sp_wdata <= st_wdata;'),
     "ooo_store_data_flag_not_cleared": (
         "rv64_ooo_lsu.sv",
         "if (sq_new[i]) begin sq_av[i] <= 1'b0; sq_dv[i] <= 1'b0; end",
@@ -2060,8 +2072,8 @@ MUTATIONS = {
     # ------------------------------------------------ floating point, out-of-order core
     "ooo_fp_third_operand_not_waited": (
         'rv64_ooo_iq.sv',
-        'assign ok3[g]   = r3[g] || w3[g] || n3[g];',
-        "assign ok3[g]   = 1'b1;"),
+        '& (r3 | w3 | h3) & ~(kmul',
+        '& ~(kmul'),
     "ooo_fp_third_operand_miss_not_cancelled": (
         "rv64_ooo_iq.sv",
         "&& (q_r3 || p != 0)) || ld_hit;",
@@ -3535,8 +3547,8 @@ MUTATIONS = {
         'pf_turn && (state'),
     "dpf_line_of_store_instead": (
         'rv64_dcache.sv',
-        'alt_line <= hp_go ? hp_line : pf_addr[31:5];',
-        'alt_line <= pf_addr[31:5];'),
+        'alt_line <= sp_req ? sp_addr[31:5] : hp_go ? hp_line : pf_addr[31:5];',
+        'alt_line <= sp_req ? sp_addr[31:5] : pf_addr[31:5];'),
     "dpf_overtakes_cache_control": (
         'rv64_dcache.sv',
         'assign hp_go = hp_req && !pf_hw && !sp_req &&',

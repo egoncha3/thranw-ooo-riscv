@@ -173,8 +173,8 @@ module rv64_dcache #(
   assign p0_line = ld_addr[31:5];
   logic          pf_turn;                         // port 1 looks up `pf`, not the store
   logic          pf_hw;                           // ... no, `hp`
-  logic [26:0]   alt_line;                        // the line of either, chosen the cycle before
-  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_turn ? alt_line : st_addr[31:5];
+  logic [26:0]   alt_line;                        // the line of either or of a special operation, chosen the cycle before
+  assign p1_line = (state != S_IDLE || pf_turn) ? alt_line : st_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
   assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
   assign p1_req  = ((pf_turn || st_req) && state == S_IDLE) || (state == S_LOOK);
@@ -525,9 +525,9 @@ module rv64_dcache #(
       sp_new     <= 64'b0;
     end else begin
       // The store's line is on its way, no beat of it yet: time for a later store
-      pf_turn <= ((state == S_IDLE) && !pf_turn && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
+      pf_turn <= ((state == S_IDLE) && !sp_req && !pf_turn && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
       pf_hw   <= hp_go;
-      alt_line <= hp_go ? hp_line : pf_addr[31:5];     // (pf_req and pf_addr stay as they are for the next cycle)
+      alt_line <= sp_req ? sp_addr[31:5] : hp_go ? hp_line : pf_addr[31:5];     // (pf_req and pf_addr stay as they are for the next cycle)
       hp_late <= (!hp_req || pf_hw) ? 3'd0 : (hp_late == 3'd7) ? 3'd7 : hp_late + 3'd1;
 
       // ---- write-back queue

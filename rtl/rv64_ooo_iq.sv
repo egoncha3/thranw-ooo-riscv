@@ -17,6 +17,9 @@
 // as they arrive, and `clr` (no older memory instruction in the way) from the state before. The latter may be a cycle
 // late in letting something go, never in holding it back: what is older only gets less.
 //
+// Whether a new load enters the lookup stage (`ln_go`) is known last of all. So what depends on it is kept twice, for
+// both answers, and the answer in a register of its own (`lg`).
+//
 // Every source also carries where the register file has it (b1 .. b3): the bank, and whether it is being written
 // in this very cycle. Its wakeup says so.
 //
@@ -140,7 +143,7 @@ module rv64_ooo_iq #(
 
   logic [ENTRIES-1:0]      v, r1, r2, r3;
   logic [ENTRIES-1:0][RW-1:0] rob;
-  logic [ENTRIES-1:0][1:0] cls;
+  logic [ENTRIES-1:0]      c_alu, c_p0, c_mem;   // class, one-hot
   logic [ENTRIES-1:0]      kdiv, kmul, kfdiv, fast;
   logic [ENTRIES-1:0][PW-1:0] s1, s2, s3, d;
   // memory instructions only
@@ -151,16 +154,23 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]      ga;                   // store: takes port 2, the other one couldn't do it
   logic [ENTRIES-1:0][3:0] b1, b2, b3;           // where the value is: {being written now, bank}
   logic [ENTRIES-1:0]      rq, rq2;              // operands ready, if valid; the second one (store data)
+  logic                    lg;                   // a new load is in the lookup stage: _g holds, else _n
+  logic [ENTRIES-1:0]      rq_g, rq_n, rq2_g, rq2_n, l1_g, l1_n, l2_g, l2_n, l3_g, l3_n;
   logic [ENTRIES-1:0]      clr;                  // memory: nothing older in the way
   logic [ENTRIES-1:0]      l1, l2, l3;           // source is the load in the lookup stage
   logic [ENTRIES-1:0][ENTRIES-1:0] older;        // [g][h]: h was there before g
   logic [W-1:0][ENTRIES-1:0] take;               // entries for the dispatch slots
 
   // ------------------------------------------------------ per-entry status
-  logic [ENTRIES-1:0]      ok1, ok2, ok3, ready; // these count the load in lookup (ok*: next cycle)
-  logic [ENTRIES-1:0]      rq_n;
+  logic [ENTRIES-1:0]      ready;                // counts the load in lookup
   logic [ENTRIES-1:0][3:0] b1_n, b2_n, b3_n;
-  logic [ENTRIES-1:0]      w1, w2, w3, n1, n2, n3, young, todo;
+  logic [ENTRIES-1:0]      w1, w2, w3, young, todo;
+  logic [ENTRIES-1:0]      t1, t2, t3, h1, h2, h3;         // is the load that may enter; the one that stays
+  assign l1  = lg ? l1_g  : l1_n;
+  assign l2  = lg ? l2_g  : l2_n;
+  assign l3  = lg ? l3_g  : l3_n;
+  assign rq  = lg ? rq_g  : rq_n;
+  assign rq2 = lg ? rq2_g : rq2_n;
   logic [ENTRIES-1:0][RW-1:0] age;
   logic [RW-1:0]              kill_age;
   assign kill_age = kill_rob - rob_head;
@@ -175,15 +185,14 @@ module rv64_ooo_iq #(
     assign w1[g]    = (m1 != '0) || (l1[g] && ld_hit);
     assign w2[g]    = (m2 != '0) || (l2[g] && ld_hit);
     assign w3[g]    = (m3 != '0) || (l3[g] && ld_hit);
-    assign n1[g]    = ln_go ? (ln_tag == s1[g]) : (l1[g] && ln_hold);
-    assign n2[g]    = ln_go ? (ln_tag == s2[g]) : (l2[g] && ln_hold);
-    assign n3[g]    = ln_go ? (ln_tag == s3[g]) : (l3[g] && ln_hold);
-    assign ok1[g]   = r1[g] || w1[g] || n1[g];
-    assign ok2[g]   = r2[g] || w2[g] || n2[g];
-    assign ok3[g]   = r3[g] || w3[g] || n3[g];
+    assign t1[g]    = (ln_tag == s1[g]);
+    assign h1[g]    = l1[g] && ln_hold;
+    assign t2[g]    = (ln_tag == s2[g]);
+    assign h2[g]    = l2[g] && ln_hold;
+    assign t3[g]    = (ln_tag == s3[g]);
+    assign h3[g]    = l3[g] && ln_hold;
     // (a multiplication doesn't take its operands from the align stage, that path is too long:
     // it issues a cycle after the hit)
-    assign rq_n[g]  = ok1[g] && (ok2[g] || st[g]) && ok3[g] && !(kmul[g] && (n1[g] || n2[g]));
     assign ready[g] = v[g] && rq[g];
     always_comb begin
       b1_n[g] = {1'b0, b1[g][2:0]};
@@ -200,7 +209,7 @@ module rv64_ooo_iq #(
     end
     assign age[g]   = rob[g] - rob_head;
     assign young[g] = age[g] > kill_age;
-    assign todo[g]  = v[g] && (cls[g] == CLS_MEM) && !ad[g];
+    assign todo[g]  = v[g] && c_mem[g] && !ad[g];
   end
 
   // --------------------------------------------- memory: who may go when
@@ -235,8 +244,8 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]              a1, a2, a3, al, bo, mo, so, ao;
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
     logic [ENTRIES-1:0] ahead;                             // ready ALU ops before this one
-    assign alu[g] = ready[g] && (cls[g] == CLS_ALU);
-    assign own[g] = ready[g] && (cls[g] == CLS_P0) &&
+    assign alu[g] = ready[g] && c_alu[g];
+    assign own[g] = ready[g] && c_p0[g] &&
                     !(kdiv[g] && p0_wait[0]) && !(kmul[g] && p0_wait[1]) && !(kfdiv[g] && p0_wait[2]);
     assign sdt[g] = v[g] && st[g] && !dd[g] && rq2[g];
     assign ahead  = alu & older[g];
@@ -385,12 +394,15 @@ module rv64_ooo_iq #(
     space = (nb[ENTRIES][2] && W == 3) ? 2'd3 : nb[ENTRIES][1] ? 2'd2 : {1'b0, nb[ENTRIES][0]};
   end
 
-  // Sources that are the load in the lookup stage next cycle
-  logic [W-1:0] dl1, dl2, dl3;
+  // Sources that are the load in the lookup stage next cycle: a new one, or the one that stays
+  logic [W-1:0] dt1, dt2, dt3, dh1, dh2, dh3;
   for (genvar k = 0; k < W; k++) begin : g_dl
-    assign dl1[k] = ln_go ? (ln_tag == d_s1[k]) : (ln_hold && ld_tag == d_s1[k]);
-    assign dl2[k] = ln_go ? (ln_tag == d_s2[k]) : (ln_hold && ld_tag == d_s2[k]);
-    assign dl3[k] = ln_go ? (ln_tag == d_s3[k]) : (ln_hold && ld_tag == d_s3[k]);
+    assign dt1[k] = (ln_tag == d_s1[k]);
+    assign dt2[k] = (ln_tag == d_s2[k]);
+    assign dt3[k] = (ln_tag == d_s3[k]);
+    assign dh1[k] = ln_hold && ld_tag == d_s1[k];
+    assign dh2[k] = ln_hold && ld_tag == d_s2[k];
+    assign dh3[k] = ln_hold && ld_tag == d_s3[k];
   end
 
   // Slot k takes the k-th free entry (none is valid without those before it). A new entry comes
@@ -430,24 +442,27 @@ module rv64_ooo_iq #(
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      v   <= '0;  r1 <= '0;  r2 <= '0;  r3 <= '0;  s3 <= '0;  l1 <= '0;  l2 <= '0;  l3 <= '0;
+      v   <= '0;  r1 <= '0;  r2 <= '0;  r3 <= '0;  s3 <= '0;
       kdiv <= '0; kmul <= '0;  kfdiv <= '0;  fast <= '0;
-      rob <= '0;  cls <= '0; s1 <= '0;  s2 <= '0;  d <= '0;
+      rob <= '0;  c_alu <= '0;  c_p0 <= '0;  c_mem <= '0;  s1 <= '0;  s2 <= '0;  d <= '0;
       st  <= '0;  amo <= '0; wt <= '0;  fl <= '0;  ad <= '0;  dd <= '0;  ho <= '0;  hd <= '0;  ga <= '0;
-      b1  <= '0;  b2 <= '0;  b3 <= '0;  rq <= '0;  rq2 <= '0;  clr <= '0;
+      b1  <= '0;  b2 <= '0;  b3 <= '0;  clr <= '0;
+      lg  <= 1'b0;  {rq_g, rq_n, rq2_g, rq2_n, l1_g, l1_n, l2_g, l2_n, l3_g, l3_n} <= '0;
     end else begin
       b1  <= b1_n;
       b2  <= b2_n;
       b3  <= b3_n;
-      rq  <= rq_n;
-      rq2 <= ok2;
+      lg  <= ln_go;
+      {l1_g, l2_g, l3_g} <= {t1, t2, t3};
+      {l1_n, l2_n, l3_n} <= {h1, h2, h3};
+      rq_g  <= (r1 | w1 | t1) & (r2 | w2 | t2 | st) & (r3 | w3 | t3) & ~(kmul & (t1 | t2));
+      rq_n  <= (r1 | w1 | h1) & (r2 | w2 | h2 | st) & (r3 | w3 | h3) & ~(kmul & (h1 | h2));
+      rq2_g <= r2 | w2 | t2;
+      rq2_n <= r2 | w2 | h2;
       clr <= clr_n;
       r1 <= r1 | w1;
       r2 <= r2 | w2;
       r3 <= r3 | w3;
-      l1 <= n1;
-      l2 <= n2;
-      l3 <= n3;
       v  <= v & ~gone & ~(young & {ENTRIES{kill}}) & {ENTRIES{!flush}};
       ad <= ad_n;
       dd <= dd_n;
@@ -459,19 +474,24 @@ module rv64_ooo_iq #(
       for (int k = 0; k < W; k++) begin
         for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
           if (take_f[ENTRIES*k+i]) begin
-            v[i]   <= 1'b1;     rob[i] <= d_rob[k]; cls[i] <= d_cls[k];
+            v[i]   <= 1'b1;     rob[i] <= d_rob[k];
+            c_alu[i] <= (d_cls[k] == CLS_ALU);  c_p0[i] <= (d_cls[k] == CLS_P0);  c_mem[i] <= (d_cls[k] == CLS_MEM);
             s1[i]  <= d_s1[k];  s2[i]  <= d_s2[k];  d[i]   <= d_d[k];
             r1[i]  <= d_r1[k];  r2[i]  <= d_r2[k];
             s3[i]  <= d_s3[k];  r3[i]  <= d_r3[k];
-            l1[i]  <= dl1[k];   l2[i]  <= dl2[k];   l3[i]  <= dl3[k];
+            l1_g[i] <= dt1[k];  l2_g[i] <= dt2[k];  l3_g[i] <= dt3[k];
+            l1_n[i] <= dh1[k];  l2_n[i] <= dh2[k];  l3_n[i] <= dh3[k];
             {kfdiv[i], kmul[i], kdiv[i]} <= d_kind[k];  fast[i] <= d_fast[k];
             st[i]  <= d_st[k];  amo[i] <= d_amo[k]; wt[i]  <= d_wait[k];
             fl[i]  <= 1'b0;     ad[i]  <= 1'b0;     dd[i]  <= 1'b0;
             ho[i]  <= 1'b0;     hd[i]  <= 1'b0;     ga[i]  <= 1'b0;
             b1[i]  <= d_b1[k];  b2[i]  <= d_b2[k];  b3[i]  <= d_b3[k];
-            rq[i]  <= (d_r1[k] || dl1[k]) && (d_r2[k] || dl2[k] || d_st[k]) && (d_r3[k] || dl3[k]) &&
-                      !(d_kind[k][1] && (dl1[k] || dl2[k]));
-            rq2[i] <= d_r2[k] || dl2[k];
+            rq_g[i]  <= (d_r1[k] || dt1[k]) && (d_r2[k] || dt2[k] || d_st[k]) && (d_r3[k] || dt3[k]) &&
+                        !(d_kind[k][1] && (dt1[k] || dt2[k]));
+            rq_n[i]  <= (d_r1[k] || dh1[k]) && (d_r2[k] || dh2[k] || d_st[k]) && (d_r3[k] || dh3[k]) &&
+                        !(d_kind[k][1] && (dh1[k] || dh2[k]));
+            rq2_g[i] <= d_r2[k] || dt2[k];
+            rq2_n[i] <= d_r2[k] || dh2[k];
             clr[i] <= d_clr[k];
           end
         end
