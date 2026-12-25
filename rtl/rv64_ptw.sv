@@ -98,6 +98,8 @@ module rv64_ptw
     logic [3:0]      hit;
     logic [4*26-1:0] ent;
     logic [1:0]      next;
+    logic [3:0]      put;                          // the entry that has the page already, if it wasn't enough
+    assign put = !l2_fill ? 4'd0 : (hit != 4'd0) ? hit : 4'd1 << next;
     for (genvar w = 0; w < 4; w++) begin : g_way
       logic [EW-1:0]      mem [L2_SETS];
       logic [L2_SETS-1:0] v;
@@ -107,13 +109,13 @@ module rv64_ptw
       assign hit[w] = v[l2_vpn[IW-1:0]] && e[EW-1:26] == l2_vpn[26:IW];
       assign ent[26*w +: 26] = hit[w] ? e[25:0] : 26'b0;
       always_ff @(posedge clk)
-        if (l2_fill && next == 2'(w))
+        if (put[w])
           mem[fill_vpn[IW-1:0]] <= {fill_vpn[26:IW], fill_ppn, fill_nc, fill_d, fill_u, fill_x, fill_w, fill_r};
       always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n)                  v <= '0;
         else if (flush && !flush_pg) v <= '0;
         else begin
-          if (l2_fill && next == 2'(w)) v[fill_vpn[IW-1:0]]     <= 1'b1;
+          if (put[w])                   v[fill_vpn[IW-1:0]]     <= 1'b1;
           if (dropping && hit[w])       v[l2_vpn[IW-1:0]] <= 1'b0;
         end
       end

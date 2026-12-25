@@ -3294,3 +3294,41 @@ def test_timing_ras_restored_after_wrong_path_returns():
     # do: the wrong path is long enough to pop two entries and
     # reach the next call, whose push damages an entry that isn't repaired
     assert a["mispredicts"] <= b["mispredicts"] + (64 if sim.OOO else 16), (a, b)
+
+
+def test_directed_pte_changed_without_sfence():
+    """A PTE that gets another page and more rights, no SFENCE.VMA: old or new page, both are right, but nothing
+    between the two. A second entry in the walker's TLB beside the old one gave the OR of both addresses."""
+    pte = lambda ppn, bits: f"{ppn << 10 | bits:#x}"  # noqa: E731
+    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 12
+    body = f"""
+        la   x9, pt_l0 + {8 * 0x130}      # the PTE of page 0x80130000
+        li   x8, 0x80130000
+        li   x21, 0x80140000              # other pages
+        lui  x12, 1
+        li   x5, 0x80110000               # what the pages hold: old, new, and the OR of the two
+        li   x6, 0x0AAA
+        sd   x6, 0(x5)
+        li   x5, 0x80108000
+        li   x6, 0x0BBB
+        sd   x6, 0(x5)
+        li   x5, 0x80118000
+        li   x6, 0x0CCC
+        sd   x6, 0(x5)
+        li   x6, {pte(0x80110, 0x43)}     # old: read only
+        sd   x6, 0(x9)
+        sfence.vma
+        ld   x10, 0(x8)
+        li   x6, {pte(0x80108, 0xC7)}     # new: may be written
+        sd   x6, 0(x9)
+{evict}
+        li   x11, 0x0BBB
+        csrr x5, sscratch                 # (in this order, also out of order)
+        sd   x11, 0(x8)                   # not allowed by the old one: the walker has to read the PTE
+        csrr x5, sscratch                 # (in this order, also out of order)
+{evict}
+        csrr x5, sscratch                 # (in this order, also out of order)
+        ld   x13, 0(x8)
+        xor  x14, x13, x11
+"""
+    check_vs_iss("pte_changed_without_sfence", programs.wrap(body, paged={"mode": "S", "pages": "4k"}))
