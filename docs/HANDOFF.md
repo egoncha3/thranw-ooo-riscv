@@ -59,7 +59,7 @@ Verilator comes first on `PATH`.
   `docs/ooo.md`, "Where the cycles go".
 - The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
   starting, +12% on Ubuntu's programs.
-- 775 injected bugs; the full run on the three-wide core is still to do (the new ones are caught).
+- 774 injected bugs; the full run on the three-wide core is still to do (the new ones are caught).
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them

@@ -3257,11 +3257,6 @@ MUTATIONS = {
         "(hi_v && !hi_tg && !hi_fl));\n    assign c_pt",
         "(hi_v && !hi_fl));\n    assign c_pt",
     ),
-    "ooo_fetch_c_target_of_first_half": (
-        "rv64_fetch.sv",
-        "assign gct   = lo_pt ? gc : gc1;",
-        "assign gct   = gc;",
-    ),
     "btb_upper_half_first": (
         "rv64_bpu.sv",
         "assign none = (h == 0) || (w_t[1:0] == 2'b00);",

@@ -802,6 +802,34 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # The same with the patched instruction as the first, second or third taken at once. The divide and the
+    # CSR read hold up the ones behind them until the target is in the buffer, too
+    "fence_i_selfmod_refetch_slots": "    .option push\n    .option rvc\n    li x21, -1\n    li x20, 1\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        .balign 16
+4:      divu x22, x21, x20
+        csrr x23, mscratch
+        .rept {k}
+        c.addi x7, 1
+        .endr
+5:      c.j  6f
+        c.nop
+        c.addi x6, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        li   x10, 0x00168693    # addi x13, x13, 1
+        sh   x10, 0(x8)
+        srli x10, x10, 16
+        sh   x10, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+7:      c.nop
+""" for k in range(8)) + "    .option pop\n",
     # A trained 32-bit jump is patched into c.j (same target) + c.addi: the
     # stale BTB length bit makes fetch push the c.addi as a stray parcel
     # with the jump, which must be dropped, not executed
