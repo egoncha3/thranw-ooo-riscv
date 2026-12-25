@@ -558,6 +558,7 @@ module rv64_ooo_lsu
   logic [7:0]    m1_be;
   logic [SW:0]   m1_sq;
   logic          covered, dc_hit, dc_wait, lq_room;
+  logic          dc_hit0, dc_wait0;              // before the store queue has its say
   logic [MW-1:0] dc_mshr;
   logic [63:0]   dc_val, fw_data;                // results already, not doublewords
   logic [7:0]    fw_mask;
@@ -784,7 +785,27 @@ module rv64_ooo_lsu
     assign fw_data[8*b +: 8] = v;
   end
   assign fw_block = (sq_nd != '0);
-  assign covered  = (fw_mask == 8'hFF) && !fw_block;
+  // Does it get everything here? From the bytes of the doubleword, which is quicker than `fw_mask` == all
+  logic [7:0] cov;
+  always_comb begin
+    cov = ~m1_be;
+    for (int i = 0; i < SQ; i++) cov = cov | (sq_be[i] & {8{sq_hit[i]}});
+  end
+  assign covered = (cov == 8'hFF) && !fw_block;
+  // All this is known too late to tell the D$ whether it may start a refill. So a load with an older store to its
+  // doubleword waits a cycle for that, and then goes by what was found out before
+  logic m1_stay, cov_q, miss_ok;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      m1_stay <= 1'b0;  cov_q <= 1'b0;
+    end else begin
+      m1_stay <= m1_v && !(m1_acc || m1_kill || m1_retry);
+      cov_q   <= covered || fw_block;
+    end
+  end
+  assign miss_ok = lq_room && ((sq_hit == '0) || (m1_stay && !cov_q));
+  assign dc_hit  = dc_hit0 && !fw_block;
+  assign dc_wait = dc_wait0 && !fw_block && !covered;
 
   logic lk_v;
   assign lk_v   = m1_v && !m1_ptw && (m1_d != '0);
@@ -1043,17 +1064,17 @@ module rv64_ooo_lsu
   rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
-    .ld_req     (m1_v && !fw_block),
+    .ld_req     (m1_v),
     .ld_addr    (m1_addr),
-    .ld_miss_ok (lq_room && !covered),
-    .ld_hit     (dc_hit),
+    .ld_miss_ok (miss_ok),
+    .ld_hit     (dc_hit0),
     /* verilator lint_off PINCONNECTEMPTY */
     .ld_data    (),
     /* verilator lint_on PINCONNECTEMPTY */
     .ld_f3      (m1_f3),
     .ld_box     (m1_box),
     .ld_val     (dc_val),
-    .ld_wait    (dc_wait),
+    .ld_wait    (dc_wait0),
     .ld_mshr    (dc_mshr),
     .st_req     (st_req),
     .st_addr    ({hs_addr[hx[0]], 3'b000}),
