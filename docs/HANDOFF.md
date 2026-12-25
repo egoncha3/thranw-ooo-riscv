@@ -70,9 +70,13 @@ Verilator comes first on `PATH`.
   prefetching, address translation and fetch work above: 129.9 MHz, 96,088 LUTs.
 - Second memory port for store addresses (`docs/ooo.md`): Ubuntu's user part 42.93 -> 41.83 million cycles, Dhrystone +9%.
   In Vivado (commit 19a19ac) 131.8 MHz, 97,112 LUTs: no clock lost.
+- Fewer cycles in kernel code (`docs/ooo.md`, "Lost commit slots on Ubuntu"): work goes on behind CSR instructions, atomics pass stores,
+  lines that are overwritten completely aren't read. Ubuntu's user part with 512 KiB L2: 39.33 -> 35.48 million cycles. Clock not
+  measured yet. `scripts/profile/run.sh` shows what each lost commit slot waited for. Measure before choosing: the
+  biggest item hid behind a wrong label at first.
 - The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
   before the second memory port), 5.2 billion two wide.
-- 878 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
+- 922 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 

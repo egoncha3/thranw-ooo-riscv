@@ -111,6 +111,7 @@ module rv64_ooo_lsu
   input  logic [1:0]    i_cbo,                   // CBO: {write back, invalidate}
   input  logic          i_fence,
   input  logic [4:0]    i_amo_op,
+  input  logic          i_rl,                    // atomic: after all stores before it
   input  logic [SW:0]   i_sq,
 
   // Issue, second port: a store that only wants its address translated. Never held up
@@ -232,7 +233,7 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_we, a_amo, a_old, a_retry, a_box, a_fence;
+  logic          a_v, a_op1_ld, a_we, a_amo, a_rl, a_old, a_retry, a_box, a_fence;
   logic [1:0]    a_cbo;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
@@ -336,7 +337,7 @@ module rv64_ooo_lsu
   // Two places, used in turn: the one that `rp` points to is the AGU, the other takes the next instruction. So
   // the issue queue learns from a register whether there is room, not from what the translation says in this
   // cycle. One that waits behind another is younger or not the oldest: nobody needs it to go first.
-  localparam int AC = RW + PW + IXW + 64 + 3 + 1 + 1 + 1 + 5 + 2 + 1 + SW + 1;
+  localparam int AC = RW + PW + IXW + 64 + 3 + 1 + 1 + 1 + 1 + 5 + 2 + 1 + SW + 1;
   logic               rp, wp, a_gone, ot_kill;   // read, write; the AGU's leaves, the other one is squashed
   logic [1:0]         as_v, a_sq_k;              // valid; squashed now
   logic [1:0][AC-1:0] as_c;
@@ -358,7 +359,7 @@ module rv64_ooo_lsu
       end else if (!as_v[g] && wp == 1'(g)) begin        // (free: may take anything)
         as_v[g]  <= i_valid;                     // (the issue queue has applied the squash)
         rob      <= i_rob;
-        c        <= {i_d, i_ix, i_imm, i_funct3, i_box, i_we, i_amo, i_amo_op, i_cbo, i_fence, i_sq};
+        c        <= {i_d, i_ix, i_imm, i_funct3, i_box, i_we, i_amo, i_rl, i_amo_op, i_cbo, i_fence, i_sq};
         as_1[g]  <= i_op1;
         as_2[g]  <= i_op2;
         as_1l[g] <= i_op1_ld;
@@ -379,7 +380,7 @@ module rv64_ooo_lsu
     end
   end
   assign a_v = as_v[rp];
-  assign {a_rob, a_d, a_ix, a_imm, a_f3, a_box, a_we, a_amo, a_amo_op, a_cbo, a_fence, a_sq} = as_c[rp];
+  assign {a_rob, a_d, a_ix, a_imm, a_f3, a_box, a_we, a_amo, a_rl, a_amo_op, a_cbo, a_fence, a_sq} = as_c[rp];
   assign a_op1    = as_1[rp];
   assign op2      = as_2[rp];
   assign a_op1_ld = as_1l[rp];
@@ -595,36 +596,69 @@ module rv64_ooo_lsu
   assign hx      = sq_head[SW-1:0];
   assign ax      = a_sq[SW-1:0];
   assign sq_free = (SW+1)'(SQ) - (sq_tail - sq_head);
+  logic [SQ-1:0] sq_dw, sq_next, sq_line, sq_skip;   // sq_dw: all of a doubleword; sq_line: first of four; sq_skip: no refill
   // The two entries at the head once more, in registers, by the last bit of their number: the D$ gets its store
   // from there. A committed entry doesn't change, and has been as it is since the cycle before at least
   logic [1:0][28:0] hs_addr;
   logic [1:0][63:0] hs_data;
   logic [1:0][7:0]  hs_be;
-  logic [1:0]       hs_nop;
+  logic [1:0]       hs_nop, hs_line;             // hs_line: sq_line, below
   for (genvar g = 0; g < 2; g++) begin : g_hs
     logic [SW-1:0] ix;
     logic [28:0]   ad;
     logic [63:0]   dt;
     logic [7:0]    be;
-    logic          nop;
+    logic          nop, ln;
     assign ix = {hx[SW-1:1] + (SW-1)'(hx[0] && g == 0), 1'(g)};
     always_comb begin
-      ad = '0;  dt = '0;  be = '0;  nop = 1'b0;
+      ad = '0;  dt = '0;  be = '0;  nop = 1'b0;  ln = 1'b0;
       for (int i = 0; i < SQ; i++)
         if (ix == SW'(i)) begin
           ad = ad | sq_addr[i];  dt = dt | sq_data[i];  be = be | sq_be[i];  nop = nop | sq_nop[i];
+          ln = ln | sq_line[i];
         end
     end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
-        hs_addr[g] <= '0;  hs_data[g] <= '0;  hs_be[g] <= '0;  hs_nop[g] <= 1'b0;
+        hs_addr[g] <= '0;  hs_data[g] <= '0;  hs_be[g] <= '0;  hs_nop[g] <= 1'b0;  hs_line[g] <= 1'b0;
       end else begin
-        hs_addr[g] <= ad;  hs_data[g] <= dt;  hs_be[g] <= be;  hs_nop[g] <= nop;
+        hs_addr[g] <= ad;  hs_data[g] <= dt;  hs_be[g] <= be;  hs_nop[g] <= nop;  hs_line[g] <= ln;
       end
     end
   end
   assign st_req  = (sq_head != sq_cmt) && !hs_nop[hx[0]];
   assign sq_pop  = (sq_head != sq_cmt) && (hs_nop[hx[0]] || st_ack);
+
+  // Four stores one behind the other that write a whole line: it needn't be read (rv64_dcache). `sq_next`:
+  // the entry is the doubleword after the one before it, in the same line. Known a cycle after the addresses.
+  // If not all four have committed yet, the first waits for the others, but not for long: something between
+  // them may be waiting until the store queue is empty
+  logic          st_line, st_full, st_soon;
+  logic [2:0]    st_late;
+  for (genvar g = 0; g < SQ; g++) begin : g_line
+    localparam int P1 = (g + SQ - 1) % SQ, N1 = (g + 1) % SQ, N2 = (g + 2) % SQ, N3 = (g + 3) % SQ;
+    logic in_line;
+    assign in_line = sq_av[g] && sq_av[P1] && sq_addr[g][28:2] == sq_addr[P1][28:2];
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        sq_next[g] <= 1'b0;  sq_skip[g] <= 1'b0;
+      end else begin
+        sq_next[g] <= in_line && sq_dw[g] && sq_addr[g][1:0] == sq_addr[P1][1:0] + 2'd1 && sq_addr[g][1:0] != 2'd0;
+        sq_skip[g] <= sq_line[g] || in_line;     // (the line of the one before: asked for already)
+      end
+    end
+    assign sq_dw[g]   = sq_be[g] == 8'hFF && !sq_nop[g];
+    // (three that follow each other in one line can only follow doubleword 0)
+    assign sq_line[g] = sq_av[g] && sq_dw[g] && sq_next[N1] && sq_next[N2] && sq_next[N3];
+  end
+  assign st_line = hs_line[hx[0]];               // (a cycle late: once four have committed, nothing changes any more)
+  assign st_full = st_line && (sq_cmt - sq_head) >= (SW+1)'(4);
+  assign st_soon = st_line && !st_full && st_late != 3'd7;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                 st_late <= 3'd0;
+    else if (!st_soon || sq_pop) st_late <= (st_line && !st_full && !sq_pop) ? st_late : 3'd0;
+    else                        st_late <= st_late + 3'd1;
+  end
 
   // Refills for the committed stores behind the head: the first pf_n of them need
   // nothing more
@@ -634,7 +668,7 @@ module rv64_ooo_lsu
   logic [28:0]   pf_addr;
   assign pf_ix   = hx + pf_n[SW-1:0];
   assign pf_v    = (pf_n < sq_cmt - sq_head);
-  assign pf_skip = pf_v && sq_nop[pf_ix];
+  assign pf_skip = pf_v && (sq_nop[pf_ix] || sq_skip[pf_ix]);
   always_comb begin
     pf_addr = '0;
     for (int i = 0; i < SQ; i++) if (pf_ix == SW'(i)) pf_addr = sq_addr[i];
@@ -985,6 +1019,33 @@ module rv64_ooo_lsu
   // ===================================================== special accesses
   logic drained, sp_wrote, fl_busy;
   assign drained = (sq_head == sq_cmt);
+  // An atomic without `rl` needn't wait until the stores before it are written: only for those of the
+  // same doubleword (told by the address in the page) and those before the last FENCE. It looks at them
+  // in its first cycle at the head, when all of them have committed, and starts in the next
+  logic          a_head, am_pass, fn_wait;
+  logic [SW:0]   fn_sq;
+  logic [SW:0]   n_cmt;
+  logic [SQ-1:0] am_hit;
+  assign a_head = a_live && head_valid && (a_rob == rob_head);
+  assign n_cmt  = sq_cmt - sq_head;
+  for (genvar g = 0; g < SQ; g++) begin : g_am
+    logic [SW-1:0] pos;
+    assign pos       = SW'(g) - hx;
+    assign am_hit[g] = {1'b0, pos} < n_cmt && !sq_nop[g] && sq_addr[g][8:0] == va[11:3];
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      am_pass <= 1'b0;  fn_wait <= 1'b0;  fn_sq <= '0;
+    end else begin
+      am_pass <= a_head && a_amo && !a_fence && !a_rl && a_cbo == '0 && !fn_wait && am_hit == '0 && !a_leave;
+      if (a_go_fn) begin
+        fn_wait <= !drained;
+        fn_sq   <= sq_cmt;
+      end else if (sq_head == fn_sq) begin
+        fn_wait <= 1'b0;
+      end
+    end
+  end
   // FENCE: at the head of the ROB all older loads have their data. The younger ones
   // have been waiting in the issue queue, as behind an atomic
   assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);
@@ -993,7 +1054,7 @@ module rv64_ooo_lsu
   // PTE's miss during a flush would lose the dirty line it evicts. Nor in the cycle in which a walk ends:
   // its translation may evict the special access's own one, which then would walk beside itself
   assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
-                   drained && !m1_v && !m2_v && !pt_busy && !pt_done &&
+                   (drained || am_pass) && !m1_v && !m2_v && !pt_busy && !pt_done &&
                    (a_amo || !a_we || sq_dv[ax]);
   assign fl_done = fl_busy && sp_done;
 
@@ -1015,6 +1076,20 @@ module rv64_ooo_lsu
         tr_amo_be    <= a_be;
         tr_amo_data  <= sp_new;
       end
+    end
+  end
+
+  // The line of an atomic that waits for its turn is asked for ahead, once
+  logic        am_ask, am_asked, am_seen;
+  logic [26:0] am_line;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      am_ask <= 1'b0;  am_asked <= 1'b0;  am_seen <= 1'b0;  am_line <= '0;
+    end else begin
+      am_seen  <= a_live && !a_leave && (am_seen || (a_ready && a_amo && a_cbo == '0));
+      am_ask   <= a_live && !a_leave && !a_go_sp && !(hp_done && am_asked) && (am_seen ? am_ask : (a_ready && a_amo && a_cbo == '0));
+      am_asked <= am_ask;                        // (hp_done comes a cycle after the line was taken)
+      if (!am_seen) am_line <= pa[31:5];
     end
   end
 
@@ -1058,7 +1133,7 @@ module rv64_ooo_lsu
   if (DPF != 0) begin : g_dpf
     rv64_dpf #(.AHEAD (DPF)) u_dpf (
       .clk (clk), .rst_n (rst_n), .clear ((sp_busy || fl_busy) && !sp_done), .ld_v (m1_v && !m1_ptw),
-      .ld_pc (lk_pc), .ld_addr (m1_addr), .req (hp_req), .line (hp_line), .done (hp_done)
+      .ld_pc (lk_pc), .ld_addr (m1_addr), .req (hp_req), .line (hp_line), .done (hp_done && !am_asked)
     );
   end else begin : g_no_dpf
     assign {hp_req, hp_line} = '0;
@@ -1083,18 +1158,21 @@ module rv64_ooo_lsu
     .st_addr    ({hs_addr[hx[0]], 3'b000}),
     .st_data    (hs_data[hx[0]]),
     .st_be      (hs_be[hx[0]]),
+    .st_full    (st_full),
+    .st_soon    (st_soon),
     .st_ack     (st_ack),
-    .pf_req     (pf_v && !sq_nop[pf_ix]),
+    .pf_req     (pf_v && !pf_skip),
     .pf_addr    ({pf_addr, 3'b000}),
     .pf_done    (pf_done),
-    .hp_req     (hp_req),
-    .hp_line    (hp_line),
+    .hp_req     (hp_req || am_ask),
+    .hp_line    (am_ask ? am_line : hp_line),
     .hp_done    (hp_done),
     .fill_valid (fl_v),
     .fill_mshr  (fl_mshr),
     .fill_beat  (fl_beat),
     .fill_data  (fl_data),
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
+    .sp_soon    (a_go_sp && a_amo && a_cbo == '0),
     .sp_flush   (fl_busy),
     .sp_amo     (sp_amo),
     .sp_cbo     (sp_cbo),                        // (sp_flush goes first)

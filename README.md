@@ -264,6 +264,8 @@ The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 3
 
 **All of it together with the three-wide core**, out of order, the same measurement: 49.93 (three wide alone) -> **42.96** million cycles, IPC 1.05.
 With a second memory port for store addresses: **41.83**, IPC 1.08.
+With 512 KiB: 39.33. There, letting instructions run behind CSR instructions, atomics pass stores, and not reading
+lines that are about to be overwritten (page copies) bring it to **35.48**, IPC 1.27 (`docs/ooo.md`, "Lost commit slots on Ubuntu").
 
 There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
 first-level caches and run without translation: within 0.4% of the cycles they took before.
@@ -520,7 +522,8 @@ the cache itself.
   late write. Everything else carries on.
 - **Refills** can be hit early: a doubleword is usable from the cycle it
   arrives. A miss whose way to replace is itself being refilled waits.
-- **Special operations** wait for the store buffer to drain and run alone:
+- **Special operations** wait for the store buffer to drain and run alone (in the
+  out-of-order core atomics don't: `docs/ooo.md`):
   - *atomics:* refill first on a miss, then one read-modify-write cycle
   - *uncached:* CLINT, `0xF…` and pages of type NC or IO (Svpbmt; no difference between
     the two): single-beat accesses, strictly in order
@@ -548,7 +551,7 @@ the cache itself.
 - **Ordering:** `FENCE` holds back later loads (if its successor set has R or I) until all
   older loads have their data, so a program that waited for a device then sees what the
   device wrote. Nothing else has to wait. Uncached accesses, `cbo.*` and atomics wait for everything older
-  and hold everything younger, so `aq` and `rl` need nothing. A store to the cache
+  and hold everything younger, so `aq` and `rl` need nothing. (Out of order, atomics without `rl` don't wait for older stores.) A store to the cache
   is not visible to anyone else before a `cbo.*` or an eviction.
 
 - **Stride prefetcher** (`rv64_dpf.sv`, `DPF` steps ahead, 0: none): 64 loads, by PC, with their last address and step. After three equal
@@ -915,7 +918,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 878 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 922 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

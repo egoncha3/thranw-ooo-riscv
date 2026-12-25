@@ -112,6 +112,7 @@ module rv64_ooo_iq #(
   output logic [EW-1:0]   i_ix,                  // port 2: entry number, for the answer
   output logic [W-1:0]    i_wk,                  // ports 0, 1 and 4: wakes up what needs i_d
   // ... and the store-address port
+  input  logic            sa_hold,                 // not in this cycle
   output logic            sa_valid,
   output logic [RW-1:0]   sa_rob,
   output logic [PW-1:0]   sa_s1,
@@ -230,7 +231,7 @@ module rv64_ooo_iq #(
     // (one that comes back may go once more before `ho` or `hd` holds it, and then comes back again)
     assign clr_n[g] = oldest[g] || free;
     assign may[g] = todo[g] && !fl[g] && ready[g] && clr[g] && (!st[g] || ga[g]);
-    assign sma[g] = todo[g] && !fl[g] && ready[g] && st[g] && !ga[g];
+    assign sma[g] = todo[g] && !fl[g] && ready[g] && st[g] && !ga[g] && !sa_hold;
   end
 
   // --------------------------------------------------------------- select

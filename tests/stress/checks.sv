@@ -66,7 +66,7 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
 endmodule
 
 module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
-  input logic clk, rst_n, ld_req, st_ack, amo_write, fill_valid, go, go0, wb_push, wb_full, sp_req,
+  input logic clk, rst_n, ld_req, st_ack, amo_write, fill_valid, go, go0, go_new, p1_mm, st_req, pf_turn, wb_push, wb_full, sp_req,
   input logic [2:0] state,
   input logic [MW-1:0] fill_mshr, free_id,
   input logic [1:0] fill_beat,
@@ -90,9 +90,12 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `NEVER("two refills of one line", twice)
   `NEVER("two refills into one way", way2)
   `NEVER("data for a refill that isn't there, or twice", fill_valid && (!m_v[fill_mshr] || m_got[{fill_mshr, fill_beat}]))
-  `NEVER("a refill replaces another", go && m_v[free_id])
+  `NEVER("a refill replaces another", go && !go_new && m_v[free_id])
+  `NEVER("a new line that is there or on its way", go && go_new && (p1_h != '0 || p1_mm))
+  `NEVER("a new line for something other than a store", go && go_new && !(st_req && state == 3'd0 && !pf_turn))
   `NEVER("the write-back queue runs over", wb_push && wb_full)
   `NEVER("a refill during a flush, a CBO or an uncached access", go && state != 3'd0 && state != 3'd4)
+  `NEVER("an atomic and a store write in one cycle", amo_write && st_ack)
   `NEVER("a load beside a special operation", ld_req && state != 3'd0)
   `NEVER("a refill in flight beside a flush, a CBO or an uncached access", (state == 3'd1 || state == 3'd3 || state == 3'd6) && m_v != '0)
   for (genvar g = 0; g < MSHRS; g++) begin : g_m
@@ -133,7 +136,8 @@ endmodule
 
 // Results: only for instructions in flight, once each, one writer per register
 module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
-  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_commit, sy_v,
+  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v, sy_bg, sy_commit, sy_csr, csr_wr, sy_trap, sy_again, sy_chk, sy_chg, sy_rd, sa_v, trap, rp_take, fa_pend,
+  input logic [RW-1:0] sy_rob, input logic [W-1:0] commit, d_sys,
   input logic [W-1:0] fire,
   input logic [RW:0] rob_head, rob_tail,
   input logic [W+1:0] i_v, i_s2_ld,
@@ -153,7 +157,7 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   end
   // (what allows it was looked at a cycle earlier)
   logic changed;
-  always @(posedge clk) changed <= rst_n && (sy_commit || flush);
+  always @(posedge clk) changed <= rst_n && ((sy_commit && !(sy_csr && !csr_wr)) || flush);     // (a CSR that is only read changes nothing)
   `NEVER("an interrupt right after something that may forbid it", irq_take && changed)
   `NEVER("whether the ROB is empty", head_valid != (rob_head != rob_tail))
   `NEVER("an atomic's data still on its way", i_v[2] && m_ctl[23] && !m_ctl[29] && m_ctl[31:30] == 2'b00 && i_s2_ld[2])
@@ -164,6 +168,14 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   `NEVER("an FP result for an instruction that isn't waiting", fp_v && bad(fp_rob))
   `NEVER("an FP quotient for an instruction that isn't waiting", fd_fin && bad(fd_rob))
   `NEVER("results collide on a write port", $countones({mu_v, dv_fin, fp_v, fd_fin}) > 1)
+  // System instructions: one at a time, only as the oldest. Others behind it: only if it is a harmless CSR instruction
+  `NEVER("results collide on a write port: system instruction", sy_commit && (mu_v || dv_fin || fp_v || fd_fin))
+  `NEVER("a system instruction acts before it is the oldest", (sy_commit || sy_trap || sy_again) && !(sy_v && head_valid && sy_rob == rob_head[RW-1:0]))
+  `NEVER("a system instruction that is no longer there", sy_v && {1'b0, sy_rob - rob_head[RW-1:0]} >= (rob_tail - rob_head))
+  `NEVER("something behind an instruction that must be the last", sy_v && !sy_bg && sy_rob != RW'(rob_tail - 1'b1))
+  `NEVER("two system instructions", sy_v && fire[0] && d_sys[0])
+  `NEVER("something happens before a CSR write's effect is known", sy_chk && (commit != '0 || trap || rp_take || fa_pend))
+  `NEVER("operand of a system instruction and a store's base on one read port", sy_rd && sa_v)
   `NEVER("dispatch during a squash", (flush || kill) && fire != '0)
   `NEVER("more in flight than the ROB holds", (rob_tail - rob_head) > (RW+1)'(ROB))
 endmodule
