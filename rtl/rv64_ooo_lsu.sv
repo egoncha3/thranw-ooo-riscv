@@ -783,8 +783,11 @@ module rv64_ooo_lsu
   // FENCE: at the head of the ROB all older loads have their data. The younger ones
   // have been waiting in the issue queue, as behind an atomic
   assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);
+  // A walk may still be under way for a load that is gone (wrong path, interrupt). Nothing special starts
+  // beside it: an atomic would read the PTE, the align stage has one place for both results, and a
+  // PTE's miss during a flush would lose the dirty line it evicts
   assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
-                   drained && !m1_v && !m2_v &&
+                   drained && !m1_v && !m2_v && !pt_busy &&
                    (a_amo || !a_we || sq_dv[ax]);
   assign fl_done = fl_busy && sp_done;
 
@@ -797,8 +800,8 @@ module rv64_ooo_lsu
       else if (sp_done) sp_busy <= 1'b0;
       if (a_go_sp)      sp_lock <= 1'b1;
       else if (c_any)   sp_lock <= 1'b0;
-      if (fl_done)                                         fl_busy <= 1'b0;
-      else if (fl_req && drained && !m1_v && !sp_busy)     fl_busy <= 1'b1;
+      if (fl_done)                                                 fl_busy <= 1'b0;
+      else if (fl_req && drained && !m1_v && !sp_busy && !pt_busy) fl_busy <= 1'b1;
       if (a_go_sp || a_go_fn) tr_amo_wrote <= 1'b0;
       if (sp_busy && sp_done && a_amo) begin
         tr_amo_wrote <= sp_wrote;
