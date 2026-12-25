@@ -33,7 +33,9 @@ module rv64_ooo_prf #(
   output logic [NA+ROB-1:0][BW-1:0] lvt,         // the bank written last
   input  logic [NW-1:0]       we,                // never two for one register
   input  logic [NW-1:0][PW-1:0]  wa,
-  input  logic [NW-1:0][63:0] wd
+  input  logic [NW-1:0][63:0] wd,
+  input  logic [NW-1:0][63:0] wq                 // the same, for `src`: right only for results that are read in
+                                                 // the cycle of their write (the others may be late)
 );
 
   // ---- banks: q has what each bank holds for each read port (flat for Icarus) ----
@@ -73,7 +75,7 @@ module rv64_ooo_prf #(
     end
     always_comb begin
       v = 64'b0;
-      for (int w = 0; w < NW; w++) if (s[BW-1:0] == BW'(w)) v = v | (s[BW] ? wd[w] : q[64*(NW*r + w) +: 64]);
+      for (int w = 0; w < NW; w++) if (s[BW-1:0] == BW'(w)) v = v | (s[BW] ? ((r >= L0 && r < L0 + NL) ? wd[w] : wq[w]) : q[64*(NW*r + w) +: 64]);
     end
     assign rd[r] = v;
   end

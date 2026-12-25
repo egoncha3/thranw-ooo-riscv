@@ -228,10 +228,14 @@ module rv64_fetch
   assign fl_ppn   = itlb_fill ? itlb_fill_ppn   : t2_ppn;
   assign fl_perm  = itlb_fill ? itlb_fill_perm  : t2_perm;
 
+  localparam int TE = 8;                          // I-TLB entries
+  logic [TE-1:0]    it_eh;
+  logic [TE*20-1:0] it_epg;
   /* verilator lint_off UNUSEDSIGNAL */
+  logic [TE*5-1:0]  it_ep;                        // (w, d: not for fetch)
   logic it_nc;                                    // (the I$ caches such pages all the same: FENCE.I)
   /* verilator lint_on UNUSEDSIGNAL */
-  rv64_tlb #(.ENTRIES(8)) u_itlb (
+  rv64_tlb #(.ENTRIES(TE)) u_itlb (
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (itlb_flush),
@@ -241,6 +245,7 @@ module rv64_fetch
     .hit        (itlb_hit),
     .ppn        (itlb_ppn),
     .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d), .nc (it_nc),
+    .e_hit (it_eh), .e_pg (it_epg), .e_rwxud (it_ep),
     .fill       (fl_v),
     .fill_vpn   (fl_vpn),
     .fill_level (fl_level),
@@ -271,6 +276,25 @@ module rv64_fetch
   assign f_paddr = itrans ? {itlb_ppn, pc[11:0]} : pc[31:0];
   assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);
 
+  // The same once more for the hit in the I$: every entry of the I-TLB says ahead of the match whether fetch may
+  // use it, and which page it is. The last candidate is for fetch without translation.
+  logic [TE:0]      pg_sel;
+  logic [TE*20+19:0] pg_cand;
+  logic             f_go;                         // = (f_fault == 0)
+  for (genvar g = 0; g < TE; g++) begin : g_pg
+    logic [19:0] pn;
+    logic        ok;
+    assign pn = it_epg[20*g +: 20];
+    rv64_pte_perm u_p (.acc (acc_x), .priv (priv), .sum (1'b0), .mxr (1'b0),
+                       .r (it_ep[5*g]), .w (it_ep[5*g+1]), .x (it_ep[5*g+2]), .u (it_ep[5*g+3]), .a (1'b1), .d (it_ep[5*g+4]),
+                       .ok (ok));
+    assign pg_sel[g]          = itrans && canonical && it_eh[g] && ok && pn[19] && pn[19:16] != 4'hF;
+    assign pg_cand[20*g +: 20] = pn;
+  end
+  assign pg_sel[TE]           = !itrans && pc[63:32] == 32'b0 && pc[31] && pc[31:28] != 4'hF;
+  assign pg_cand[20*TE +: 20] = pc[31:12];
+  assign f_go = (pg_sel != '0);
+
   if (ITLB2 != 0) begin : g_itlb2
     rv64_itlb2 #(.ENTRIES(ITLB2)) u_itlb2 (
       .clk (clk), .rst_n (rst_n), .flush (itlb_flush), .flush_pg (itlb_flush_pg), .flush_vpn (itlb_flush_vpn),
@@ -290,12 +314,14 @@ module rv64_fetch
   end
   assign t2_wait = (f_fault == 2'd3) && !t2_none;  // no walk before the second level has been asked
 
-  rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF), .FB(FB)) u_icache (
+  rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF), .FB(FB), .PAGES(TE+1)) u_icache (
     .clk        (clk),
     .rst_n      (rst_n),
     .vidx       (pc[11:0]),
     .paddr      (f_paddr),
-    .fetch_req  (want && !redirect && f_fault == 2'd0),
+    .pg_sel     (pg_sel),
+    .pg_cand    (pg_cand),
+    .fetch_req  (want && !redirect && f_go),
     .hit        (ic_hit),
     .blk        (ic_blk),
     .invalidate (icache_invalidate),
@@ -370,8 +396,8 @@ module rv64_fetch
   assign last  = pend  ? '0 :
                  taken ? ((bp_c || straddle) ? bp_off : bp_off + 1'b1) : '1;
   logic       fpush;                              // push a fault parcel
-  assign fpush = want && (f_fault != 2'd0) && !t2_wait;
-  assign push  = (want && f_fault == 2'd0 && ic_hit) || fpush;
+  assign fpush = want && !f_go && !t2_wait;
+  assign push  = (want && ic_hit) || fpush;           // (a hit needs a page that may be fetched from)
 
   // The group follows the lookup, except the 2nd half of a straddling
   // instruction (`pend`): its prediction was made with the previous block

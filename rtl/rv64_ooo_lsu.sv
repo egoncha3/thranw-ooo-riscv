@@ -269,6 +269,9 @@ module rv64_ooo_lsu
     .hit        (tl_hit),
     .ppn        (tl_ppn),
     .r (tl_r), .w (tl_w), .x (tl_x), .u (tl_u), .d (tl_d), .nc (tl_nc),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .e_hit (), .e_pg (), .e_rwxud (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .fill       (dtlb_fill),
     .fill_vpn   (fill_vpn),
     .fill_level (fill_level),
@@ -423,6 +426,9 @@ module rv64_ooo_lsu
     .hit        (bt_hit),
     .ppn        (bt_ppn),
     .r (bt_r), .w (bt_w), .x (bt_x), .u (bt_u), .d (bt_d), .nc (bt_nc),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .e_hit (), .e_pg (), .e_rwxud (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .fill       (dtlb_fill),
     .fill_vpn   (fill_vpn),
     .fill_level (fill_level),

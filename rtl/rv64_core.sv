@@ -776,6 +776,9 @@ module rv64_core
     .hit        (dtlb_hit),
     .ppn        (dtlb_ppn),
     .r (dt_r), .w (dt_w), .x (dt_x), .u (dt_u), .d (dt_d), .nc (dt_nc),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .e_hit (), .e_pg (), .e_rwxud (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .fill       (dtlb_fill),
     .fill_vpn   (ptw_fill_vpn),
     .fill_level (ptw_fill_level),

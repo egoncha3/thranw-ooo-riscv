@@ -906,7 +906,7 @@ module rv64_ooo_core
   logic [63:0]          rd_s3;
   logic [NWR-1:0]         pr_we;
   logic [NWR-1:0][PW-1:0] pr_wa;
-  logic [NWR-1:0][63:0]   pr_wd;
+  logic [NWR-1:0][63:0]   pr_wd, pr_wq;          // written; the part of it that is read in the same cycle (WF)
   logic             sy_read;
   logic [PW-1:0]       sy_s1;
   if (FPU) begin : g_rd3
@@ -930,7 +930,7 @@ module rv64_ooo_core
   assign pr_src[NRC +: W] = '0;
   assign pr_src[NRC + W]  = {sa_b1[3], sa_b1[BKW-1:0]};
   rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .L0(NRC), .NL(W), .NW(NWR)) u_prf (
-    .clk (clk), .rst_n (rst_n), .ra (pr_ra), .src (pr_src), .lvt (lvt), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd)
+    .clk (clk), .rst_n (rst_n), .ra (pr_ra), .src (pr_src), .lvt (lvt), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd), .wq (pr_wq)
   );
 
   // ===========================================================================
@@ -1026,18 +1026,33 @@ module rv64_ooo_core
   assign kill      = y0_v && y0_miss && !flush;
   assign kill_rob  = y0_rob;
 
-  // MUL: product at the end of EX, written in the next cycle
-  logic [63:0] mu_y, mu_q;
+  // MUL: product at the end of EX, written in the next cycle. Its registers have no reset, and the product is
+  // stored whole: so FPGAs can use those inside the DSP blocks. (As rv64_mul otherwise)
+  logic [63:0]  mu_q, mx_a, mx_b;
+  logic [1:0]   mu_op;
+  logic         mu_word;
+  /* verilator lint_off UNUSEDSIGNAL */          // (its top 2 bits are copies of the sign)
+  logic signed [129:0] mu_p;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [64:0]  mx_ax, mx_bx;
+  assign mx_ax = {(x0_f3[1:0] == 2'b01 || x0_f3[1:0] == 2'b10) && mx_a[63], mx_a};      // MULH, MULHSU
+  assign mx_bx = {(x0_f3[1:0] == 2'b01) && mx_b[63], mx_b};                             // MULH
+  assign mu_q  = mu_word ? {{32{mu_p[31]}}, mu_p[31:0]} : (mu_op == 2'b00) ? mu_p[63:0] : mu_p[127:64];
+  always_ff @(posedge clk) begin
+    mx_a    <= pr_rd[0];
+    mx_b    <= pr_rd[1];
+    mu_p    <= $signed(mx_ax) * $signed(mx_bx);
+    mu_op   <= x0_f3[1:0];
+    mu_word <= x0_word;
+  end
   logic [PW-1:0]  mu_d;
-  rv64_mul u_mul (.op (x0_f3[1:0]), .word (x0_word), .a (x0_r1), .b (x0_r2), .y (mu_y));
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      mu_v <= 1'b0;  mu_rob <= '0;  mu_d <= '0;  mu_q <= 64'b0;
+      mu_v <= 1'b0;  mu_rob <= '0;  mu_d <= '0;
     end else begin
       mu_v   <= x0_live && x0_mul;
       mu_rob <= x0_rob;
       mu_d   <= x0_d;
-      mu_q   <= mu_y;
     end
   end
 
@@ -1662,7 +1677,9 @@ module rv64_ooo_core
                   wbm_v && wbm_d != '0, x1_v[0] && x1_d[0] != '0, x0_wr && x0_d != '0};
   assign pr_wa[3:0] = {mu_v ? mu_d : fp_v ? fp_d : dv_fin ? dv_d : fd_fin ? fd_d : sy_d, wbm_d, x1_d[0], x0_d};
   assign pr_wd[3:0] = {mu_v ? mu_q : fp_v ? fp_y : dv_fin ? dv_y : fd_fin ? fd_y : csr_rdata, wbm_data, x1_y[0], x0_link ? x0_seq : x0_y};
+  assign pr_wq[3:0] = {mu_v ? mu_q : fp_y, ld_val, x1_y[0], x0_link ? x0_seq : x0_y};
   if (W == 3) begin : g_w4
+    assign pr_wq[4] = x1_y[1];
     assign pr_we[4] = x1_v[1] && x1_d[1] != '0;
     assign pr_wa[4] = x1_d[1];
     assign pr_wd[4] = x1_y[1];
