@@ -201,7 +201,16 @@ still under way must not write anything later:
 
 ## Where the cycles go
 
-Dispatch slots of the 2-wide version, from `OOO_PROFILE=1`:
+Dispatch slots (three per cycle), from `OOO_PROFILE=1`, whole programs:
+
+| | used | issue queue full | redirect | fetch | two branches | store queue full | ROB full |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| C kernels, zero-wait memory | 65% | 21% | 6.5% | 6.0% | 1.5% | - | 0.1% |
+| Branch kernels | 74% | 2.2% | 10% | 5.2% | 5.1% | - | 4.0% |
+| Memory kernels, 30-cycle memory | 30% | 13% | 0.2% | 0.1% | 7.6% | 34% | 12% |
+
+The issue queue is full because it holds dependence chains, not for lack of entries: by the model 24 entries and
+`ROB=64` bring 0.2 to 2%. Before that, with two slots per cycle:
 
 | | used | issue queue full | redirect | fetch | store queue full | ROB full |
 |---|---:|---:|---:|---:|---:|---:|
