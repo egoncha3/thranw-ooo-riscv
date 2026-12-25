@@ -1,4 +1,7 @@
-"""Unit test: rv64_ooo_prf (default size: 64 registers, 8 read / 4 write ports)."""
+"""Unit test: rv64_ooo_prf (default size: 64 registers, 8 read / 4 write ports).
+
+Read port 0 finds out by itself where a register is; the others are told, as the issue queue does: by the write ports
+of this cycle, or by who wrote the register last. `wq`, what they get in the cycle of a write, only has to be right for them."""
 
 import random
 
@@ -8,6 +11,7 @@ from cocotb.triggers import FallingEdge, ReadOnly
 
 NREG, NR, NW, PW = 64, 8, 4, 6
 MASK = (1 << 64) - 1
+last = [0] * NREG                                # the port that wrote it last
 
 
 def pack(values, width):
@@ -16,7 +20,8 @@ def pack(values, width):
 
 async def reset(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
-    dut.we.value = 0; dut.wa.value = 0; dut.wd.value = 0; dut.ra.value = 0
+    dut.we.value = 0; dut.wa.value = 0; dut.wd.value = 0; dut.ra.value = 0; dut.src.value = 0; dut.wq.value = 0
+    last[:] = [0] * NREG
     dut.rst_n.value = 0
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
@@ -30,10 +35,18 @@ async def cycle(dut, rng, writes, reads):
     dut.we.value = sum(1 << p for p in writes)
     dut.wa.value = pack([reg for reg, _ in port], PW)
     dut.wd.value = pack([value for _, value in port], 64)
+    dut.wq.value = pack([value for _, value in port], 64)
     dut.ra.value = pack(reads, PW)
+    now = {reg: p for p, (reg, _) in writes.items() if reg}
+    src = [NW | now[reg] if reg in now else last[reg] for reg in reads]
+    dut.src.value = pack([rng.randrange(2 * NW)] + src[1:], 3)      # (port 0: ignored)
+    assert [int(dut.lvt.value) >> 2 * reg & 3 for reg in reads if reg] == [last[reg] for reg in reads if reg]
+    last_n = {reg: p for p, (reg, _) in writes.items()}
     await ReadOnly()
     rd = int(dut.rd.value)
     await FallingEdge(dut.clk)
+    for reg, p in last_n.items():
+        last[reg] = p
     return [(rd >> (64 * r)) & MASK for r in range(NR)]
 
 

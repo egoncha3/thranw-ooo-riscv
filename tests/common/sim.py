@@ -64,6 +64,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_branch_unit.sv",
     "rv64_forward_unit.sv",
     "rv64_lsu.sv",
+    "rv64_ldfmt.sv",
     "rv64_mul.sv",
     "rv64_div.sv",
     "rv64_csr.sv",

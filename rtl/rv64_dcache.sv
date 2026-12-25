@@ -61,8 +61,11 @@ module rv64_dcache #(
   input  logic [31:0]   ld_addr,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic          ld_miss_ok,              // may start / join a miss
+  input  logic [2:0]    ld_f3,                   // for ld_val only
+  input  logic          ld_box,
   output logic          ld_hit,
-  output logic [63:0]   ld_data,
+  output logic [63:0]   ld_data,                 // the doubleword
+  output logic [63:0]   ld_val,                  // the load's result: aligned and extended (rv64_ldfmt)
   output logic          ld_wait,
   output logic [MW-1:0] ld_mshr,
 
@@ -376,6 +379,25 @@ module rv64_dcache #(
       if (ld_req ? ld_way[w] : p1_h[w]) rd_way = rd_way | rw[w];
   end
   assign ld_data  = ld_byp ? fill_data : rd_way;
+  // The result: each way's aligned before the way is known
+  logic [WAYS-1:0][63:0] fw;
+  logic [63:0]           f_way_v, f_byp;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [WAYS:0][7:0]    f_m;
+  /* verilator lint_on UNUSEDSIGNAL */
+  for (genvar w = 0; w < WAYS; w++) begin : g_fmt
+    logic [63:0] dw;
+    assign dw = rl[w][ld_off];
+    rv64_ldfmt u_fmt (.funct3 (ld_f3), .lo (ld_addr[2:0]), .box (ld_box), .data (dw), .mask (8'hFF),
+                      .fdata (fw[w]), .fmask (f_m[w]));
+  end
+  rv64_ldfmt u_fmt_byp (.funct3 (ld_f3), .lo (ld_addr[2:0]), .box (ld_box), .data (fill_data), .mask (8'hFF),
+                        .fdata (f_byp), .fmask (f_m[WAYS]));
+  always_comb begin
+    f_way_v = 64'b0;
+    for (int w = 0; w < WAYS; w++) if (ld_way[w]) f_way_v = f_way_v | fw[w];
+  end
+  assign ld_val   = ld_byp ? f_byp : f_way_v;
   assign ld_wait  = ld_req && ld_miss_ok && !ld_hit && (p0_mm || go0);
   assign ld_mshr  = p0_mm ? p0_mid : free_id;
 

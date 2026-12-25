@@ -700,18 +700,19 @@ def test_ooo_memory_order_paged():
 
 # A store in the first AGU meets a younger load of the same bytes in the lookup stage. Stores get there only when
 # their page wasn't in the D-TLB, and must find it there now. The store goes first, finds nothing and is held until
-# it is the oldest. An older load then walks for the page; two younger ones wait behind it for the port. They go when
-# the walk is done, just before the store finds out that it is the oldest: the second of them is in lookup by then.
+# it is the oldest. An older load then walks for the page; younger ones wait behind it for the port. They go when
+# the walk is done, before the store finds out that it is the oldest. One, two or three others go before the load that
+# matters: with the right number it is in lookup when the store comes.
 _FIRST_PORT = "".join(f"""
         sfence.vma
         addi x8, x8, 1
         {{late}}
         ld   x10, 64(x7)             # walks
-        sd   x8, {8 * k}(x20)
-        ld   x11, 72(x7)
-        ld   x12, {8 * k}(x7)        # reads too early
+        sd   x8, {8 * (k % 8)}(x20)
+""" + "        ld   x11, 72(x7)\n" * (1 + k % 3) + f"""
+        ld   x12, {8 * (k % 8)}(x7)        # reads too early
         add  x9, x9, x12
-""" for k in range(8))
+""" for k in range(18))
 
 
 # The same, but the first of the two loads reads too early and is finished before the store comes, and the store's

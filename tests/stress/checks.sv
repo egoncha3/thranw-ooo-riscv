@@ -27,13 +27,14 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   input logic [4*MSHRS-1:0] m_got,
   input logic [SW:0] sq_head, sq_cmt, sq_tail,
   input logic [SQ-1:0] sq_av, sq_dv, sq_nop,
+  input logic pt_rvalid,
   input logic b_go, input logic [SW-1:0] bx
 );
   // (pt_tlb: the walker looks into its own TLB, in versions that have one; it reads nothing then)
   int reads;
   logic lost, half;
   always_comb begin
-    reads = int'(m1_v && m1_ptw) + int'(m2_v && m2_ptw);
+    reads = int'(m1_v && m1_ptw) + int'(m2_v && m2_ptw) + int'(pt_rvalid);
     lost = 1'b0;  half = 1'b0;
     for (int i = 0; i < LMQ; i++) begin
       reads += int'(q_v[i] && q_ptw[i]);
@@ -103,8 +104,10 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `WAITS(w_sp, "a special operation", (state != 3'd0 || sp_req) && state != 3'd7)   // (7: done, and the next can follow at once)
 endmodule
 
-module chk_icache #(parameter int MSHRS = 4, WAYS = 4) (
+module chk_icache #(parameter int MSHRS = 4, WAYS = 4, FB = 8, PAGES = 1) (
   input logic clk, rst_n, bus_rvalid, fetch_req, inv_busy, start, pf_go,
+  input logic [8*FB-1:0] blk,
+  input logic [PAGES-1:0] pg_sel,
   input logic [$clog2(MSHRS)-1:0] bus_rid, free_id,
   input logic [WAYS-1:0] h,
   input logic [MSHRS-1:0] m_v, m_hit
@@ -112,10 +115,17 @@ module chk_icache #(parameter int MSHRS = 4, WAYS = 4) (
   `NEVER("a line is there twice", fetch_req && (!$onehot0(h) || !$onehot0(m_hit)))
   `NEVER("data for a refill that isn't there", bus_rvalid && !m_v[bus_rid])
   `NEVER("a refill replaces another", (start || pf_go) && m_v[free_id])
+  `NEVER("code from a page that may not be fetched from", pg_sel == '0 && blk != '0)       // (rv64_fetch counts on zeros)
   `NEVER("a fetch during an invalidation", inv_busy && fetch_req)
   for (genvar g = 0; g < MSHRS; g++) begin : g_m
     `WAITS(w_m, "a refill", m_v[g])
   end
+endmodule
+
+// The I$'s hit and the I-TLB's verdict on the page come by different ways
+module chk_fetch (input logic clk, rst_n, push, fpush, input logic [1:0] f_fault);
+  `NEVER("instructions from a page that may not be fetched from", push && !fpush && f_fault != 2'd0)
+  `NEVER("a fetch fault without a reason", fpush && f_fault == 2'd0)
 endmodule
 
 // (two matches would OR their addresses. `vpn` is whatever stands there, so only real
@@ -126,10 +136,12 @@ endmodule
 
 // Results: only for instructions in flight, once each, one writer per register
 module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
-  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v, sy_bg, sy_commit, sy_trap, sy_again, sy_chk, sy_chg, sy_rd, sa_v, trap, rp_take, fa_pend,
+  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v, sy_bg, sy_commit, sy_csr, csr_wr, sy_trap, sy_again, sy_chk, sy_chg, sy_rd, sa_v, trap, rp_take, fa_pend,
   input logic [RW-1:0] sy_rob, input logic [W-1:0] commit, d_sys,
   input logic [W-1:0] fire,
   input logic [RW:0] rob_head, rob_tail,
+  input logic [W+1:0] i_v, i_s2_ld,
+  input logic [31:0] m_ctl,
   input logic [RW-1:0] wbm_rob, mu_rob, dv_rob, fp_rob, fd_rob,
   input logic [ROB-1:0] rb_done,
   input logic [NWR-1:0] pr_we,
@@ -143,6 +155,12 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
     two = 1'b0;
     for (int i = 0; i < NWR; i++) for (int j = 0; j < i; j++) two |= pr_we[i] && pr_we[j] && pr_wa[i] == pr_wa[j];
   end
+  // (what allows it was looked at a cycle earlier)
+  logic changed;
+  always @(posedge clk) changed <= rst_n && ((sy_commit && !(sy_csr && !csr_wr)) || flush);     // (a CSR that is only read changes nothing)
+  `NEVER("an interrupt right after something that may forbid it", irq_take && changed)
+  `NEVER("whether the ROB is empty", head_valid != (rob_head != rob_tail))
+  `NEVER("an atomic's data still on its way", i_v[2] && m_ctl[23] && !m_ctl[29] && m_ctl[31:30] == 2'b00 && i_s2_ld[2])
   `NEVER("two results for one register", two)
   `NEVER("a load's result for an instruction that isn't waiting", wbm_v && bad(wbm_rob))
   `NEVER("a product for an instruction that isn't waiting", mu_v && bad(mu_rob))
@@ -162,6 +180,29 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   `NEVER("more in flight than the ROB holds", (rob_tail - rob_head) > (RW+1)'(ROB))
 endmodule
 
+// A reader of the register file knows where its value is: the answer is the one the table and the write ports give
+module chk_prf #(parameter int NR = 8, L0 = 0, NL = 1, NW = 4, PW = 7, BW = 2, N = 96) (
+  input logic clk, rst_n,
+  input logic [NR-1:0][PW-1:0] ra,
+  input logic [NR-1:0][BW:0] src,
+  input logic [N-1:0][BW-1:0] lvt,
+  input logic [NW-1:0] we,
+  input logic [NW-1:0][PW-1:0] wa,
+  input logic [NR-1:0] rv                                 // reads that count
+);
+  logic wrong;
+  always_comb begin
+    logic [BW:0] want;
+    wrong = 1'b0;  want = '0;
+    for (int r = 0; r < NR; r++) begin
+      want = {1'b0, lvt[ra[r]]};
+      for (int w = 0; w < NW; w++) if (we[w] && wa[w] == ra[r]) want = {1'b1, BW'(w)};
+      if (rv[r] && ra[r] != '0 && !(r >= L0 && r < L0 + NL) && src[r] != want) wrong = 1'b1;
+    end
+  end
+  `NEVER("an operand is read from the wrong bank", wrong)
+endmodule
+
 // In-order core: an instruction traps or needs a walk, not both, and nothing traps while a walk runs
 module chk_core (
   input logic clk, rst_n, x_exc, x_walk, trap_take, walking, walk_q, ptw_busy, commit0
@@ -175,10 +216,19 @@ endmodule
 `ifndef NO_OOO
 bind rv64_ooo_lsu chk_ooo_lsu #(.LMQ(LMQ), .MSHRS(MSHRS), .SQ(SQ), .MW(MW), .SW(SW)) u_chk (
   .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .pt_tlb (u_ptw.state == 2'd3), .*);
+bind rv64_ooo_core chk_prf #(.NR(NRD), .L0(NRC), .NL(W), .NW(NWR), .PW(PW), .BW(BKW), .N(NA+ROB)) u_chk_prf (
+  .ra (pr_ra), .src (pr_src), .lvt (lvt), .we (pr_we), .wa (pr_wa), .*,
+  .rv ((W == 3) ? NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, 3'b000, i_v[NIP-1] && !i_s2_ld[NIP-1], i_v[NIP-1] && !i_s1_ld[NIP-1],
+                        i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
+                        i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})
+                : NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, 2'b00,
+                        i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
+                        i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})));
 bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR)) u_chk (.*);
 `else
 bind rv64_core chk_core u_chk (.*);
 `endif
 bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
-bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS)) u_chk (.*);
+bind rv64_fetch chk_fetch u_chk (.*);
+bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS), .FB(FB), .PAGES(PAGES)) u_chk (.*);
 bind rv64_tlb chk_tlb #(.ENTRIES(ENTRIES)) u_chk (.*);

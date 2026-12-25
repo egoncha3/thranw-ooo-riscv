@@ -175,6 +175,8 @@ async def monitor(dut, seen: Counter) -> None:
         seen["all issue ports busy"] += issued == 0x1F
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
+        if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
+            assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
         early = set()                  # loads that read before the stores that get their addresses now
         # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted
@@ -268,7 +270,7 @@ async def monitor(dut, seen: Counter) -> None:
         lk, qv = i(lsu.m1_v) and not i(lsu.m1_ptw), i(lsu.q_v) & ~i(lsu.q_ptw)
         q_rob = fields(i(lsu.q_rob), rb, 8)
         if lk:
-            mask, need = i(lsu.fw_mask), i(lsu.m1_be)
+            mask, need = i(lsu.fw_mask), (1 << (1 << (i(lsu.m1_f3) & 3))) - 1      # (of the result's bytes)
             seen["load in a new line that isn't all written"] += new_line == i(lsu.m1_addr) >> 5 and n_cmt > 0 and mask != 0
             seen["load covered by store queue"] += i(lsu.covered)
             seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)

@@ -1576,6 +1576,44 @@ PAGED_DIRECTED = {
         sd   x5, 8(x5)
         ld   x11, 8(x5)
     """ * 4, {"mode": "S", "pages": "4k"}),
+    # The same for fetch: the PTE of a page with code changes, but the store is still waiting in the store queue behind
+    # others that miss when the walk begins. The walk must find it there
+    "pte_store_then_fetch_walk": ("""
+        li   x5, 4096
+        add  x5, x19, x5
+        add  x9, x5, 0
+        li   x6, 4096
+        add  x9, x9, x6
+        li   x6, 0x00100513         # li x10, 1 (2 in the next page) / ret
+        sw   x6, 0(x5)
+        li   x6, 0x00200513
+        sw   x6, 0(x9)
+        li   x6, 0x00008067
+        sw   x6, 4(x5)
+        sw   x6, 4(x9)
+        fence.i
+        li   x6, 0x80000000
+        sub  x6, x5, x6
+        srli x6, x6, 12
+        slli x6, x6, 3
+        la   x7, pt_l0
+        add  x6, x6, x7             # PTE of x5's page
+        ld   x7, 0(x6)
+        ld   x8, 8(x6)
+        li   x13, 16384
+        add  x13, x13, x19
+        li   x16, 0
+    """ + "".join(f"""
+        sfence.vma
+        ld   x12, 0(x6)
+""" + "".join(f"        sd   x16, {160 * j}(x13)\n" for j in range(6)) + f"""
+        sd   {('x8', 'x7')[k % 2]}, 0(x6)
+        addi x13, x13, 960
+        sfence.vma
+        jalr x1, 0(x5)
+        slli x16, x16, 1
+        add  x16, x16, x10
+""" for k in range(8)), {"mode": "S", "pages": "4k"}),
     # A load beside a stale prediction (as in fence_i_selfmod_lane1_load) that also
     # misses in the TLB: it has to be fetched again, whatever the prediction. The
     # first such load (at 4:) hits, the second one (at 41:) misses
@@ -1740,6 +1778,64 @@ PAGED_DIRECTED = {
 def test_paged(name):
     body, cfg = PAGED_DIRECTED[name]
     check_vs_iss(f"paged_{name}", programs.wrap(body, paged=cfg), min_traps=1)
+
+
+def test_fetch_permission_after_privilege_change():
+    """The I-TLB has the page and the I$ the line, both just used, but now the privilege is another one, without an
+    SFENCE.VMA: S may not execute a U page, nor U an S page. Each has to fault, and nothing of it to run."""
+    to_s = """
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, 0x800
+        csrs mstatus, x12
+        la   x12, {0}f
+        csrw mepc, x12
+        mret
+{0}:
+"""
+    body = """
+        li   x6, 4096
+        add  x5, x19, x6                 # its page will be for U
+        li   x7, 0x00100513              # li x10, 1 / ecall (goes on in M) / ret
+        sw   x7, 0(x5)
+        li   x7, 0x00000073
+        sw   x7, 4(x5)
+        sw   x7, 16(x5)                  # ecall / jr x22
+        li   x7, 0x00008067
+        sw   x7, 8(x5)
+        li   x7, 0x000B0067
+        sw   x7, 20(x5)
+        fence.i
+        li   x6, 0x80000000
+        sub  x6, x5, x6
+        srli x6, x6, 12
+        slli x6, x6, 3
+        la   x7, pt_l0
+        add  x6, x6, x7
+        ld   x7, 0(x6)
+        ori  x7, x7, 0x10
+        sd   x7, 0(x6)
+        sfence.vma
+        li   x13, 0x100                  # SPP
+""" + ("""
+        la   x1, 1f
+        csrw sepc, x5
+        csrc sstatus, x13
+        sret                             # U runs its page
+1:""" + to_s.format(2) + """
+        jalr x1, 0(x5)                   # S must not
+        la   x22, 4f
+        addi x1, x5, 16
+        la   x12, 3f
+        csrw sepc, x12
+        csrc sstatus, x13
+        sret                             # and U not this one
+        .balign 4
+3:      addi x16, x16, 1
+        addi x16, x16, 1
+4:""" + to_s.format(5)) * 4
+    res = check_vs_iss("fetch_permission", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), min_traps=16)
+    assert [t[0] for t in res["traps"]].count(12) == 8, res["traps"]
 
 
 ITLB2_EVENTS = [

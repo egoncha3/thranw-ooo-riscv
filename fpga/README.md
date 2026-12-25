@@ -258,6 +258,30 @@ Estimated depth now: 23 ns, against 25 in the in-order core (same RTL, same meth
 21 to 23 ns: load data -> address -> D-TLB -> AGU free or store queue; select -> register read;
 fetch PC -> I-TLB -> I$ hit; load data -> ALU -> through the register file.
 
+**From 131.8 towards 150 MHz.** Vivado's slowest 5000 paths of the three-wide core (commit 19a19ac) lay in 70 groups within 0.6 ns, so
+these cuts only help together:
+
+| Paths | Cut | Cycles |
+|---|---|---|
+| queue entry -> ready -> select -> register file -> operand | readiness, permission and the operand's bank from registers | the same |
+| load data -> alignment -> bypass -> everything | aligned before the way is known | the same |
+| store queue -> load data | compared in place, ages from the cycle before | the same |
+| load data -> address -> D-TLB -> AGU free -> queue | two places in the AGU | the same |
+| store queue -> D$ tags -> LRU, dirty bits | the next two stores in registers | the same |
+| covered by stores? -> may a refill start -> D$ | decided a cycle later if there is such a store | the same |
+| fetch PC -> I-TLB -> I$ tags -> parcel buffer | tags compared with the page of every I-TLB entry; the match only selects | the same |
+| parcel buffer -> length -> second, third instruction -> expand -> decode | length bits stored, all places expanded first | the same |
+| CLINT time -> CSR; interrupt or ROB empty -> squash | from registers | the same |
+| multiplier; BTB | registers without reset for the DSPs; block RAM, not UltraRAM | the same |
+| late load -> page-table walker | from a register | one per read of a walk |
+
+Ubuntu's user part: 41.76 -> 41.98 million cycles (+0.5%); CoreMark and the kernels the same within 0.02%. Tried and dropped: only
+the last page's translation in front of the I$ (a bubble per change of page) cost 4.6% there. For comparison, one more
+cycle of load-use for all loads would cost 1.6% on Ubuntu and 7.5% on CoreMark; one more per mispredict 1.8% on the C kernels.
+
+The longest path by Yosys for UltraScale+ (whole core with F and D; delays by a rough rule, only the ratio counts) fell from 13.9 to 11.1.
+Logic: 86,400 -> 91,000 LUTs, 22,200 -> 23,400 flip-flops. Vivado's result: to come.
+
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide
 core in two hours), so the paths are longer than in the other tables and only good for this comparison:

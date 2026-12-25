@@ -180,6 +180,7 @@ module rv64_fetch
   logic [PB-1:0][15:0]       pb_data;
   logic [PB-1:0][OW-1:0]     pb_off;               // place in the block
   logic [PB-1:0][BW-1:0]     pb_grp;               // fetch group
+  logic [PB-1:0]             pb_c;                 // looks like a 16-bit instruction ([1:0] != 3)
   logic [PB-1:0]             pb_pt, pb_tgt, pb_sd;   // (sd: predicted to continue in the next block)
   logic [PB-1:0][1:0]        pb_flt;               // fault kind
   logic [BW-1:0]             head;
@@ -228,10 +229,14 @@ module rv64_fetch
   assign fl_ppn   = itlb_fill ? itlb_fill_ppn   : t2_ppn;
   assign fl_perm  = itlb_fill ? itlb_fill_perm  : t2_perm;
 
+  localparam int TE = 8;                          // I-TLB entries
+  logic [TE-1:0]    it_eh;
+  logic [TE*20-1:0] it_epg;
   /* verilator lint_off UNUSEDSIGNAL */
+  logic [TE*5-1:0]  it_ep;                        // (w, d: not for fetch)
   logic it_nc;                                    // (the I$ caches such pages all the same: FENCE.I)
   /* verilator lint_on UNUSEDSIGNAL */
-  rv64_tlb #(.ENTRIES(8)) u_itlb (
+  rv64_tlb #(.ENTRIES(TE)) u_itlb (
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (itlb_flush),
@@ -241,6 +246,7 @@ module rv64_fetch
     .hit        (itlb_hit),
     .ppn        (itlb_ppn),
     .r (it_r), .w (it_w), .x (it_x), .u (it_u), .d (it_d), .nc (it_nc),
+    .e_hit (it_eh), .e_pg (it_epg), .e_rwxud (it_ep),
     .fill       (fl_v),
     .fill_vpn   (fl_vpn),
     .fill_level (fl_level),
@@ -271,6 +277,25 @@ module rv64_fetch
   assign f_paddr = itrans ? {itlb_ppn, pc[11:0]} : pc[31:0];
   assign f_ram   = f_paddr[31] && (f_paddr[31:28] != 4'hF);
 
+  // The same once more for the hit in the I$: every entry of the I-TLB says ahead of the match whether fetch may
+  // use it, and which page it is. The last candidate is for fetch without translation.
+  logic [TE:0]      pg_sel;
+  logic [TE*20+19:0] pg_cand;
+  logic             f_go;                         // = (f_fault == 0)
+  for (genvar g = 0; g < TE; g++) begin : g_pg
+    logic [19:0] pn;
+    logic        ok;
+    assign pn = it_epg[20*g +: 20];
+    rv64_pte_perm u_p (.acc (acc_x), .priv (priv), .sum (1'b0), .mxr (1'b0),
+                       .r (it_ep[5*g]), .w (it_ep[5*g+1]), .x (it_ep[5*g+2]), .u (it_ep[5*g+3]), .a (1'b1), .d (it_ep[5*g+4]),
+                       .ok (ok));
+    assign pg_sel[g]          = itrans && canonical && it_eh[g] && ok && pn[19] && pn[19:16] != 4'hF;
+    assign pg_cand[20*g +: 20] = pn;
+  end
+  assign pg_sel[TE]           = !itrans && pc[63:32] == 32'b0 && pc[31] && pc[31:28] != 4'hF;
+  assign pg_cand[20*TE +: 20] = pc[31:12];
+  assign f_go = (pg_sel != '0);
+
   if (ITLB2 != 0) begin : g_itlb2
     rv64_itlb2 #(.ENTRIES(ITLB2)) u_itlb2 (
       .clk (clk), .rst_n (rst_n), .flush (itlb_flush), .flush_pg (itlb_flush_pg), .flush_vpn (itlb_flush_vpn),
@@ -290,12 +315,14 @@ module rv64_fetch
   end
   assign t2_wait = (f_fault == 2'd3) && !t2_none;  // no walk before the second level has been asked
 
-  rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF), .FB(FB)) u_icache (
+  rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF), .FB(FB), .PAGES(TE+1)) u_icache (
     .clk        (clk),
     .rst_n      (rst_n),
     .vidx       (pc[11:0]),
     .paddr      (f_paddr),
-    .fetch_req  (want && !redirect && f_fault == 2'd0),
+    .pg_sel     (pg_sel),
+    .pg_cand    (pg_cand),
+    .fetch_req  (want && !redirect && f_go),
     .hit        (ic_hit),
     .blk        (ic_blk),
     .invalidate (icache_invalidate),
@@ -311,7 +338,11 @@ module rv64_fetch
   );
 
   logic [NP-1:0][15:0] p;                            // parcels of the block
+  logic [NP-1:0]       pc16;                         // ... that look like a 16-bit instruction
   assign p = ic_blk;
+  for (genvar i = 0; i < NP; i++) begin : g_len
+    assign pc16[i] = (ic_blk[16*i +: 2] != 2'b11);
+  end
 
   // ----------------------------------------------------------- predictor
   logic              bp_taken, bp_c, spec_valid;
@@ -370,8 +401,8 @@ module rv64_fetch
   assign last  = pend  ? '0 :
                  taken ? ((bp_c || straddle) ? bp_off : bp_off + 1'b1) : '1;
   logic       fpush;                              // push a fault parcel
-  assign fpush = want && (f_fault != 2'd0) && !t2_wait;
-  assign push  = (want && f_fault == 2'd0 && ic_hit) || fpush;
+  assign fpush = want && !f_go && !t2_wait;
+  assign push  = (want && ic_hit) || fpush;           // (a hit needs a page that may be fetched from)
 
   // The group follows the lookup, except the 2nd half of a straddling
   // instruction (`pend`): its prediction was made with the previous block
@@ -396,7 +427,7 @@ module rv64_fetch
   logic [HW-1:0][BW-1:0]  hgr;
   logic [HW-1:0]          hpt;
   logic [HW-1:0][1:0]     hfl;
-  logic [HW-1:0]          hv, htg, hsd;
+  logic [HW-1:0]          hv, htg, hsd, hc;
   /* verilator lint_on UNUSEDSIGNAL */
   // (read from copies padded to 4 and 8 bits: an index into elements of 3 or 5 bits becomes a multiplier in Yosys)
   logic [PB-1:0][3:0] pb_off4;
@@ -413,13 +444,24 @@ module rv64_fetch
     assign hpt[i]  = pb_pt[head + BW'(i)];
     assign htg[i]  = pb_tgt[head + BW'(i)];
     assign hsd[i]  = pb_sd[head + BW'(i)];
+    assign hc[i]   = pb_c[head + BW'(i)];
     assign hfl[i]  = pb_flt[head + BW'(i)];
+  end
+
+  // The instruction that starts at each parcel, if one does. Expanded first and chosen then: at the same time
+  // the length bits say where the second and third one start
+  localparam int NS = (SLOTS == 3) ? 5 : 3;
+  logic [NS-1:0][31:0] hi;
+  for (genvar i = 0; i < NS; i++) begin : g_exp
+    logic [31:0] x;
+    rv64_rvc_expand #(.FPU(FPU)) u_exp (.c (hd[i]), .inst (x));
+    assign hi[i] = hc[i] ? x : {hd[i+1], hd[i]};
   end
 
   // Instruction A at parcel 0
   logic        a16, a_ok, a_pt, a_pthi, a_ref, a_sd;
   logic [2:0]  a_len, a_used;                     // parcels; used = len + stray
-  assign a16    = (hd[0][1:0] != 2'b11);
+  assign a16    = hc[0];
   assign a_sd   = hv[0] && (a16 ? hsd[0] : hv[1] && !htg[1] && hsd[1]);
   assign a_ref  = (hv[0] && !a16 && hv[1] && htg[1]) || a_sd;
   assign a_ok   = hv[0] && (a16 || hv[1]);
@@ -434,12 +476,11 @@ module rv64_fetch
   assign a_flt_hi = hv[0] && !a16 && hv[1] && hfl[1] != 2'd0 && !a_ref;
 
   // Instruction B at parcel a_len
-  logic [15:0] b_lo, b_hi;
+  logic [15:0] b_lo;
   logic        b_lo_v, b_hi_v, b_lo_tg, b_hi_tg, b_lo_pt, b_hi_pt;
   logic        b16, b_ok, bi_pt, b_pthi, b_sd;
   logic [2:0]  b_len;
   assign b_lo    = a16 ? hd[1]  : hd[2];
-  assign b_hi    = a16 ? hd[2]  : hd[3];
   assign b_lo_v  = a16 ? hv[1]  : hv[2];
   assign b_hi_v  = a16 ? hv[2]  : hv[3];
   assign b_lo_tg = a16 ? htg[1] : htg[2];
@@ -447,7 +488,7 @@ module rv64_fetch
   assign b_sd    = b16 ? (a16 ? hsd[1] : hsd[2]) : (a16 ? hsd[2] : hsd[3]);   // (waits, to be A)
   assign b_lo_pt = a16 ? hpt[1] : hpt[2];
   assign b_hi_pt = a16 ? hpt[2] : hpt[3];
-  assign b16     = (b_lo[1:0] != 2'b11);
+  assign b16     = a16 ? hc[1] : hc[2];
   // after a predicted-taken A, only if B is the target group's first
   logic b_lo_fl, b_hi_fl;
   assign b_lo_fl = (a16 ? hfl[1] : hfl[2]) != 2'd0;
@@ -467,11 +508,6 @@ module rv64_fetch
   assign b_stray = bi_pt && hv[b_end] && !htg[b_end];
   assign a_used  = a_len + {2'b0, a_stray};
 
-  // Expansion
-  logic [31:0] xa, xb;
-  rv64_rvc_expand #(.FPU(FPU)) u_exp0 (.c (hd[0]), .inst (xa));
-  rv64_rvc_expand #(.FPU(FPU)) u_exp1 (.c (b_lo),  .inst (xb));
-
   // Group table reads: the group of each instruction's first parcel, of the
   // parcel that carries its prediction, and of a faulting parcel
   logic [BW-1:0] ga, gb, gat, gbt, gf;
@@ -483,8 +519,7 @@ module rv64_fetch
 
   assign q_valid0   = a_ok;
   assign q_pc0      = {g_blk[ga], hoff[0], 1'b0};
-  assign q_inst0    = (a_ref || a_flt_lo || a_flt_hi) ? 32'h0000_0013 :
-                      (a16 ? xa : {hd[1], hd[0]});
+  assign q_inst0    = (a_ref || a_flt_lo || a_flt_hi) ? 32'h0000_0013 : hi[0];
   assign q_c0       = a16;
   assign q_raw0     = hd[0];
   assign q_pt0      = a_pt;
@@ -497,7 +532,7 @@ module rv64_fetch
   assign q_ftval0   = {g_blk[gf], (a_flt_lo ? hoff[0] : hoff[1]), 1'b0};
   assign q_valid1   = b_ok;
   assign q_pc1      = {g_blk[gb], (a16 ? hoff[1] : hoff[2]), 1'b0};
-  assign q_inst1    = b16 ? xb : {b_hi, b_lo};
+  assign q_inst1    = a16 ? hi[1] : hi[2];
   assign q_c1       = b16;
   assign q_pt1      = bi_pt;
   assign q_pthi1    = b_pthi;
@@ -510,16 +545,14 @@ module rv64_fetch
   logic [3:0] c_used;                             // parcels up to its end, and a stray
   if (SLOTS == 3) begin : g_c
     logic        e2, e3, c16, c_ok, c_pt, c_stray;
-    logic [15:0] c_lo, c_hi;
+    logic [15:0] c_lo;
     logic        lo_v, hi_v, lo_tg, hi_tg, lo_pt, hi_pt, lo_fl, hi_fl, c_sd;
     logic [2:0]  c_end;
-    logic [31:0] xc;
     logic [OW-1:0] c_off;
     logic [BW-1:0] gc, gc1, gct;
     assign e2 = a16 && b16;
     assign e3 = a16 != b16;
     assign c_lo  = e2 ? hd[2]  : e3 ? hd[3]  : hd[4];
-    assign c_hi  = e2 ? hd[3]  : e3 ? hd[4]  : hd[5];
     assign lo_v  = e2 ? hv[2]  : e3 ? hv[3]  : hv[4];
     assign hi_v  = e2 ? hv[3]  : e3 ? hv[4]  : hv[5];
     assign lo_tg = e2 ? htg[2] : e3 ? htg[3] : htg[4];
@@ -533,16 +566,15 @@ module rv64_fetch
     assign gc    = e2 ? hgr[2]  : e3 ? hgr[3]  : hgr[4];
     assign gc1   = e2 ? hgr[3]  : e3 ? hgr[4]  : hgr[5];
     assign gct   = lo_pt ? gc : gc1;
-    assign c16     = (c_lo[1:0] != 2'b11);
+    assign c16     = e2 ? hc[2] : e3 ? hc[3] : hc[4];
     assign c_ok    = b_ok && lo_v && !lo_fl && (!bi_pt || lo_tg) && !c_sd && (c16 || (hi_v && !hi_tg && !hi_fl));
     assign c_pt    = lo_pt || (!c16 && hi_pt);
     assign c_end   = b_end + (c16 ? 3'd1 : 3'd2);
     assign c_stray = c_pt && hv[c_end] && !htg[c_end];
     assign c_used  = {1'b0, c_end} + {3'b0, c_stray};
-    rv64_rvc_expand #(.FPU(FPU)) u_exp2 (.c (c_lo), .inst (xc));
     assign q_valid2 = c_ok;
     assign q_pc2    = {g_blk[gc], c_off, 1'b0};
-    assign q_inst2  = c16 ? xc : {c_hi, c_lo};
+    assign q_inst2  = e2 ? hi[2] : e3 ? hi[3] : hi[4];
     assign q_c2     = c16;
     assign q_raw2   = c_lo;
     assign q_pt2    = c_pt;
@@ -594,6 +626,7 @@ module rv64_fetch
       head        <= '0;
       count       <= '0;
       pb_data      <= '0;
+      pb_c         <= '0;
       grp         <= '0;
       pb_off       <= '0;
       pb_grp       <= '0;
@@ -616,7 +649,8 @@ module rv64_fetch
       // this cycle pushes at all (known late) only decides `count`.
       for (int i = 0; i < PB; i++) begin
         if (room && w_k[i] < BW'(NP)) begin   // (in the slots of one group from the tail on)
-          pb_data[i]  <= fpush ? 16'h0000 : p[w_o[i]];
+          pb_data[i]  <= p[w_o[i]];               // (zeros with a fault: nothing hits then)
+          pb_c[i]     <= pc16[w_o[i]];
           pb_off[i]   <= w_o[i];
           pb_grp[i]   <= grp;
           pb_pt[i]    <= !fpush && taken && (w_o[i] == bp_off);
