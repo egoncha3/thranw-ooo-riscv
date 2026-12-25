@@ -276,7 +276,7 @@ Ubuntu's user part: 41.76 -> 41.98 million cycles (+0.5%); CoreMark and the kern
 the last page's translation in front of the I$ (a bubble per change of page) cost 4.6% there. For comparison, one more
 cycle of load-use for all loads would cost 1.6% on Ubuntu and 7.5% on CoreMark; one more per mispredict 1.8% on the C kernels.
 
-The longest path by Yosys for UltraScale+ (whole core with F and D; delays by a rough rule, only the ratio counts) fell from 13.9 to 11.5.
+The longest path by Yosys for UltraScale+ (whole core with F and D; delays by a rough rule, only the ratio counts) fell from 13.9 to 11.1.
 Logic: 86,400 -> 91,000 LUTs, 22,200 -> 23,400 flip-flops. Vivado's result: to come.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
