@@ -300,6 +300,17 @@ def alias_va(kind: str) -> int:
     return ALIAS_VA + ALIAS[kind] * 0x20_0000
 
 
+def out_of_caches(reg: str, flush: bool = False, tmp: str = "x5") -> str:
+    """The line at (reg), in the first 1 MiB of the RAM, leaves both data caches, so that a walk that reads it has to wait
+    for the memory: eight others of the same set in each of them, all through one 2 MiB translation. (With a second-level
+    cache CBO.FLUSH alone isn't enough: that is part of the memory.) Uses `tmp`, x25, x26."""
+    return (f"        {cbo(2, reg)}\n" if flush else "") + f"""
+        li   x25, {alias_va("rw") - 0x8000_0000 + 0x1_0000:#x}
+        add  x25, x25, {reg}
+        lui  x26, 16
+""" + f"        ld   {tmp}, 0(x25)\n        add  x25, x25, x26\n" * 8
+
+
 def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: int = 0,
                 menvcfg: int = 0, senvcfg: int = 0) -> str:
     """M-mode prologue fragment: page tables, satp, then MRET into `mode`
@@ -1537,8 +1548,11 @@ again:
     # S mode: some exceptions to a handler that runs under Sv39 itself
     medeleg = (rng.getrandbits(16) & 0xB0FE if rng.random() < 0.7 else 0) if mode == "S" else 0
     irq = {"timer_first": rng.randrange(3000, 9000), "external": True, "software": True}
+    # (a quarter of the programs may not use some of the CBOs: they trap)
+    env = random.Random(f"envcfg {seed}")
+    cbos = [env.choice([0, ENV_CBCFE, ENV_FLUSH]) if env.random() < 0.2 else ENV_CBCFE | ENV_FLUSH for _ in range(2)]
     asm = wrap(body, rng, irq=irq, fp=True,
-               paged={"mode": mode, "pages": "4k", "medeleg": medeleg, "menvcfg": MENV_PBMTE | ENV_CBCFE | ENV_FLUSH, "senvcfg": ENV_CBCFE | ENV_FLUSH})
+               paged={"mode": mode, "pages": "4k", "medeleg": medeleg, "menvcfg": MENV_PBMTE | cbos[0], "senvcfg": cbos[1]})
     step = rng.choice([1500, 3000, 9000]) if slow else rng.choice([200, 400, 1000, 4000])
     for old, new in [(f"addi x29, x29, {TIMER_STEP}\n", f"li   x28, {step}\n    add  x29, x29, x28\n    lui  x28, 0x2004\n"),
                      ("lhu  x29, 0(x28)", "add.uw x29, x28, x0\n    lhu  x29, 0(x29)"),     # (from the far copy)

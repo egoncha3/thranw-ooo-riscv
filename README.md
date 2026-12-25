@@ -100,7 +100,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost; the copying device itself | 30 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers, tagged tables at work) | 8 | pass |
-| Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
+| Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, stores that still take the first memory port, a full load-miss queue, corner cases under a shadow model | 49 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
 | FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 35 | pass |
 | Random programs with FP: plain, paged, with interrupts | 80 | pass |
@@ -111,7 +111,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | the bugs of each branch were caught when their files last changed; of the 848 in the merged tree, the full run is still to do | |
+| Mutation check | the bugs of each branch were caught when their files last changed; of the 851 in the merged tree, the full run is still to do | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -819,7 +819,8 @@ bookkeeping. It follows every dispatch, commit and squash, and checks each
 cycle that the rename table is the architectural one plus the instructions
 in flight, that each of the 64 physical registers is in exactly one place,
 that queue and checkpoint counts match, and that every redirect restores the
-right predictor state. It also counts 51 corner cases that the tests must
+right predictor state. A finished store must have its address and data, and a store that gets its address must
+report exactly the younger loads that read its bytes too early. It also counts 93 corner cases that the tests must
 reach. A hung program is stopped after 20000 cycles without a commit and the
 core's state is printed (`ooo_debug.py`).
 
@@ -916,7 +917,8 @@ check:
 **Mutation check** (`make mutation`) injects 878 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
-takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
+takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any
+bug: one that fails then has caught nothing. It stops when the disk is full; `--files` limits it to the bugs in
 some files, `--shard I/N` splits it over several machines. New in v7:
 - **predictor:** every table's index, tag, choice and training; what a redirect restores
 - **fetch:** from devices, with and without translation

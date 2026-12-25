@@ -317,6 +317,84 @@ def test_ooo_memory_order_paged():
     assert res["ooo_seen"]["retry when oldest: page walk"] >= 4, res["ooo_seen"]
 
 
+# A store in the first AGU meets a younger load of the same bytes in the lookup stage. Stores get there only when
+# their page wasn't in the D-TLB, and must find it there now. The store goes first, finds nothing and is held until
+# it is the oldest. An older load then walks for the page; two younger ones wait behind it for the port. They go when
+# the walk is done, just before the store finds out that it is the oldest: the second of them is in lookup by then.
+_FIRST_PORT = "".join(f"""
+        sfence.vma
+        addi x8, x8, 1
+        {{late}}
+        ld   x10, 64(x7)             # walks
+        sd   x8, {8 * k}(x20)
+        ld   x11, 72(x7)
+        ld   x12, {8 * k}(x7)        # reads too early
+        add  x9, x9, x12
+""" for k in range(8))
+
+
+# The same, but the first of the two loads reads too early and is finished before the store comes, and the store's
+# data arrives sooner or later: before, with and after the address. The load that walks reads the same bytes, too, and
+# rightly the old ones
+_FIRST_PORT_DATA = "".join(f"""
+        sfence.vma
+        {{late}}
+        ld   x10, {128 + 8 * k}(x7)
+        sd   x8, {128 + 8 * k}(x20)
+        ld   x12, {128 + 8 * k}(x7)
+        ld   x11, 72(x7)
+        add  x9, x9, x12
+        add  x8, x10, x9
+""".replace("        sd   x8", "        addi x8, x7, 1\n" + "        addi x8, x8, 1\n" * n + "        sd   x8") for k, n in enumerate([*range(4, 11)] * 3))
+
+# The load behind the walk stays in lookup, because all MSHRs are taken, when the store gets its address: the same
+# doubleword or, every second round, the one next to it. Lines 160 bytes apart: the second-level cache doesn't fetch
+# them ahead. x20 and x21: the middle of two pages
+_FIRST_PORT_STAYS = """
+        li   x5, 4095
+        add  x20, x20, x5
+        srli x20, x20, 12
+        slli x20, x20, 12
+        addi x20, x20, 1024
+        addi x20, x20, 1024
+        addi x5, x5, 1
+        add  x21, x20, x5
+        li   x5, -1
+""" + "".join(f"""
+        sfence.vma
+        addi x8, x8, 1
+        {{late}}
+        ld   x13, {480 * k - 2048}(x21)
+        ld   x14, {480 * k - 1888}(x21)
+        ld   x15, {480 * k - 1728}(x21)
+        ld   x10, {320 * k - 2048}(x7)
+        sd   x8, {320 * k - 1888 + 8 * (k % 2)}(x20)
+        ld   x12, {320 * k - 1888}(x7)
+        add  x9, x9, x12
+""" for k in range(8))
+
+
+def test_ooo_first_port_store_meets_load_in_lookup():
+    res = check_vs_iss("order_first_port", programs.wrap(_order(_FIRST_PORT), paged={"mode": "S", "pages": "4k"}), bp_check=True)
+    assert res["ooo_seen"]["early read in lookup found by the first port"] >= 4, res["ooo_seen"]
+
+
+def test_ooo_first_port_store_and_its_data():
+    seen = check_vs_iss("order_first_port_data", programs.wrap(_order(_FIRST_PORT_DATA), paged={"mode": "S", "pages": "4k"}),
+                        bp_check=True, mem_maxlat=0)["ooo_seen"]
+    assert seen["early read found by the first port"] >= 4, seen
+    assert seen["first port: an older load has read the same bytes"] >= 4, seen
+    assert seen["first port: store address before its data"] >= 3, seen
+    assert seen["first port: store address and data in one cycle"] >= 2, seen
+
+
+def test_ooo_first_port_store_while_load_stays_in_lookup():
+    seen = check_vs_iss("order_first_port_stays", programs.wrap(_order(_FIRST_PORT_STAYS), paged={"mode": "S", "pages": "4k"}),
+                        bp_check=True, mem_minlat=60, mem_maxlat=0)["ooo_seen"]
+    assert seen["first port: store address while a load stays in lookup"] >= 6, seen
+    assert seen["first port: ... for the same doubleword"] >= 3, seen
+
+
 # Four misses take all MSHRs, so the fifth load stays in the lookup stage. While it is
 # there an older store finds out that it writes the same doubleword (or another one: every
 # second round), and more users of the load's result are dispatched.
@@ -438,7 +516,9 @@ _GROUPS = """
 
 @wide
 def test_ooo_groups_of_three():
-    code = "    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n" + (_GROUPS + "    nop\n") * 12
+    # (three times: at first the instructions come from the memory, too late to pile up behind the divide)
+    code = ("    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n    li x16, 3\n7:\n" + (_GROUPS + "    nop\n") * 12 +
+            "    addi x16, x16, -1\n    beqz x16, 8f\n    j 7b\n8:  nop\n")
     res = check_vs_iss("groups_of_three", programs.wrap(code), bp_check=True)
     seen = res["ooo_seen"]
     for what in ("three dispatched", "three committed", "three stores committed", "second branch waits for the next cycle",
@@ -527,6 +607,10 @@ def test_ooo_wrong_path_into_device(mode):
     assert res["ooo_seen"]["mispredict squashes fetch outside RAM"] >= 4, res["ooo_seen"]
 
 
+# The walker forgets its pointers to tables, so that the next walk starts at the root. The TLBs only lose this page, which nobody uses
+_FROM_ROOT = "        li   x26, 0x801F0000\n        sfence.vma x26\n"
+
+
 def _walk_beside_special(special: str, rounds: int = 64) -> str:
     # Each round: a wrong-path load starts a page-table walk, whose first reads miss the D$. The right path
     # goes on with a special access, which waits for the first miss as well; then the walk's next reads would run
@@ -554,8 +638,8 @@ def _walk_beside_special(special: str, rounds: int = 64) -> str:
         ld   x5, 0(x21)
         ld   x5, 0(x22)
         ld   x5, {8 * k}(x9)
-        {programs.cbo(2, 'x23')}
-        {programs.cbo(2, 'x20' if k & 1 else 'x24')}
+{programs.out_of_caches('x23', flush=True)}{programs.out_of_caches('x20' if k & 1 else 'x24', flush=True)}
+{_FROM_ROOT}
         fence
         ld   x13, 0(x31)            # (the branch gets ready some time after the fence, during the walk)
         or   x13, x13, x11
@@ -603,14 +687,14 @@ def _walk_beside_flush(rounds: int = 24) -> str:
         li   x8, {0x8010_0000 + 4096 * 4 * k:#x}
         addi x24, x9, {32 * k}
         addi x22, x21, {32 * k}
-        ld   x5, 0(x24)
-        {programs.cbo(2, 'x24')}
+{programs.out_of_caches('x24', flush=True)}
 """ + f"""        addi x7, x7, 3
         sd   x7, 0(x22)
         add  x22, x22, x18
 """ * 6 + f"""
         ld   x5, 0(x31)             # (after the stores' own walks, and before the root leaves the D$)
         ld   x5, 0(x20)
+{_FROM_ROOT}
         {programs.cbo(2, 'x20')}
         fence
         ld   x13, 0(x31)
@@ -653,6 +737,8 @@ def test_ooo_corner_cases():
     cbo = {"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}
     run("walk_special", programs.wrap(_walk_beside_special(SPECIAL["device"], rounds=12), paged=cbo), mem_minlat=20)
     run("walk_flush", programs.wrap(_walk_beside_flush(rounds=8), paged=cbo), mem_minlat=20)
+    for name, body, lat in (("lookup", _FIRST_PORT, 0), ("data", _FIRST_PORT_DATA, 0), ("stays", _FIRST_PORT_STAYS, 60)):
+        run(f"first_port_{name}", programs.wrap(_order(body), paged={"mode": "S", "pages": "4k"}), mem_minlat=lat, mem_maxlat=0)
     run("paged", programs.random_program(2200, length=800, paged={"mode": "S", "pages": "4k"}))
     run("wrong", programs.wrap("    mv x20, x19\n" + "".join(
         _wrong_path(*WRONG_PATH[w], rounds=4) for w in ("csr", "exceptions", "misses", "registers"))))
@@ -676,9 +762,7 @@ def test_ooo_corner_cases():
 """ * 6))
     # page walks whose load is squashed, and a TLB flush during them
     run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
-    if sim.L2:       # it makes all walks short but a program's first
-        for lat in (40, 60, 80):
-            run(f"walk_flush{lat}", squashed_walk("flush"), mem_minlat=lat, mem_maxlat=0)
+    run("walk_tlb_flush", squashed_walk("flush"), mem_minlat=60, mem_maxlat=0)
     run("device", _wrong_path_into_device(False))
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
@@ -719,7 +803,7 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
 """
     for k in range(rounds):
         body += f"""
-        {programs.cbo(2, 'x23')}
+{programs.out_of_caches('x23', flush=True)}
         fence
         sfence.vma
         ld   x5, 0(x22)             # the first of eight translations
@@ -730,6 +814,7 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
         addi x24, x20, 32
         {programs.cbo(2, 'x24')}
         {programs.cbo(2, 'x21')}
+{_FROM_ROOT}
         li   x24, 0x80118000
         fence
         ld   x13, 1024(x8)

@@ -2,7 +2,8 @@
 
 Page tables are edited all the time, with the SFENCE.VMA that software owes: one with the address after a leaf changed,
 a full one after a pointer changed. Edits and flushes also come while a walk is under way: then the old and the new
-result are both right, but only for that walk. An edit that only allows more may go without a flush."""
+result are both right, but only for that walk. An edit that only allows more may go without a flush.
+What the second-level TLB holds is modelled place by place: each walk must find a page there exactly if it is there."""
 
 import random
 from collections import Counter
@@ -83,11 +84,33 @@ class Tables:
             return ((1,) if ppn >> 20 else (0, level, ppn, d << 4 | u << 3 | x << 2 | w << 1 | r, int(mt != 0))), read
 
 
+class Second:
+    """The second-level TLB: 64 sets of 4 ways, one counter that says where the next page goes."""
+
+    def __init__(self):
+        self.ways, self.next = {}, 0              # (set, way): (page, result)
+
+    def find(self, vpn):
+        return next((e for (s, _), e in self.ways.items() if s == vpn % 64 and e[0] == vpn), None)
+
+    def flush(self, what):
+        self.ways = {} if what == "all" else {p: e for p, e in self.ways.items() if e[0] != what}
+
+    def fill(self, vpn, result):
+        self.ways[vpn % 64, self.next] = (vpn, result)
+        self.next = (self.next + 1) % 4
+
+
+def allowed(perm, acc, priv, sum_, mxr):
+    r, w, x, u, d = (perm >> k & 1 for k in range(5))
+    return bool({X: x, R: r or (mxr and x), W: w and d}[acc] and (u if priv == U else not u or (sum_ and acc != X)))
+
+
 @cocotb.test()
 async def ptw_random(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     rng, seen = random.Random(3), Counter()
-    t = Tables(rng)
+    t, second = Tables(rng), Second()
     for s in "rst_n start look flush flush_pg flush_vpn vpn acc priv sum mxr satp_ppn pbmte mem_ack mem_rvalid mem_rdata".split():
         getattr(dut, s).value = 0
     dut.satp_ppn.value, dut.pbmte.value = t.root >> 12, 1
@@ -125,6 +148,7 @@ async def ptw_random(dut):
         while flush:
             what = flush.pop(0)
             dut.flush.value, dut.flush_pg.value, dut.flush_vpn.value = 1, what != "all", what if what != "all" else 0
+            second.flush(what)
             seen["flush: " + ("all" if what == "all" else "a page")] += 1
             await FallingEdge(dut.clk)
             dut.flush.value = 0
@@ -136,32 +160,47 @@ async def ptw_random(dut):
         full = len(t.walk(vpn, acc, priv, sum_, mxr)[1])
         dut.start.value, dut.look.value, dut.vpn.value = 1, look, vpn
         dut.acc.value, dut.priv.value, dut.sum.value, dut.mxr.value = acc, priv, sum_, mxr
+        bad_root = rng.random() < 0.02
+        if bad_root:                              # a root table outside RAM: an access fault, or silence
+            dut.satp_ppn.value = rng.choice([0x1000, 1 << 30, 0xF0000])
+            want = {(1,)}
+        flushed = rng.random() < 0.05             # a flush in the cycle in which the walk starts
+        if flushed:
+            what = rng.choice(["all", vpn, vpn, rng.choice(hot)])
+            dut.flush.value, dut.flush_pg.value, dut.flush_vpn.value = 1, what != "all", what if what != "all" else 0
+            second.flush(what)
+            seen["flush as a walk starts"] += 1
+        there = second.find(vpn)
         await FallingEdge(dut.clk)
-        dut.start.value = 0
+        dut.start.value, dut.satp_ppn.value = 0, t.root >> 12
         dut.vpn.value = rng.randrange(1 << 27)
-        reads, pending, ready, disturb = 0, None, 0, rng.random() < 0.1
+        reads, pending, ready, disturb, delay = 0, None, 0, not bad_root and rng.random() < 0.2, 0
         for cycle in range(200):
             dut.mem_ack.value = dut.mem_rvalid.value = dut.flush.value = 0
-            if flush:                             # (what was edited during the walk, a little later)
+            delay -= 1
+            if flush and delay < 0:               # (what was edited during the walk, a little later)
                 what = flush.pop(0)
+                second.flush(what)
+                flushed = True
                 dut.flush.value, dut.flush_pg.value, dut.flush_vpn.value = 1, what != "all", what if what != "all" else 0
                 seen["flush during a walk"] += 1
             elif disturb and rng.random() < 0.3:
                 disturb = False
-                flush += edit(rng.choice([vpn, rng.choice(hot)]))
+                flush += edit(rng.choice([vpn, vpn, rng.choice(hot)]))
+                delay = rng.randrange(4)
                 want.add(t.walk(vpn, acc, priv, sum_, mxr)[0])
                 if t.walk(vpn, acc, priv, sum_, mxr)[0] != max(want) or len(want) > 1:
                     seen["changed during the walk"] += 1
                 want.add("mixed")                 # (first half old, second half new: no telling)
             await Timer(1, unit="ns")
             if pending is not None and ready == 0:
-                dut.mem_rvalid.value, dut.mem_rdata.value, pending = 1, t.mem.get(pending, 0), None
+                dut.mem_rvalid.value, dut.mem_rdata.value, pending = 1, pending, None
             elif pending is not None:
                 ready -= 1
             elif i(dut.mem_req) and rng.random() < 0.7:
                 assert not look, "`look` reads memory"
                 dut.mem_ack.value = 1
-                pending, ready, reads = i(dut.mem_addr), rng.randrange(3), reads + 1
+                pending, ready, reads = t.mem.get(i(dut.mem_addr), 0), rng.randrange(3), reads + 1
             await ReadOnly()
             if i(dut.done) or (cycle and not i(dut.busy)):
                 break
@@ -170,6 +209,16 @@ async def ptw_random(dut):
             raise AssertionError("the walk hangs")
         done = i(dut.done)
         assert done or look, "no result"
+        hit = done and reads == 0 and not i(dut.fault)
+        found = there is not None and allowed(there[1][3], acc, priv, sum_, mxr) and not bad_root
+        if flushed and found:                     # (it needn't use what it finds beside a flush of another page)
+            assert not hit or i(dut.fill_ppn) == there[1][2]
+        else:
+            assert hit == found, f"page {vpn:#x}: {'found' if hit else 'not found'}, there: {there}"
+            seen["found"] += hit
+        if bad_root:
+            assert done == (not look) and reads == 0, "a root table outside RAM"
+            seen["root outside RAM"] += 1
         if done:
             got = (i(dut.fault),) if i(dut.fault) else (0, i(dut.fill_level), i(dut.fill_ppn), i(dut.fill_d) << 4 | i(dut.fill_u) << 3 |
                                                         i(dut.fill_x) << 2 | i(dut.fill_w) << 1 | i(dut.fill_r), i(dut.fill_nc))
@@ -180,7 +229,12 @@ async def ptw_random(dut):
                     want.add(got)
                 assert got in want, f"page {vpn:#x}, access {acc}, privilege {priv}: {got}, want {want}, {reads} reads"
             assert not look or got[0] == 0, "`look` reports a fault"
-        if not disturb and "mixed" not in want:
+            if reads and got[0] == 0 and got[1] == 0:
+                if flushed:
+                    seen["result after a flush isn't kept"] += 1
+                else:
+                    second.fill(vpn, got)
+        if not disturb and "mixed" not in want and not bad_root:
             seen["looks: hit" if done else "looks: miss"] += look
             seen["second-level hit"] += not look and reads == 0 and done and not i(dut.fault)
             seen["a pointer to a table of 4 KiB pages"] += full == 3 and reads == 1
@@ -188,10 +242,11 @@ async def ptw_random(dut):
             seen["whole walk"] += reads == full
             assert reads <= full
         await FallingEdge(dut.clk)
-        dut.mem_ack.value = dut.mem_rvalid.value = 0
+        dut.mem_ack.value = dut.mem_rvalid.value = dut.flush.value = 0
         if not flush and rng.random() < .3:
             await FallingEdge(dut.clk)
     dut._log.info(f"{dict(seen)}")
     for k in ("looks: hit", "looks: miss", "second-level hit", "a pointer to a table of 4 KiB pages", "a pointer to a table of 2 MiB pages",
-              "whole walk", "flush: all", "flush: a page", "flush during a walk", "D set without a flush: old entry", "changed during the walk"):
+              "whole walk", "flush: all", "flush: a page", "flush during a walk", "D set without a flush: old entry", "changed during the walk",
+              "found", "flush as a walk starts", "result after a flush isn't kept", "root outside RAM"):
         assert seen[k] > 10, (k, seen)

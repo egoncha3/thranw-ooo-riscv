@@ -37,7 +37,7 @@ SIGNED = 1 << 63
 
 
 def build(a) -> Path:
-    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
+    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("_2wide" if a.width == 2 else "") + ("_nofp" if a.no_fpu else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
     out = BUILD / tag
     out.mkdir(parents=True, exist_ok=True)
     make = subprocess.run(["make", "-s", "--no-print-directory", "print-rtl"], cwd=ROOT, capture_output=True, text=True, check=True)
@@ -45,7 +45,8 @@ def build(a) -> Path:
     ooo = a.core == "ooo"
     cmd = ["verilator", "-cc", "--exe", "--build", "--build-jobs", "0", "-O3", "--x-assign", "unique", "--x-initial", "unique",
            "-Wno-fatal", "-Wno-lint", "-Wno-style", "-CFLAGS", "-O2", "--top-module", "rv64_soc",
-           f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={a.cache}", f"-GDC_KB={a.cache}", "-Mdir", str(out)]
+           f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={a.cache}", f"-GDC_KB={a.cache}",
+           f"-GWIDTH={a.width}", f"-GFPU={int(not a.no_fpu)}", "-Mdir", str(out)]
     if a.bp_small:
         cmd.append("-DBP_SMALL")
     if not ooo:                                               # (what isn't there can't be bound)
@@ -57,7 +58,7 @@ def build(a) -> Path:
     return out / "Vrv64_soc"
 
 
-def one(exe: Path, seed: int, work: Path, keep: bool = False) -> tuple[int, str, dict]:
+def one(exe: Path, seed: int, work: Path, keep: bool = False, fpu: bool = True) -> tuple[int, str, dict]:
     """(seed, "" or what went wrong, numbers)"""
     rng = random.Random(f"run {seed}")
     work = work / f"s{seed}"
@@ -90,7 +91,7 @@ def one(exe: Path, seed: int, work: Path, keep: bool = False) -> tuple[int, str,
         try:
             if reason != 1:
                 res["tohost"] = None
-            iss = check_commits(name, image, res, fpu=True)
+            iss = check_commits(name, image, res, fpu=fpu)
             assert res["tohost"] == 1, f"tohost {res['tohost']}"
             assert [t[:2] for t in res["traps"]] == [[c, pc] for pc, c, _ in iss.result.traps], "traps differ"
             assert res["signature"] == iss.result.signature, "signature differs"
@@ -119,6 +120,8 @@ def main() -> int:
     p.add_argument("--cache", type=int, default=16, help="KiB of I$ and D$: 4, 8, 16")
     p.add_argument("--bp-small", action="store_true", help="tiny predictor tables")
     p.add_argument("--no-checks", action="store_true", help="without checks.sv: only what the ISS notices")
+    p.add_argument("--width", type=int, default=3, help="of the OOO core: 2 or 3")
+    p.add_argument("--no-fpu", action="store_true", help="a core without F and D: FP instructions trap")
     p.add_argument("--jobs", type=int, default=os.cpu_count())
     p.add_argument("--stop", type=int, default=20, help="end after so many failures")
     p.add_argument("--minutes", type=float, default=0, help="end after so much time")
@@ -126,13 +129,13 @@ def main() -> int:
     exe = build(a)
     work = BUILD / ("run_" + exe.parent.name)
     if a.one is not None:
-        _, bad, nums = one(exe, a.one, work, keep=True)
+        _, bad, nums = one(exe, a.one, work, True, not a.no_fpu)
         print(nums, bad or "ok", work / f"s{a.one}", sep="\n")
         return int(bool(bad))
     t0, done, fails, total = time.time(), 0, 0, Counter()
     with ProcessPoolExecutor(a.jobs) as pool:
         todo = iter(range(a.seed, a.seed + a.n))
-        running = {pool.submit(one, exe, s, work) for _, s in zip(range(2 * a.jobs), todo)}
+        running = {pool.submit(one, exe, s, work, False, not a.no_fpu) for _, s in zip(range(2 * a.jobs), todo)}
         while running:
             f = next(as_completed(running))
             running.discard(f)
@@ -143,7 +146,7 @@ def main() -> int:
                 fails += 1
                 print(f"FAIL seed {seed}: {' | '.join(bad.splitlines())[:400]}", flush=True)
             if fails < a.stop and not (a.minutes and time.time() - t0 > 60 * a.minutes):
-                running |= {pool.submit(one, exe, s, work) for _, s in zip(range(1), todo)}
+                running |= {pool.submit(one, exe, s, work, False, not a.no_fpu) for _, s in zip(range(1), todo)}
     print(f"{exe.parent.name}: {done} programs from seed {a.seed}, {fails} failed, {dict(total)}, {time.time() - t0:.0f} s")
     return int(fails > 0)
 

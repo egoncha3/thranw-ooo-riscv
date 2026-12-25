@@ -41,7 +41,9 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 |---|---:|---:|---:|---:|---|
 | **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
-| **Out-of-order, three wide** (commit c50cd8d) | **127.8 MHz** | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
+| Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
+| **Out-of-order, three wide, second memory port** (commit 19a19ac) | **131.8 MHz** | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
+| the same without the second port (commit 89e2430) | 129.9 MHz | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
 | Two wide, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
 | the same without the registers | 116.1 MHz | 130 | | | |
 | Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
@@ -53,8 +55,8 @@ builds with it.
 | | LUT | FF | 36 Kb block RAMs | of a ZU48DR's 1,080 |
 |---|---:|---:|---:|---:|
 | 128 KiB | 2,226 | 1,274 | 36.5 | 3% |
-| **256 KiB** | 2,228 | 1,276 | 70.5 | 7% |
-| 512 KiB | 1,923 | 1,278 | 136.5 | 13% |
+| 256 KiB | 2,228 | 1,276 | 70.5 | 7% |
+| **512 KiB** | 1,923 | 1,278 | 136.5 | 13% |
 
 Its longest path is 16.4 ns by the estimate of `paths.py` (tags -> hit -> may this miss start -> miss registers), where the in-order
 core has 24 to 30: scaled by that core's real clock, 4 to 4.5 ns on the chip. In the whole in-order SoC with 256 KiB the 40 longest
@@ -185,7 +187,28 @@ hasn't seen this version yet.
 The path starts in the BTB and has the same steps in both; nothing new is on
 it. Two slightly different versions of the same logic had 24,653 LUTs and 20.1 ns, 25,201 and 20.6, so
 that much is noise. Both additions work from registers. The only new input on a late path: a fault parcel waits
-for the second level's answer. Vivado hasn't seen this version, and the whole SoC wasn't built again.
+for the second level's answer. Vivado hasn't seen this version.
+
+### Prefetchers, second-level TLBs and 512 KiB of L2: the whole SoC
+
+Without F and D, Yosys for the ECP5, no routing; ns are estimates of `paths.py`:
+
+| | In-order, L2 256 | In-order, L2 512 | Out-of-order, L2 256 | Out-of-order, L2 512 |
+|---|---:|---:|---:|---:|
+| LUT | 75,852 | 76,797 | 130,140 | 121,849 |
+| FF | 13,697 | 13,700 | 25,560 | 25,563 |
+| LUT-RAM cells | 6,983 | 6,983 | 8,695 | 8,695 |
+| Block RAM, 18 kbit | 212 | 344 | 212 | 344 |
+| Longest path | 27.8 ns | 29.1 ns | 23.4 ns | 27.9 ns |
+| Longest path that ends in the L2 | 24.0 ns | 25.2 ns | 23.4 ns | 22.2 ns |
+
+**The rows "LUT" and "Longest path" say little about the L2's size.** The core is the same logic in both builds, and it is
+the core that got 8,000 LUTs smaller and 4.5 ns slower: flattened, a small change makes the synthesis choose differently everywhere. The paths
+that end in the L2 don't grow consistently, so 512 KiB is the board's default. Vivado (ZU7EV,
+`top=board`, commit 89e2430): 126.8 MHz, 97,866 LUTs, 141 block RAMs; none of the reported slowest paths touches the L2.
+
+Of the new modules, out of order and counted alone: `rv64_ptw` with the second-level TLB 1,558 LUTs, 841 flip-flops, 64 LUT-RAM cells;
+`rv64_dpf` 190 LUTs, 206 flip-flops.
 
 ### The out-of-order core's longest paths
 

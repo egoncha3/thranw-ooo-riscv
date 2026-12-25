@@ -290,7 +290,12 @@ there, so only the differences count):
 Built: load + store address. It has no second result to align, wake up and write back, which is where the slowest paths are.
 In the RTL: Ubuntu's user part 42.93 -> **41.83** million cycles (+2.6%), CoreMark +0.3%, the small kernels unchanged.
 Cost, by the ECP5 estimate without placement: load/store unit 42,232 -> 48,275 LUTs, longest path 20.7 -> 21.3 ns; issue queue
-10,403 -> 10,770 LUTs, 15.4 -> 16.4 ns. Whether it pays off depends on the clock in Vivado: it must not lose more than 2.6%.
+10,403 -> 10,770 LUTs, 15.4 -> 16.4 ns. In Vivado it cost no clock: 131.8 MHz against 129.9 without it (chance, more likely than a gain).
+
+The first AGU now sees an ordinary store only when its page wasn't in the D-TLB on the first try and is there on the
+second: a few dozen times in a random program with paging, never without. What happens on that path (loads that read too early, store
+data in the same cycle, a load that stays in lookup) is hardly ever tested by accident any more. `test_ooo_first_port_*` do it on
+purpose, and `ooo_monitor.py` counts it ("first port: ...").
 
 Measured in the RTL on top and not kept: 8 D$ misses in flight +0.3%, with a store queue of 32 as well +1.6% (the queue is on one
 of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4 to 7 are the devices' (`rv64_axi_merge`).

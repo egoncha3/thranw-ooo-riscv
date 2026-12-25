@@ -518,6 +518,10 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         '(now && m1_addr[31:3] == pa[31:3]',
         "(1'b0 && m1_addr[31:3] == pa[31:3]"),
+    "ooo_store_data_in_same_cycle_lost": (
+        'rv64_ooo_lsu.sv',
+        '(sq_av[sd_ix] || (a_go_st && ax == sd_ix) ||',
+        '(sq_av[sd_ix] ||'),
     "ooo_violation_blames_older_loads": (
         'rv64_ooo_lsu.sv',
         'assign viol[g] = (a_go_st && (age > a_age) &&',
@@ -790,6 +794,10 @@ MUTATIONS = {
         "rv64_core.sv",
         "assign take0      = (late_reg || fi_valid) && !m2a_wr;",
         "assign take0      = (late_reg || fi_valid);"),
+    "illegal_cbo_walks_too": (
+        "rv64_core.sv",
+        "!mem_misaligned && !priv_illegal;",
+        "!mem_misaligned && !fp_illegal;"),
     "late_pte_ignored": (
         'rv64_core.sv',
         '!mem_stall && !m2_late) || ptw_late;',
@@ -1848,7 +1856,7 @@ MUTATIONS = {
         "1'b0);"),
     "fp_illegal_load_still_walks": (
         "rv64_core.sv",
-        "&& !mem_misaligned && !fp_illegal;",
+        "&& !mem_misaligned && !priv_illegal;",
         "&& !mem_misaligned;"),
     "fp_operand_replaced_by_late_int": (
         "rv64_core.sv",
@@ -3411,10 +3419,8 @@ MUTATIONS = {
         'rv64_ptw.sv',
         'if (dropping && hit[w])',
         'if (dropping)'),
-    "tlb2_hit_while_dropping": (
-        'rv64_ptw.sv',
-        "assign l2_hit = hit != 4'd0 && !dropping;",
-        "assign l2_hit = hit != 4'd0;"),
+    # (Not here: a hit beside a page flush, `!dropping` in l2_hit. In S_LOOK `dropping` implies `stale`, so
+    #  either condition alone does the same)
     "tlb2_filled_after_flush": (
         'rv64_ptw.sv',
         "fill_level == 2'd0 && !stale && !flush;",
@@ -3431,10 +3437,6 @@ MUTATIONS = {
         'rv64_ptw.sv',
         'if (l2_hit && l2_ok && !stale)',
         'if (l2_hit && !stale)'),
-    "tlb2_used_after_flush": (
-        'rv64_ptw.sv',
-        'if (l2_hit && l2_ok && !stale)',
-        'if (l2_hit && l2_ok)'),
     "tlb2_never_hits": (
         'rv64_ptw.sv',
         'if (l2_hit && l2_ok && !stale)',
@@ -3488,9 +3490,10 @@ MUTATIONS = {
         'assign tlb_flush_vpn = ex0_rs1_val[38:12];',
         'assign tlb_flush_vpn = ex0_rs2_val[38:12];'),
     "sfence_address_not_awaited": (
-        'rv64_decoder.sv',
-        "            uses_rs1 = 1'b1;                        // (the address;",
-        "            uses_rs1 = 1'b0;                        // (the address;"),
+        "rv64_decoder.sv",
+        "            uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)\n"
+        "            uses_rs1 = 1'b1;\n",
+        "            uses_rs1 = 1'b0;\n"),
     "ooo_sfence_one_page_for_all": (
         'rv64_ooo_core.sv',
         "assign tlb_flush_pg  = sy_sfence && sy_inst[19:15] != 5'd0;",
@@ -3732,6 +3735,8 @@ def tests_for(name: str) -> list[str]:
     if name.startswith("dpf_"):        # (mostly only a matter of cycles)
         first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
+    if name == "illegal_cbo_walks_too":
+        return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):
@@ -3770,14 +3775,15 @@ def report(name: str, killed: bool, detail: str) -> bool:
 class Mutant:
     """A copy of rtl/ with one change, in a temporary directory."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, unchanged: bool = False) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix=f"mut_{name}_")
         fname, old, new = MUTATIONS[name]
         rtl = Path(self.tmp.name) / "rtl"
         shutil.copytree(ROOT / "rtl", rtl)
         text = (rtl / fname).read_text()
         assert text.count(old) == 1, f"{name}: pattern not found exactly once in {fname}"
-        (rtl / fname).write_text(text.replace(old, new))
+        if not unchanged:
+            (rtl / fname).write_text(text.replace(old, new))
         self.env = dict(os.environ, RTL_DIR=str(rtl), BUILD_DIR=str(Path(self.tmp.name) / "build"),
                         CORE="ooo" if is_ooo(name) else "inorder")
 
@@ -3822,6 +3828,21 @@ def run_mutation(name: str, workers: int, retry: bool = False) -> bool:
     return report(name, False, f"(pytest itself failed: {last})")
 
 
+def broken_tests(names: list[str], workers: int) -> list[str]:
+    """Tests that caught one of these bugs, but fail without it too: they caught nothing."""
+    bad = []
+    for ooo in (False, True):
+        mine = [n for n in names if is_ooo(n) == ooo]
+        tests = sorted({KILLS[n] for n in mine})
+        if tests:
+            with Mutant(mine[0], unchanged=True) as m:
+                code, failed, last = m.pytest("--maxfail=1000", *(["-n", str(workers)] if workers > 1 else []), *tests)
+            if code and not failed:
+                raise RuntimeError(f"the tests don't run on the unchanged RTL: {last}")
+            bad += [n for n in mine if KILLS[n] in failed]
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", help="only mutations containing this string")
@@ -3855,6 +3876,11 @@ def main() -> int:
     for name in names:
         if name not in caught and not run_mutation(name, args.n):
             survived.append(name)
+    if false := broken_tests([n for n in names if n not in survived], args.n):
+        print("\nNOT caught: the test fails without the bug too:", ", ".join(false))
+        survived += false
+        for name in false:
+            del KILLS[name]
     if not args.shard:                         # (shards may run at the same time)
         KILLS_FILE.write_text(json.dumps({n: KILLS[n] for n in MUTATIONS if n in KILLS}, indent=1) + "\n")
     print(f"\n{len(names) - len(survived)}/{len(names)} mutations killed" +
