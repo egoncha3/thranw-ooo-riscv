@@ -348,23 +348,30 @@ _FIRST_PORT_DATA = "".join(f"""
 """.replace("        sd   x8", "        addi x8, x7, 1\n" + "        addi x8, x8, 1\n" * n + "        sd   x8") for k, n in enumerate([*range(4, 11)] * 3))
 
 # The load behind the walk stays in lookup, because all MSHRs are taken, when the store gets its address: the same
-# doubleword or, every second round, the one next to it
+# doubleword or, every second round, the one next to it. Lines 160 bytes apart: the second-level cache doesn't fetch
+# them ahead. x20 and x21: the middle of two pages
 _FIRST_PORT_STAYS = """
-        li   x5, 4096
-        add  x21, x20, x5            # another page
+        li   x5, 4095
+        add  x20, x20, x5
+        srli x20, x20, 12
+        slli x20, x20, 12
+        addi x20, x20, 1024
+        addi x20, x20, 1024
+        addi x5, x5, 1
+        add  x21, x20, x5
         li   x5, -1
 """ + "".join(f"""
         sfence.vma
         addi x8, x8, 1
         {{late}}
-        ld   x13, {96 * k}(x21)
-        ld   x14, {96 * k + 32}(x21)
-        ld   x15, {96 * k + 64}(x21)
-        ld   x10, {64 * k + 1024}(x7)
-        sd   x8, {64 * k + 1056 + 8 * (k % 2)}(x20)
-        ld   x12, {64 * k + 1056}(x7)
+        ld   x13, {480 * k - 2048}(x21)
+        ld   x14, {480 * k - 1888}(x21)
+        ld   x15, {480 * k - 1728}(x21)
+        ld   x10, {320 * k - 2048}(x7)
+        sd   x8, {320 * k - 1888 + 8 * (k % 2)}(x20)
+        ld   x12, {320 * k - 1888}(x7)
         add  x9, x9, x12
-""" for k in range(10))
+""" for k in range(8))
 
 
 def test_ooo_first_port_store_meets_load_in_lookup():
