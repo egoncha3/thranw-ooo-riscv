@@ -330,6 +330,78 @@ MUTATIONS = {
         'rv64_ooo_iq.sv',
         "ready[g] && st[g] && !ga[g] && !sa_hold;",
         "ready[g] && st[g] && !ga[g];"),
+    "ooo_line_any_size": (
+        'rv64_ooo_lsu.sv',
+        "assign sq_dw[g]   = sq_be[g] == 8'hFF && !sq_nop[g];",
+        'assign sq_dw[g]   = !sq_nop[g];'),
+    "ooo_line_other_line": (
+        'rv64_ooo_lsu.sv',
+        "sq_addr[g][1:0] == sq_addr[P1][1:0] + 2'd1 &&",
+        "1'b1 &&"),
+    "ooo_line_not_from_start": (
+        'rv64_ooo_lsu.sv',
+        "sq_dw[g] && sq_addr[g][1:0] == 2'd0 && sq_next[N1]",
+        'sq_dw[g] && sq_next[N1]'),
+    "ooo_line_three": (
+        'rv64_ooo_lsu.sv',
+        'sq_next[N1] && sq_next[N2] && sq_next[N3];',
+        'sq_next[N1] && sq_next[N2];'),
+    "ooo_line_not_committed": (
+        'rv64_ooo_lsu.sv',
+        "assign st_full = st_line && (sq_cmt - sq_head) >= (SW+1)'(4);",
+        'assign st_full = st_line;'),
+    "ooo_line_waits_for_ever": (
+        'rv64_ooo_lsu.sv',
+        "assign st_soon = st_line && !st_full && st_late != 3'd7;",
+        'assign st_soon = st_line && !st_full;'),
+    "ooo_line_never_waits": (
+        'rv64_ooo_lsu.sv',
+        "assign st_soon = st_line && !st_full && st_late != 3'd7;",
+        "assign st_soon = 1'b0;"),
+    "ooo_line_asked_for": (
+        'rv64_ooo_lsu.sv',
+        'sq_skip[g] <= sq_line[g] || in_line; ',
+        'sq_skip[g] <= in_line; '),
+    "dcache_new_line_clean": (
+        'rv64_dcache.sv',
+        'dirty[go_idx] <= go_new;',
+        "dirty[go_idx] <= 1'b0;"),
+    "dcache_new_line_not_valid": (
+        'rv64_dcache.sv',
+        'valid[go_idx] <= go_new;',
+        "valid[go_idx] <= 1'b0;"),
+    "dcache_new_line_needs_mshr": (
+        'rv64_dcache.sv',
+        'assign p1_ok = (free_v || p1_new) &&',
+        'assign p1_ok = free_v &&'),
+    "dcache_new_line_fetched_too": (
+        'rv64_dcache.sv',
+        'if (go && !go_new) begin',
+        'if (go) begin'),
+    "dcache_new_line_for_a_load": (
+        'rv64_dcache.sv',
+        'assign go_new   = p1_new && !go0;',
+        'assign go_new   = p1_new;'),
+    "dcache_new_line_for_a_prefetch": (
+        'rv64_dcache.sv',
+        'assign p1_new = st_full && state == S_IDLE && !pf_turn;',
+        'assign p1_new = st_full && state == S_IDLE;'),
+    "ooo_atomic_starts_later": (
+        'rv64_ooo_lsu.sv',
+        ".sp_soon    (a_go_sp && a_amo && a_cbo == '0),",
+        ".sp_soon    (1'b0),"),
+    "ooo_cbo_starts_early": (
+        'rv64_ooo_lsu.sv',
+        ".sp_soon    (a_go_sp && a_amo && a_cbo == '0),",
+        '.sp_soon    (a_go_sp && a_amo),'),
+    "ooo_atomic_not_asked_for": (
+        'rv64_ooo_lsu.sv',
+        '.hp_req     (hp_req || am_ask),',
+        '.hp_req     (hp_req),'),
+    "ooo_atomic_asks_for_prefetch": (
+        'rv64_ooo_lsu.sv',
+        '.hp_line    (am_ask ? am_line : hp_line),',
+        '.hp_line    (hp_line),'),
     "ooo_atomic_passes_same": (
         'rv64_ooo_lsu.sv',
         "!fn_wait && am_hit == '0 && !a_leave;",

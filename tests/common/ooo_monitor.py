@@ -42,7 +42,7 @@ EVENTS = [
     "line that isn't read", "line that isn't read, no free MSHR", "line that isn't read replaces a dirty one",
     "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
     "load in a new line that isn't all written",
-    "atomic waits for the stores before a FENCE", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
+    "atomic waits for the stores before a FENCE", "atomic's line asked for ahead", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
     "special access", "special access waits for a page walk", "flush waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
     "dispatch needs the last cycle's wakeup", "only the first of two decoded instructions dispatched",
@@ -319,6 +319,7 @@ async def monitor(dut, seen: Counter) -> None:
         if i(lsu.st_req) and not i(lsu.st_ack):
             seen["store waits until the whole line has committed"] += i(lsu.st_soon)
             seen["store has waited long enough for the rest of the line"] += i(lsu.st_line) and i(lsu.st_late) == 7
+        seen["atomic's line asked for ahead"] += i(dc.go) and not i(dc.go0) and i(dc.pf_hw) and i(lsu.am_asked)
         if i(dc.state) == 5:
             seen["atomic reads beside a refill"] += i(dc.m_v) != 0
             seen["atomic waits for the bank that a refill writes"] += i(dc.amo_clash)

@@ -100,6 +100,7 @@ module rv64_dcache #(
   input  logic [7:0]    sp_be,
   input  logic [4:0]    sp_amo_op,               // inst[31:27]
   input  logic          sp_amo_d,                // .D (else .W)
+  input  logic          sp_soon,                 // an atomic, sp_req comes in the next cycle: may start already
   output logic          sp_done,                 // one-cycle pulse, results valid
   output logic [63:0]   sp_rdata,
   output logic          sp_wrote,                // the atomic wrote memory ...
@@ -555,7 +556,10 @@ module rv64_dcache #(
       case (state)
         // (a CBO needn't wait until earlier write-backs are confirmed: device
         // accesses do, and so does a miss to one of those lines)
-        S_IDLE: if (sp_req && (sp_plain || (m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)))) && !go) begin
+        S_IDLE: if (sp_soon) begin
+          sp_wrote <= 1'b0;
+          state    <= S_LOOK;
+        end else if (sp_req && (sp_plain || (m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)))) && !go) begin
           sp_wrote <= 1'b0;
           unc_sent <= 1'b0;
           f_set    <= '0;

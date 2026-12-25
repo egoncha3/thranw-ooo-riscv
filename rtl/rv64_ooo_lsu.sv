@@ -974,6 +974,20 @@ module rv64_ooo_lsu
     end
   end
 
+  // The line of an atomic that waits for its turn is asked for ahead, once
+  logic        am_ask, am_asked, am_seen;
+  logic [26:0] am_line;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      am_ask <= 1'b0;  am_asked <= 1'b0;  am_seen <= 1'b0;  am_line <= '0;
+    end else begin
+      am_seen  <= a_live && !a_leave && (am_seen || (a_ready && a_amo && a_cbo == '0));
+      am_ask   <= a_live && !a_leave && !a_go_sp && !(hp_done && am_asked) && (am_seen ? am_ask : (a_ready && a_amo && a_cbo == '0));
+      am_asked <= am_ask;                        // (hp_done comes a cycle after the line was taken)
+      if (!am_seen) am_line <= pa[31:5];
+    end
+  end
+
   // A special access uses its address from a register: straight from the AGU it would be a
   // path through the TLB, the D$ and the whole bus. (It starts the cycle after a_go_sp anyway.)
   logic [31:0] sp_pa;
@@ -1013,7 +1027,7 @@ module rv64_ooo_lsu
   if (DPF != 0) begin : g_dpf
     rv64_dpf #(.AHEAD (DPF)) u_dpf (
       .clk (clk), .rst_n (rst_n), .clear ((sp_busy || fl_busy) && !sp_done), .ld_v (m1_v && !m1_ptw),
-      .ld_pc (lk_pc), .ld_addr (m1_addr), .req (hp_req), .line (hp_line), .done (hp_done)
+      .ld_pc (lk_pc), .ld_addr (m1_addr), .req (hp_req), .line (hp_line), .done (hp_done && !am_asked)
     );
   end else begin : g_no_dpf
     assign {hp_req, hp_line} = '0;
@@ -1039,14 +1053,15 @@ module rv64_ooo_lsu
     .pf_req     (pf_v && !pf_skip),
     .pf_addr    ({pf_addr, 3'b000}),
     .pf_done    (pf_done),
-    .hp_req     (hp_req),
-    .hp_line    (hp_line),
+    .hp_req     (hp_req || am_ask),
+    .hp_line    (am_ask ? am_line : hp_line),
     .hp_done    (hp_done),
     .fill_valid (fl_v),
     .fill_mshr  (fl_mshr),
     .fill_beat  (fl_beat),
     .fill_data  (fl_data),
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
+    .sp_soon    (a_go_sp && a_amo && a_cbo == '0),
     .sp_flush   (fl_busy),
     .sp_amo     (a_amo),
     .sp_cbo     (a_cbo),                         // (sp_flush goes first)

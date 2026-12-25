@@ -373,6 +373,7 @@ module rv64_dmem #(
     .fill_beat  (fill_beat),
     .fill_data  (fill_data),
     .sp_req     (sp_req),
+    .sp_soon    (1'b0),
     .sp_flush   (m2_flush),
     .sp_amo     (m2_amo),
     .sp_cbo     (m2_cbo),
