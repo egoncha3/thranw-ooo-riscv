@@ -317,6 +317,84 @@ def test_ooo_memory_order_paged():
     assert res["ooo_seen"]["retry when oldest: page walk"] >= 4, res["ooo_seen"]
 
 
+# A store in the first AGU meets a younger load of the same bytes in the lookup stage. Stores get there only when
+# their page wasn't in the D-TLB, and must find it there now. The store goes first, finds nothing and is held until
+# it is the oldest. An older load then walks for the page; two younger ones wait behind it for the port. They go when
+# the walk is done, just before the store finds out that it is the oldest: the second of them is in lookup by then.
+_FIRST_PORT = "".join(f"""
+        sfence.vma
+        addi x8, x8, 1
+        {{late}}
+        ld   x10, 64(x7)             # walks
+        sd   x8, {8 * k}(x20)
+        ld   x11, 72(x7)
+        ld   x12, {8 * k}(x7)        # reads too early
+        add  x9, x9, x12
+""" for k in range(8))
+
+
+# The same, but the first of the two loads reads too early and is finished before the store comes, and the store's
+# data arrives sooner or later: before, with and after the address. The load that walks reads the same bytes, too, and
+# rightly the old ones
+_FIRST_PORT_DATA = "".join(f"""
+        sfence.vma
+        {{late}}
+        ld   x10, {128 + 8 * k}(x7)
+        sd   x8, {128 + 8 * k}(x20)
+        ld   x12, {128 + 8 * k}(x7)
+        ld   x11, 72(x7)
+        add  x9, x9, x12
+        add  x8, x10, x9
+""".replace("        sd   x8", "        addi x8, x7, 1\n" + "        addi x8, x8, 1\n" * n + "        sd   x8") for k, n in enumerate([*range(4, 11)] * 3))
+
+# The load behind the walk stays in lookup, because all MSHRs are taken, when the store gets its address: the same
+# doubleword or, every second round, the one next to it. Lines 160 bytes apart: the second-level cache doesn't fetch
+# them ahead. x20 and x21: the middle of two pages
+_FIRST_PORT_STAYS = """
+        li   x5, 4095
+        add  x20, x20, x5
+        srli x20, x20, 12
+        slli x20, x20, 12
+        addi x20, x20, 1024
+        addi x20, x20, 1024
+        addi x5, x5, 1
+        add  x21, x20, x5
+        li   x5, -1
+""" + "".join(f"""
+        sfence.vma
+        addi x8, x8, 1
+        {{late}}
+        ld   x13, {480 * k - 2048}(x21)
+        ld   x14, {480 * k - 1888}(x21)
+        ld   x15, {480 * k - 1728}(x21)
+        ld   x10, {320 * k - 2048}(x7)
+        sd   x8, {320 * k - 1888 + 8 * (k % 2)}(x20)
+        ld   x12, {320 * k - 1888}(x7)
+        add  x9, x9, x12
+""" for k in range(8))
+
+
+def test_ooo_first_port_store_meets_load_in_lookup():
+    res = check_vs_iss("order_first_port", programs.wrap(_order(_FIRST_PORT), paged={"mode": "S", "pages": "4k"}), bp_check=True)
+    assert res["ooo_seen"]["early read in lookup found by the first port"] >= 4, res["ooo_seen"]
+
+
+def test_ooo_first_port_store_and_its_data():
+    seen = check_vs_iss("order_first_port_data", programs.wrap(_order(_FIRST_PORT_DATA), paged={"mode": "S", "pages": "4k"}),
+                        bp_check=True, mem_maxlat=0)["ooo_seen"]
+    assert seen["early read found by the first port"] >= 4, seen
+    assert seen["first port: an older load has read the same bytes"] >= 4, seen
+    assert seen["first port: store address before its data"] >= 3, seen
+    assert seen["first port: store address and data in one cycle"] >= 2, seen
+
+
+def test_ooo_first_port_store_while_load_stays_in_lookup():
+    seen = check_vs_iss("order_first_port_stays", programs.wrap(_order(_FIRST_PORT_STAYS), paged={"mode": "S", "pages": "4k"}),
+                        bp_check=True, mem_minlat=60, mem_maxlat=0)["ooo_seen"]
+    assert seen["first port: store address while a load stays in lookup"] >= 6, seen
+    assert seen["first port: ... for the same doubleword"] >= 3, seen
+
+
 # Four misses take all MSHRs, so the fifth load stays in the lookup stage. While it is
 # there an older store finds out that it writes the same doubleword (or another one: every
 # second round), and more users of the load's result are dispatched.
@@ -342,6 +420,50 @@ def test_ooo_load_stays_in_lookup():
     seen = res["ooo_seen"]
     assert seen["store gets its address while a load stays in lookup"] >= 6, seen
     assert seen["load stays in lookup, its result wanted"] >= 40, seen
+
+
+# Stores that the second memory port must hand back, or must not take at all
+STORE_PORT = {
+    # the lower 32 bits are a good address; bare: beyond the physical addresses, paged: not canonical
+    "high_address": """
+        li   x5, 1
+        slli x5, x5, 40
+        add  x6, x19, x5
+        li   x7, 77
+        sd   x7, 0(x19)              # (the page is in the D-TLB)
+        ld   x8, 0(x19)
+        sd   x8, 8(x6)               # traps
+        ld   x9, 8(x19)
+        sw   x7, 16(x6)
+        ld   x10, 16(x19)
+""" * 3,
+    # The base comes from a load that finds a store without data in the lookup stage. What the load reads at that
+    # moment is a pointer too, an old one
+    "stale_base": """
+        addi x20, x19, 256
+        addi x21, x19, 512
+        li   x5, 1
+        li   x9, 0
+""" + "".join(f"        sd   x21, {8 * k}(x20)\n" for k in range(24)) + "".join(f"""
+        addi x9, x9, 1
+        addi x22, x21, {8 + 8 * k}
+        divu x22, x22, x5
+        sd   x22, {8 * k}(x20)
+        ld   x23, {8 * k}(x20)
+        sd   x9, 0(x23)
+        ld   x10, 0(x21)
+        ld   x11, {8 + 8 * k}(x21)
+""" for k in range(24)),
+}
+
+
+@pytest.mark.parametrize("paged", ["bare", "paged"])
+@pytest.mark.parametrize("name", list(STORE_PORT))
+def test_ooo_store_port(name, paged):
+    res = check_vs_iss(f"store_port_{name}_{paged}", programs.wrap(STORE_PORT[name], paged={
+        "mode": "S", "pages": "4k"} if paged == "paged" else None), bp_check=True)
+    if name == "high_address":
+        assert res["ooo_seen"]["store goes back to the first port"] >= 6
 
 
 # The younger of two mispredicted branches resolves a cycle before the older one, which is
@@ -615,6 +737,8 @@ def test_ooo_corner_cases():
     cbo = {"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}
     run("walk_special", programs.wrap(_walk_beside_special(SPECIAL["device"], rounds=12), paged=cbo), mem_minlat=20)
     run("walk_flush", programs.wrap(_walk_beside_flush(rounds=8), paged=cbo), mem_minlat=20)
+    for name, body, lat in (("lookup", _FIRST_PORT, 0), ("data", _FIRST_PORT_DATA, 0), ("stays", _FIRST_PORT_STAYS, 60)):
+        run(f"first_port_{name}", programs.wrap(_order(body), paged={"mode": "S", "pages": "4k"}), mem_minlat=lat, mem_maxlat=0)
     run("paged", programs.random_program(2200, length=800, paged={"mode": "S", "pages": "4k"}))
     run("wrong", programs.wrap("    mv x20, x19\n" + "".join(
         _wrong_path(*WRONG_PATH[w], rounds=4) for w in ("csr", "exceptions", "misses", "registers"))))
@@ -649,7 +773,7 @@ def test_ooo_corner_cases():
         run("groups", programs.wrap("    li x6, 1000\n    li x7, 3\n" + (_GROUPS + "    nop\n") * 6))
     unreachable = {"load-miss queue full"} if _L2_HOLDS_ALL else set()
     missing = {what: seen[what] for what in EVENTS + WIDE_EVENTS * (sim.WIDTH == 3) if seen[what] < 3 and what not in unreachable}
-    assert not missing, (missing, seen)
+    assert not missing, missing
 
 
 def _walk_evicts_special(kind: str, rounds: int = 96) -> str:

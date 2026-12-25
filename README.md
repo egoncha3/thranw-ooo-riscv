@@ -100,7 +100,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost; the copying device itself | 30 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers, tagged tables at work) | 8 | pass |
-| Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, a full load-miss queue, corner cases under a shadow model | 33 | pass |
+| Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, stores that still take the first memory port, a full load-miss queue, corner cases under a shadow model | 49 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
 | FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 35 | pass |
 | Random programs with FP: plain, paged, with interrupts | 80 | pass |
@@ -263,6 +263,7 @@ The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 3
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
 
 **All of it together with the three-wide core**, out of order, the same measurement: 49.93 (three wide alone) -> **42.96** million cycles, IPC 1.05.
+With a second memory port for store addresses: **41.83**, IPC 1.08.
 
 There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
 first-level caches and run without translation: within 0.4% of the cycles they took before.
@@ -600,6 +601,10 @@ nothing in the core or in software changes. `L2_KB` sets the size (0: none), `L2
   Part of a line that isn't there: the line is fetched first.
 - **Prefetch:** a read that misses also fetches the next four lines (`L2_PF`), and the first read of a prefetched line
   the one four further on, within 4 KiB. A program that reads on finds everything there.
+  Programs that jump around only pay for this, so the cache counts: while fewer than one prefetched line in four gets
+  read (`PF_GOOD`), a miss fetches one line ahead. `membench.c` with arrays of 512 KiB, memory 30 cycles away, out of order:
+  `update` 24,055 -> 18,959 cycles, `scatter` 246,124 -> 233,648, `chase` 43,148 -> 45,698 (it lost), the others and Ubuntu's
+  user part unchanged (41.83 -> 41.80 million). One in two: `scatter` 216,968, but Ubuntu +0.3%.
 - **Limits:** a burst has to stay within a 32-byte line, and an ID can have one read in flight. Both hold for the
   core. A real device with longer bursts needs an adapter that splits them in front of it.
 
@@ -814,7 +819,8 @@ bookkeeping. It follows every dispatch, commit and squash, and checks each
 cycle that the rename table is the architectural one plus the instructions
 in flight, that each of the 64 physical registers is in exactly one place,
 that queue and checkpoint counts match, and that every redirect restores the
-right predictor state. It also counts 51 corner cases that the tests must
+right predictor state. A finished store must have its address and data, and a store that gets its address must
+report exactly the younger loads that read its bytes too early. It also counts 93 corner cases that the tests must
 reach. A hung program is stopped after 20000 cycles without a commit and the
 core's state is printed (`ooo_debug.py`).
 
@@ -908,7 +914,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 852 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 878 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

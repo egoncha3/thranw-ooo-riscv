@@ -25,6 +25,7 @@ async def monitor(dut, u, seen: Counter) -> None:
     ways = len(u.hit_w)
     unread: set[int] = set()                      # prefetched lines that nobody has read yet
     jobs: list[list[int]] = []                    # prefetch jobs: their lines (one under way, one waiting)
+    score, short = 255, False                     # are prefetched lines read? If not, a miss fetches only one
     raced = 0                                     # ways in which the last cycle wrote what it read
     prefetch = None                               # what the operation just decided should start
     while True:
@@ -89,9 +90,18 @@ async def monitor(dut, u, seen: Counter) -> None:
         ahead = u.PREFETCH.value.to_unsigned()
         if kind == READ and ahead and (first or go_miss):
             at = line % 128                                   # (128 lines are 4 KiB)
-            want = [at + ahead] if first else [at + k for k in range(1, ahead + 1)]
+            few = ahead > 1 and score < 128
+            want = [at + ahead] if first else [at + k for k in range(1, (1 if few else ahead) + 1)]
+            if go_miss:
+                seen["few lines get read: one ahead"] += few
+                seen["more get read again: all ahead"] += short and not few
+                short = few
             prefetch = [x for x in want if x < 128]
             seen["prefetch stops at the end of 4 KiB"] += len(prefetch) < len(want)
+        if first:
+            score = min(255, score + u.PF_GOOD.value.to_unsigned())
+        elif go_miss and kind == FETCH:
+            score = max(0, score - 1)
         assert not (first and i(u.vic_dirty) and h & i(u.vic_w)), "a prefetched line is dirty before it is used"
         seen["dirty victim"] += i(u.go_evict)
         if kind == READ:

@@ -422,18 +422,110 @@ MUTATIONS = {
         'rv64_ooo_iq.sv',
         "    if (lk_done)               gone[lk_ix] = 1'b1;\n",
         ''),
+    "ooo_stport_viol_missed": (
+        'rv64_ooo_lsu.sv',
+        '((lt_v[g] && lt_addr[g] == b_pa[31:3]',
+        "((1'b0 && lt_addr[g] == b_pa[31:3]"),
+    "ooo_stport_viol_missed_in_lookup": (
+        'rv64_ooo_lsu.sv',
+        '(now && m1_addr[31:3] == b_pa[31:3]',
+        "(1'b0 && m1_addr[31:3] == b_pa[31:3]"),
+    "ooo_stport_viol_blames_older": (
+        'rv64_ooo_lsu.sv',
+        '(b_go && (age > b_age) &&',
+        '(b_go &&'),
+    "ooo_stport_data_in_same_cycle_lost": (
+        'rv64_ooo_lsu.sv',
+        ' || (b_go && bx == sd_ix));',
+        ');'),
+    "ooo_stport_done_without_data": (
+        'rv64_ooo_lsu.sv',
+        'assign bs_done    = b_go && sq_dv[bx];',
+        'assign bs_done    = b_go;'),
+    "ooo_stport_done_not_reported": (
+        'rv64_ooo_lsu.sv',
+        'assign bs_done    = b_go && sq_dv[bx];',
+        "assign bs_done    = 1'b0;"),
+    "ooo_stport_same_against_leaving_load": (
+        'rv64_ooo_lsu.sv',
+        '(b_pa[31:3] == (nx_in ? nx_dw : m1_addr[31:3]))',
+        '(b_pa[31:3] == m1_addr[31:3])'),
+    "ooo_stport_same_against_agu_load": (
+        'rv64_ooo_lsu.sv',
+        '(b_pa[31:3] == (nx_in ? nx_dw : m1_addr[31:3]))',
+        '(b_pa[31:3] == nx_dw)'),
+    "ooo_stport_misaligned": (
+        'rv64_ooo_lsu.sv',
+        'assign b_ok = !b_mis && ',
+        'assign b_ok = '),
+    "ooo_stport_not_allowed": (
+        'rv64_ooo_lsu.sv',
+        'bt_hit && b_perm && !bt_nc',
+        'bt_hit && !bt_nc'),
+    "ooo_stport_not_cached": (
+        'rv64_ooo_lsu.sv',
+        'bt_hit && b_perm && !bt_nc',
+        'bt_hit && b_perm'),
+    "ooo_stport_not_canonical": (
+        'rv64_ooo_lsu.sv',
+        '(dtrans ? b_canon && bt_hit',
+        '(dtrans ? bt_hit'),
+    "ooo_stport_device": (
+        'rv64_ooo_lsu.sv',
+        "b_pa[31] && b_pa[31:28] != 4'hF &&",
+        "1'b1 &&"),
+    "ooo_stport_high_address": (
+        'rv64_ooo_lsu.sv',
+        ": b_va[63:PA_W] == '0);",
+        ": 1'b1);"),
+    "ooo_stport_base_from_load": (
+        'rv64_ooo_lsu.sv',
+        '(b_op1_ld ? ld_val : b_op1) + b_imm',
+        'b_op1 + b_imm'),
+    "ooo_stport_uncached_mark_kept": (
+        'rv64_ooo_lsu.sv',
+        "          sq_nop[i]  <= 1'b0;\n",
+        ''),
+    "ooo_stport_wakeup_not_cancelled": (
+        'rv64_ooo_iq.sv',
+        "(sma != '0) && (!sa_s1_ld || ld_hit)",
+        "(sma != '0)"),
+    "ooo_stport_issues_squashed": (
+        'rv64_ooo_iq.sv',
+        "!flush && !(kill && (ao & young) != '0);",
+        '!flush;'),
+    "ooo_stport_retry_forever": (
+        'rv64_ooo_iq.sv',
+        "ga[sa_aix] <= 1'b1;",
+        ''),
+    "ooo_stport_retry_stays_away": (
+        'rv64_ooo_iq.sv',
+        "fl[sa_aix] <= 1'b0; ga",
+        'ga'),
+    "ooo_stport_takes_first_port_too": (
+        'rv64_ooo_iq.sv',
+        '(oldest[g] || free) && (!st[g] || ga[g]);',
+        '(oldest[g] || free);'),
+    "ooo_stport_several_at_once": (
+        'rv64_ooo_iq.sv',
+        "assign ao[g]  = sma[g] && ((sma & older[g]) == '0);",
+        "assign ao[g]  = sma[g];"),
     "ooo_violation_missed": (
         'rv64_ooo_lsu.sv',
-        '((lt_v[g] && lt_addr[g]',
-        "((1'b0 && lt_addr[g]"),
+        '((lt_v[g] && lt_addr[g] == pa[31:3]',
+        "((1'b0 && lt_addr[g] == pa[31:3]"),
     "ooo_violation_missed_in_lookup": (
         'rv64_ooo_lsu.sv',
-        '(now && m1_addr[31:3]',
-        "(1'b0 && m1_addr[31:3]"),
+        '(now && m1_addr[31:3] == pa[31:3]',
+        "(1'b0 && m1_addr[31:3] == pa[31:3]"),
+    "ooo_store_data_in_same_cycle_lost": (
+        'rv64_ooo_lsu.sv',
+        '(sq_av[sd_ix] || (a_go_st && ax == sd_ix) ||',
+        '(sq_av[sd_ix] ||'),
     "ooo_violation_blames_older_loads": (
         'rv64_ooo_lsu.sv',
-        'assign viol[g] = a_go_st && (age > a_age) &&',
-        'assign viol[g] = a_go_st &&'),
+        'assign viol[g] = (a_go_st && (age > a_age) &&',
+        'assign viol[g] = (a_go_st &&'),
     "ooo_forward_from_unknown_address": (
         'rv64_ooo_lsu.sv',
         "((SW+1)'(g) < older) && sq_av[ix] &&",
@@ -521,7 +613,7 @@ MUTATIONS = {
         'a_go_st ||'),
     "ooo_store_done_without_address": (
         'rv64_ooo_lsu.sv',
-        'assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix));',
+        'assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix) || (b_go && bx == sd_ix));',
         'assign sd_done = sd_v;'),
     "ooo_store_data_one_lane": (
         'rv64_ooo_lsu.sv',
@@ -3042,8 +3134,24 @@ MUTATIONS = {
         "else if (1'b0) pa_n ="),
     "l2_prefetch_beyond_4k": (
         'rv64_l2.sv',
-        "? 3'(PREFETCH) : pa_max[2:0];",
-        "? 3'(PREFETCH) : 3'(PREFETCH);"),
+        "? pf_ahead : pa_max[2:0];",
+        "? pf_ahead : pf_ahead;"),
+    "l2_prefetch_never_less": (
+        'rv64_l2.sv',
+        'assign pf_ahead = (PREFETCH > 1 && !pf_score[7])',
+        "assign pf_ahead = (1'b0)"),
+    "l2_prefetch_score_wraps_down": (
+        'rv64_l2.sv',
+        "pa_fetch && pf_score != 8'd0) pf_score",
+        'pa_fetch) pf_score'),
+    "l2_prefetch_score_wraps_up": (
+        'rv64_l2.sv',
+        "(pf_score > 8'd255 - 8'(PF_GOOD)) ? 8'd255 : pf_score",
+        "pf_score"),
+    "l2_prefetch_score_counts_reads": (
+        'rv64_l2.sv',
+        'pa_fetch <= go_miss && op_kind == FETCH;',
+        'pa_fetch <= go_miss;'),
     "l2_prefetched_flag_stays": (
         'rv64_l2.sv',
         't_tag   <= go_miss || go_write || first_use;',
@@ -3311,10 +3419,8 @@ MUTATIONS = {
         'rv64_ptw.sv',
         'if (dropping && hit[w])',
         'if (dropping)'),
-    "tlb2_hit_while_dropping": (
-        'rv64_ptw.sv',
-        "assign l2_hit = hit != 4'd0 && !dropping;",
-        "assign l2_hit = hit != 4'd0;"),
+    # (Not here: a hit beside a page flush, `!dropping` in l2_hit. In S_LOOK `dropping` implies `stale`, so
+    #  either condition alone does the same)
     "tlb2_filled_after_flush": (
         'rv64_ptw.sv',
         "fill_level == 2'd0 && !stale && !flush;",
@@ -3329,11 +3435,11 @@ MUTATIONS = {
         ';'),
     "tlb2_permission_ignored": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok)',
-        'if (l2_hit)'),
+        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && !stale)'),
     "tlb2_never_hits": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok)',
+        'if (l2_hit && l2_ok && !stale)',
         "if (1'b0)"),
     "tlb2_one_way": (
         'rv64_ptw.sv',
@@ -3385,7 +3491,8 @@ MUTATIONS = {
         'assign tlb_flush_vpn = ex0_rs2_val[38:12];'),
     "sfence_address_not_awaited": (
         "rv64_decoder.sv",
-        "            uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)\n",
+        "            uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)\n"
+        "            uses_rs1 = 1'b1;\n",
         "            uses_rs1 = 1'b0;\n"),
     "ooo_sfence_one_page_for_all": (
         'rv64_ooo_core.sv',

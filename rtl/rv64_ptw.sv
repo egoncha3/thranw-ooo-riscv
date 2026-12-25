@@ -257,7 +257,7 @@ module rv64_ptw
           if (p_hit[7:0] != '0)       begin level <= 2'd0; base <= p_b0; end
           else if (p_hit[11:8] != '0) begin level <= 2'd1; base <= p_b1; end
           fault <= 2'd0;
-          if (l2_hit && l2_ok) begin     // (never beside or right after a flush: `dropping`)
+          if (l2_hit && l2_ok && !stale) begin
             state <= S_IDLE;
             done  <= 1'b1;
           end else begin

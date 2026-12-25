@@ -97,9 +97,7 @@ class Second:
         self.ways = {} if what == "all" else {p: e for p, e in self.ways.items() if e[0] != what}
 
     def fill(self, vpn, result):
-        # (a page that is there, but didn't allow the access, keeps its place)
-        way = next((w for (s, w), e in self.ways.items() if s == vpn % 64 and e[0] == vpn), self.next)
-        self.ways[vpn % 64, way] = (vpn, result)
+        self.ways[vpn % 64, self.next] = (vpn, result)
         self.next = (self.next + 1) % 4
 
 

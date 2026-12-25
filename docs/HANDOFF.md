@@ -1,6 +1,6 @@
 # Handoff
 
-State as of 23 December 2026, moved from a Claude chat to Claude Code. The README
+State as of 25 December 2026, moved from a Claude chat to Claude Code. The README
 says what the design is; this file has what it doesn't: setup, where things
 stand, lessons, and what comes next.
 
@@ -31,10 +31,12 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1230 | 86 |
-| Out-of-order | 1243 | 73 |
-| In-order, `L2_KB=4` | 1195 | 90 |
-| Out-of-order, `L2_KB=4` | 1205 | 80 |
+| In-order | 1257 | 93 |
+| Out-of-order | 1279 | 79 |
+| In-order, `L2_KB=256`, `tests/core` | 419 | 63 |
+| Out-of-order, `L2_KB=256`, `tests/core` + `tests/unit` | 510 | 85 |
+| Out-of-order, `ROB=64`, `tests/core` | 450 | 36 |
+| Out-of-order, `WIDTH=2`, `tests/core` | 448 | 38 |
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -49,7 +51,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 146 MHz in order, 128 MHz out of order (132 two wide)** (ZU7EV; `fpga/README.md`).
+  earlier versions. **Vivado: 146 MHz in order (before the latest memory work), 132 MHz out of order** (ZU7EV; `fpga/README.md`).
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
@@ -64,9 +66,14 @@ Verilator comes first on `PATH`.
   Together with the three-wide core: 49.9 -> 43.0 (256 KiB).
 - The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
   starting, +12% on Ubuntu's programs.
-  In Vivado 127.8 MHz against 132.3 two wide (-3.4%) and 8% more LUTs. That was commit c50cd8d; the fetch and queue changes
-  after it cost no cycles but haven't been in Vivado.
-- 852 injected bugs in the merged tree; a full run on it is still to do.
+  In Vivado 127.8 MHz against 132.3 two wide (-3.4%) and 8% more LUTs. That was commit c50cd8d. With the
+  prefetching, address translation and fetch work above: 129.9 MHz, 96,088 LUTs.
+- Second memory port for store addresses (`docs/ooo.md`): Ubuntu's user part 42.93 -> 41.83 million cycles, Dhrystone +9%.
+  In Vivado (commit 19a19ac) 131.8 MHz, 97,112 LUTs: no clock lost.
+- The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
+  before the second memory port), 5.2 billion two wide.
+- 878 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
+  again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
@@ -114,8 +121,8 @@ Verilator comes first on `PATH`.
 - Misaligned accesses trap; A/D bits are set by software; no PMP entries.
 - OOO: CSR and system instructions run alone. A load that read too early is fetched
   again once it is the oldest instruction, not repaired in place.
-- OOO, three wide: one branch dispatched and one memory instruction issued per cycle, no fused instruction pairs (hardly any
-  in GCC's code), ROB of 32: the model says the rest brings 1 to 2%, a second load port 5% on Ubuntu.
+- OOO, three wide: one branch dispatched and one load per cycle, beside it a store address, no fused instruction pairs (hardly any
+  in GCC's code), ROB of 32: the model says the rest brings 1 to 2%, a second load another 1.5% on Ubuntu.
 - One parameter, `ROB`, also sets the number of physical registers (64 + ROB, or 32 + ROB
   without F and D).
 - x and f registers of the OOO core share their physical registers: simpler, but bigger.

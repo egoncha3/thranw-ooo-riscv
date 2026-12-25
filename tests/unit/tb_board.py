@@ -222,7 +222,7 @@ async def registers(dut):
     arm = Arm(dut)
     await arm.start()
     assert await arm.rd(ID) == 0x5256_3634
-    assert await arm.rd(CFG) == int(os.environ["L2_KB"]) << 16 | 4 << 8 | 2 | int(os.environ["OOO"])
+    assert await arm.rd(CFG) == int(os.environ["BOARD_L2_KB"]) << 16 | 4 << 8 | 2 | int(os.environ["OOO"])
     assert await arm.rd(HZ) == 100_000_000
     for v in (0xDEAD_BEEF, 0x1234_5678):
         await arm.wr(SCRATCH, v)

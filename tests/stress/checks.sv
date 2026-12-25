@@ -26,7 +26,8 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   input logic [MSHRS-1:0] m_v,
   input logic [4*MSHRS-1:0] m_got,
   input logic [SW:0] sq_head, sq_cmt, sq_tail,
-  input logic [SQ-1:0] sq_av, sq_dv, sq_nop
+  input logic [SQ-1:0] sq_av, sq_dv, sq_nop,
+  input logic b_go, input logic [SW-1:0] bx
 );
   // (pt_tlb: the walker looks into its own TLB, in versions that have one; it reads nothing then)
   int reads;
@@ -44,6 +45,9 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   `NEVER("a PTE read got lost, or there are two", reads != int'(pt_busy && !pt_req && !pt_tlb))
   `NEVER("a missed load waits for a doubleword that won't come", lost)
   `NEVER("a committed store without address or data", half)
+  // (the second AGU; a store that is squashed in the same cycle may still write its entry)
+  `NEVER("a store gets a second address", b_go && !kill && !flush && sq_av[bx])
+  `NEVER("the address of a committed store is overwritten", b_go && {1'b0, bx - sq_head[SW-1:0]} < (sq_cmt - sq_head))
   `NEVER("store queue pointers", (sq_cmt - sq_head) > (sq_tail - sq_head) || (sq_tail - sq_head) > (SW+1)'(SQ))
   `NEVER("something in the lookup stage beside a special access", (sp_busy || fl_busy) && m1_v)
   `NEVER("a special access takes the align stage from another load", sp_ld && m1_v)

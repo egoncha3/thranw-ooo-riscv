@@ -86,6 +86,12 @@ def test_l2(name):
                  plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"], extra_env={"TB_L2_CASES": ";".join(never)})
 
 
+def test_l2_prefetch_less():
+    """The L2 fetches fewer lines ahead while hardly any of them get read."""
+    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_prefetch_less", test_filter="l2_prefetch_less", params=(("L2_KB", 4),),
+                 plusargs=["+mem_maxlat=0", "+mem_minlat=5"])
+
+
 def test_l2_timing():
     """What a hit and a miss cost."""
     sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_timing", test_filter="l2_timing|l2_write_beside_misses|l2_read_after_write|l2_device", params=(("L2_KB", 4), ("L2_PF", 0)),
