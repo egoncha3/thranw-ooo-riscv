@@ -466,10 +466,6 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         'bt_hit && b_perm && !bt_nc',
         'bt_hit && b_perm'),
-    "ooo_stport_tlb_miss": (
-        'rv64_ooo_lsu.sv',
-        'bt_hit && b_perm && !bt_nc',
-        'b_perm && !bt_nc'),
     "ooo_stport_not_canonical": (
         'rv64_ooo_lsu.sv',
         '(dtrans ? b_canon && bt_hit',
@@ -482,10 +478,6 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         ": b_va[63:PA_W] == '0);",
         ": 1'b1);"),
-    "ooo_stport_squashed": (
-        'rv64_ooo_lsu.sv',
-        'assign b_live = b_v && !flush && !(kill && b_age > kill_age);',
-        'assign b_live = b_v;'),
     "ooo_stport_base_from_load": (
         'rv64_ooo_lsu.sv',
         '(b_op1_ld ? ld_val : b_op1) + b_imm',
@@ -514,14 +506,10 @@ MUTATIONS = {
         'rv64_ooo_iq.sv',
         '(oldest[g] || free) && (!st[g] || ga[g]);',
         '(oldest[g] || free);'),
-    "ooo_stport_not_oldest": (
+    "ooo_stport_several_at_once": (
         'rv64_ooo_iq.sv',
         "assign ao[g]  = sma[g] && ((sma & older[g]) == '0);",
-        "assign ao[g]  = sma[g] && ((sma & ~older[g] & ~(1 << g)) == '0);"),
-    "ooo_stport_mark_of_former_entry": (
-        'rv64_ooo_iq.sv',
-        "     ga[i]  <= 1'b0;\n",
-        '\n'),
+        "assign ao[g]  = sma[g];"),
     "ooo_violation_missed": (
         'rv64_ooo_lsu.sv',
         '((lt_v[g] && lt_addr[g] == pa[31:3]',

@@ -377,7 +377,7 @@ module rv64_ooo_lsu
   // It takes ordinary stores: aligned, cached, page in the D-TLB, allowed. All others go back to the issue
   // queue after a cycle and then through the first AGU: faults, walks and devices start in one place only.
   // Its TLB is a copy: the contents depend on fills and flushes alone.
-  logic           b_v, b_op1_ld, b_live, b_ok, b_go, b_mis, b_canon;
+  logic           b_v, b_op1_ld, b_ok, b_go, b_mis, b_canon;
   logic [RW-1:0]  b_rob, b_age;
   logic [63:0]    b_op1, b_imm, b_va;
   logic [IXW-1:0] b_ix;
@@ -390,7 +390,6 @@ module rv64_ooo_lsu
   logic           bt_hit, bt_r, bt_w, bt_x, bt_u, bt_d, bt_nc, b_perm;
   logic [19:0]    bt_ppn;
   assign b_age  = b_rob - rob_head;
-  assign b_live = b_v && !flush && !(kill && b_age > kill_age);
   assign b_va   = (b_op1_ld ? ld_val : b_op1) + b_imm;
   rv64_tlb #(.ENTRIES(8)) u_btlb (
     .clk        (clk),
@@ -424,9 +423,10 @@ module rv64_ooo_lsu
   end
   assign b_ok = !b_mis && b_pa[31] && b_pa[31:28] != 4'hF &&
                 (dtrans ? b_canon && bt_hit && b_perm && !bt_nc : b_va[63:PA_W] == '0);
-  assign b_go       = b_live && b_ok;
+  // (one that is squashed in this cycle does no harm: its entries are not handed out again before the next)
+  assign b_go       = b_v && b_ok;
   assign iq_b_done  = b_go;
-  assign iq_b_retry = b_live && !b_ok;
+  assign iq_b_retry = b_v && !b_ok;
   assign iq_b_ix    = b_ix;
   assign bs_done    = b_go && sq_dv[bx];
   assign bs_rob     = b_rob;

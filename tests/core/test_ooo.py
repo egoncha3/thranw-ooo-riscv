@@ -344,6 +344,50 @@ def test_ooo_load_stays_in_lookup():
     assert seen["load stays in lookup, its result wanted"] >= 40, seen
 
 
+# Stores that the second memory port must hand back, or must not take at all
+STORE_PORT = {
+    # the lower 32 bits are a good address; bare: beyond the physical addresses, paged: not canonical
+    "high_address": """
+        li   x5, 1
+        slli x5, x5, 40
+        add  x6, x19, x5
+        li   x7, 77
+        sd   x7, 0(x19)              # (the page is in the D-TLB)
+        ld   x8, 0(x19)
+        sd   x8, 8(x6)               # traps
+        ld   x9, 8(x19)
+        sw   x7, 16(x6)
+        ld   x10, 16(x19)
+""" * 3,
+    # The base comes from a load that finds a store without data in the lookup stage. What the load reads at that
+    # moment is a pointer too, an old one
+    "stale_base": """
+        addi x20, x19, 256
+        addi x21, x19, 512
+        li   x5, 1
+        li   x9, 0
+""" + "".join(f"        sd   x21, {8 * k}(x20)\n" for k in range(24)) + "".join(f"""
+        addi x9, x9, 1
+        addi x22, x21, {8 + 8 * k}
+        divu x22, x22, x5
+        sd   x22, {8 * k}(x20)
+        ld   x23, {8 * k}(x20)
+        sd   x9, 0(x23)
+        ld   x10, 0(x21)
+        ld   x11, {8 + 8 * k}(x21)
+""" for k in range(24)),
+}
+
+
+@pytest.mark.parametrize("paged", ["bare", "paged"])
+@pytest.mark.parametrize("name", list(STORE_PORT))
+def test_ooo_store_port(name, paged):
+    res = check_vs_iss(f"store_port_{name}_{paged}", programs.wrap(STORE_PORT[name], paged={
+        "mode": "S", "pages": "4k"} if paged == "paged" else None), bp_check=True)
+    if name == "high_address":
+        assert res["ooo_seen"]["store goes back to the first port"] >= 6
+
+
 # The younger of two mispredicted branches resolves a cycle before the older one, which is
 # in EX while the first one's redirect acts, and must survive it
 _BRANCH_PAIR = "    li x5, -1\n    li x6, 1\n" + """

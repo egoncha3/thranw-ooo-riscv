@@ -283,7 +283,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["mispredict keeps an older instruction of the same three"] += k0 > 0 and rob[k0 - 1][8] == rob[k0][8]
             seen["mispredict, older branch in flight"] += any(
                 e[6] and not e[7] for e in list(rob)[:k0])
-            seen["mispredict squashes a store in the store port"] += i(lsu.b_v) and not i(lsu.b_live)
+            seen["mispredict squashes a store in the store port"] += i(lsu.b_v) and inside(i(lsu.b_rob))
             seen["mispredict squashes load in lookup"] += lk and inside(i(lsu.m1_rob))
             seen["mispredict squashes missed load"] += any(qv >> k & 1 and inside(q_rob[k]) for k in range(8))
             seen["mispredict squashes divide"] += i(c.dv_v) and not i(c.dv_dead) and inside(i(c.dv_rob))

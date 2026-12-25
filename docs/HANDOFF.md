@@ -66,7 +66,8 @@ Verilator comes first on `PATH`.
   starting, +12% on Ubuntu's programs.
   In Vivado 127.8 MHz against 132.3 two wide (-3.4%) and 8% more LUTs. That was commit c50cd8d; the fetch and queue changes
   after it cost no cycles but haven't been in Vivado.
-- 852 injected bugs in the merged tree; a full run on it is still to do.
+- Second memory port for store addresses (`docs/ooo.md`): Ubuntu's user part 42.93 -> 41.83 million cycles. Not in Vivado yet.
+- 874 injected bugs in the merged tree; a full run on it is still to do.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
@@ -114,8 +115,8 @@ Verilator comes first on `PATH`.
 - Misaligned accesses trap; A/D bits are set by software; no PMP entries.
 - OOO: CSR and system instructions run alone. A load that read too early is fetched
   again once it is the oldest instruction, not repaired in place.
-- OOO, three wide: one branch dispatched and one memory instruction issued per cycle, no fused instruction pairs (hardly any
-  in GCC's code), ROB of 32: the model says the rest brings 1 to 2%, a second load port 5% on Ubuntu.
+- OOO, three wide: one branch dispatched and one load per cycle, beside it a store address, no fused instruction pairs (hardly any
+  in GCC's code), ROB of 32: the model says the rest brings 1 to 2%, a second load another 1.5% on Ubuntu.
 - One parameter, `ROB`, also sets the number of physical registers (64 + ROB, or 32 + ROB
   without F and D).
 - x and f registers of the OOO core share their physical registers: simpler, but bigger.

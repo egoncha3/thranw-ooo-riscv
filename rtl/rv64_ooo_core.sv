@@ -42,7 +42,7 @@ module rv64_ooo_core
   parameter int          IQ          = 16,        // issue queue entries
   parameter int          SQ          = 16,        // store queue (power of two)
   parameter int          LMQ         = 8,         // load-miss queue
-  parameter int          MSHRS       = 4,         // D$ misses in flight
+  parameter int          MSHRS       = 4,         // D$ misses in flight (no more: read IDs 4..7 are the devices')
   parameter int          RCK         = 8,         // rename checkpoints
   parameter int          DPW         = 8          // load-wait predictor: 2**DPW bits
 )(
