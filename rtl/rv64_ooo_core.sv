@@ -581,7 +581,7 @@ module rv64_ooo_core
   logic [W-1:0]         d_r1, d_r2, d_r3;
   // Where the register file has a source: {written in the next cycle, by which port}. The port's bank keeps it
   // for good. By wakeup (below): load hit, [ALU 4,] special access, late load, DIV / FP divide / system, MUL / FP, ALU 1, ALU 0
-  localparam logic [NWK-1:0][2:0] WB = (NWK*3)'((W == 3) ? {3'd2, 3'd4, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0}
+  localparam logic [3*NWK-1:0]    WB = (NWK*3)'((W == 3) ? {3'd2, 3'd4, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0}
                                                          : {3'd0, 3'd2, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0});
   localparam logic [NWK-1:0]      WF = NWK'((W == 3) ? 8'b1110_0111 : 8'b0110_0111);
   localparam int NWR = 2 + W;                    // write ports of the register file
@@ -606,14 +606,14 @@ module rv64_ooo_core
       d_b2[g] = 4'(lvt[d_s2[g]]);
       d_b3[g] = 4'(lvt[d_s3[g]]);
       for (int w = 0; w < NWK; w++) begin
-        if (wq_v[w] && wq_tag[w] == d_s1[g]) d_b1[g] = {1'b0,  WB[w]};
-        if (wq_v[w] && wq_tag[w] == d_s2[g]) d_b2[g] = {1'b0,  WB[w]};
-        if (wq_v[w] && wq_tag[w] == d_s3[g]) d_b3[g] = {1'b0,  WB[w]};
+        if (wq_v[w] && wq_tag[w] == d_s1[g]) d_b1[g] = {1'b0,  WB[3*w +: 3]};
+        if (wq_v[w] && wq_tag[w] == d_s2[g]) d_b2[g] = {1'b0,  WB[3*w +: 3]};
+        if (wq_v[w] && wq_tag[w] == d_s3[g]) d_b3[g] = {1'b0,  WB[3*w +: 3]};
       end
       for (int w = 0; w < NWK; w++) begin
-        if (wk_v[w] && wk_tag[w] == d_s1[g]) d_b1[g] = {WF[w], WB[w]};
-        if (wk_v[w] && wk_tag[w] == d_s2[g]) d_b2[g] = {WF[w], WB[w]};
-        if (wk_v[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], WB[w]};
+        if (wk_v[w] && wk_tag[w] == d_s1[g]) d_b1[g] = {WF[w], WB[3*w +: 3]};
+        if (wk_v[w] && wk_tag[w] == d_s2[g]) d_b2[g] = {WF[w], WB[3*w +: 3]};
+        if (wk_v[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], WB[3*w +: 3]};
       end
     end
   end
@@ -826,7 +826,7 @@ module rv64_ooo_core
   logic [63:0]     ld_val;                       // load align stage: EX bypass
 
   rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1), .W(W),
-              .WB(WB[NWK-2:0]), .WF(WF[NWK-2:0]), .LB(WB[NWK-1])) u_iq (
+              .WB(WB[3*NWK-4:0]), .WF(WF[NWK-2:0]), .LB(WB[3*NWK-1 -: 3])) u_iq (
     .clk       (clk),
     .rst_n     (rst_n),
     .rob_head  (h0),

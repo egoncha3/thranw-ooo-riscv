@@ -248,7 +248,7 @@ async def monitor(dut, seen: Counter) -> None:
         lk, qv = i(lsu.m1_v) and not i(lsu.m1_ptw), i(lsu.q_v) & ~i(lsu.q_ptw)
         q_rob = fields(i(lsu.q_rob), rb, 8)
         if lk:
-            mask, need = i(lsu.fw_mask), i(lsu.m1_be)
+            mask, need = i(lsu.fw_mask), (1 << (1 << (i(lsu.m1_f3) & 3))) - 1      # (of the result's bytes)
             seen["load covered by store queue"] += i(lsu.covered)
             seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)
             seen["missed load keeps forwarded bytes"] += bool(mask & need) and i(lsu.dc_wait)

@@ -27,13 +27,14 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   input logic [4*MSHRS-1:0] m_got,
   input logic [SW:0] sq_head, sq_cmt, sq_tail,
   input logic [SQ-1:0] sq_av, sq_dv, sq_nop,
+  input logic pt_rvalid,
   input logic b_go, input logic [SW-1:0] bx
 );
   // (pt_tlb: the walker looks into its own TLB, in versions that have one; it reads nothing then)
   int reads;
   logic lost, half;
   always_comb begin
-    reads = int'(m1_v && m1_ptw) + int'(m2_v && m2_ptw);
+    reads = int'(m1_v && m1_ptw) + int'(m2_v && m2_ptw) + int'(pt_rvalid);
     lost = 1'b0;  half = 1'b0;
     for (int i = 0; i < LMQ; i++) begin
       reads += int'(q_v[i] && q_ptw[i]);

@@ -53,7 +53,7 @@ module rv64_ooo_iq #(
   parameter int EW      = $clog2(ENTRIES),
   // Which bank of the register file a wakeup's result is written to, and whether that happens in the next cycle
   // (else in this one). A load hit: bank LB, in the next cycle
-  parameter logic [NWK-1:0][2:0] WB = '0,
+  parameter logic [3*NWK-1:0] WB = '0,         // (flat: Yosys)
   parameter logic [NWK-1:0]      WF = '0,
   parameter logic [2:0]          LB = 3'd2
 )(
@@ -190,9 +190,9 @@ module rv64_ooo_iq #(
       b2_n[g] = {1'b0, b2[g][2:0]};
       b3_n[g] = {1'b0, b3[g][2:0]};
       for (int w = 0; w < NWK; w++) begin
-        if (m1[w]) b1_n[g] = {WF[w], WB[w]};
-        if (m2[w]) b2_n[g] = {WF[w], WB[w]};
-        if (m3[w]) b3_n[g] = {WF[w], WB[w]};
+        if (m1[w]) b1_n[g] = {WF[w], WB[3*w +: 3]};
+        if (m2[w]) b2_n[g] = {WF[w], WB[3*w +: 3]};
+        if (m3[w]) b3_n[g] = {WF[w], WB[3*w +: 3]};
       end
       if (l1[g] && ld_hit) b1_n[g] = {1'b1, LB};
       if (l2[g] && ld_hit) b2_n[g] = {1'b1, LB};

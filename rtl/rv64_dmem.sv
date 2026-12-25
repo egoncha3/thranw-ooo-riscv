@@ -351,6 +351,11 @@ module rv64_dmem #(
     .ld_req     (lk),
     .ld_addr    (lk_addr),
     .ld_miss_ok (lmq_free_v && !covered),
+    .ld_f3      (3'd3),                          // (aligned a stage later here)
+    .ld_box     (1'b0),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .ld_val     (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .ld_hit     (dc_hit),
     .ld_data    (dc_data),
     .ld_wait    (dc_wait),
