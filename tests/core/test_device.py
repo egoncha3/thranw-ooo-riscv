@@ -244,6 +244,27 @@ def test_cbo_privileges():
     assert n_illegal > 100, n_illegal
 
 
+@pytest.mark.parametrize("mode", ["S", "U"])
+def test_cbo_not_allowed_and_not_mapped(mode):
+    """CBOs that menvcfg forbids, at addresses the D-TLB doesn't know, mapped or not: an illegal
+    instruction and nothing else. The in-order core started a page-table walk beside the trap, and
+    its page fault came as a second trap, inside the handler."""
+    # (the walk went to the address in x_tval, which is the instruction by then: take the low gigapage away)
+    body = "        li   x9, 0x3000000000       # nothing there\n        la   x5, pt_root\n        sd   x0, 0(x5)\n"
+    for n in range(6):
+        body += f"""
+        li   x6, {n << 13:#x}
+        add  x28, x9, x6
+        add  x29, x19, x6
+        {cbo(n % 3, "x28")}
+        addi x7, x7, 1
+        {cbo((n + 1) % 3, "x29")}
+        addi x7, x7, 1
+"""
+    res = check_vs_iss(f"cbo_not_allowed_{mode}", programs.wrap(body, paged={"mode": mode, "pages": "4k"}))
+    assert Counter(t[0] for t in res["traps"])[2] == 12, res["traps"]
+
+
 def test_inval_drops_what_was_written():
     """The one thing the reference simulator can't show: in M mode (and with CBIE = 3) INVAL
     throws the line away, with CBIE = 1 it writes it back."""
