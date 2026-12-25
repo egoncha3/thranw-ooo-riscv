@@ -3055,6 +3055,7 @@ def test_cache_icache_prefetch():
     assert per_line < limit, per_line
 
 
+@pytest.mark.skipif(0 < sim.CACHES["L2_KB"] < 64, reason="its own prefetches throw the pieces out of such a small second-level cache")
 def test_cache_icache_jumps():
     # 120 pieces of code, 512 bytes apart (they share 8 sets, so none is still there when it comes round
     # again), visited in a fixed order that no next-line prefetch knows. From the second round
