@@ -89,7 +89,10 @@ That the RTL does what the model does is for section 3. Uncached accesses go pas
   probe comes; also if its value came from the store queue), reports it in `viol`; the existing replay does the rest. `scripts/cohmodel/loads.py` shows that each part is needed. About 1,000 LUTs *(e)*. The in-order core has no such case.
 - **FENCE** now only orders loads. A fence with "write before read" must also wait until the store queue (`rv64_dmem`: the store
   buffer) is empty. Stores already leave in order. An SMP kernel has many fences: measure the cost with one core first.
-- **Atomics** run alone, oldest, after all stores: strong enough for `.aq` and `.rl` as they are. They need the line exclusively.
+- **Atomics** run alone and oldest: strong enough for `.aq`. With `.rl` after all stores; without it, out of order, they pass older stores to
+  other doublewords, but none from before a FENCE. They need the line exclusively, and no longer wait for the D$'s misses.
+- **Lines that four stores overwrite completely** aren't read (`docs/ooo.md`). With two cores the line must be owned first, without its
+  data, and a probe must wait until the fourth store is written: until then the line holds old data of another one.
 - **FENCE.I** writes the whole D$ back today. If I$ misses go through the hub and fetch dirty lines from the D$s, that isn't needed any more,
   and a remote FENCE.I (OpenSBI, by software interrupt) works without surprises. A gain for one core too.
 - **Page-table walks** read through their own D$, so they see the other core's PTEs. TLBs stay private: SFENCE.VMA elsewhere is
