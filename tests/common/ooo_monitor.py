@@ -35,7 +35,7 @@ EVENTS = [
     "retry after store data", "older exception replaces younger",
     "store data from load align stage", "store data before its address", "late load",
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
-    "special access", "load-miss queue full", "TLB flush during a squashed walk",
+    "special access", "special access waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
     "dispatch needs the last cycle's wakeup", "only the first of two decoded instructions dispatched",
     "fetch marker decoded in the second slot",
@@ -173,6 +173,7 @@ async def monitor(dut, seen: Counter) -> None:
             qv >> k & 1 and idx.get(q_rob[k], 999) < idx.get(i(c.x1_rob), -1) for k in range(8))
         seen["divide waits for write port"] += i(c.dv_v) and i(c.dv_ready) and i(c.mu_v)
         seen["special access"] += i(lsu.a_go_sp)
+        seen["special access waits for a page walk"] += i(lsu.pt_busy) and i(lsu.a_ready) and i(lsu.a_sp) and i(c.old_rob) == i(lsu.a_rob)
         seen["only the first of two decoded instructions dispatched"] += i(c.q_valid) == 3 and fire == 1
         seen["fetch marker decoded in the second slot"] += i(c.q_valid) == 3 and \
             bool(i(c.q_refetch) >> 1 or i(c.q_fault) >> 2)
