@@ -1548,8 +1548,11 @@ again:
     # S mode: some exceptions to a handler that runs under Sv39 itself
     medeleg = (rng.getrandbits(16) & 0xB0FE if rng.random() < 0.7 else 0) if mode == "S" else 0
     irq = {"timer_first": rng.randrange(3000, 9000), "external": True, "software": True}
+    # (a quarter of the programs may not use some of the CBOs: they trap)
+    env = random.Random(f"envcfg {seed}")
+    cbos = [env.choice([0, ENV_CBCFE, ENV_FLUSH]) if env.random() < 0.2 else ENV_CBCFE | ENV_FLUSH for _ in range(2)]
     asm = wrap(body, rng, irq=irq, fp=True,
-               paged={"mode": mode, "pages": "4k", "medeleg": medeleg, "menvcfg": MENV_PBMTE | ENV_CBCFE | ENV_FLUSH, "senvcfg": ENV_CBCFE | ENV_FLUSH})
+               paged={"mode": mode, "pages": "4k", "medeleg": medeleg, "menvcfg": MENV_PBMTE | cbos[0], "senvcfg": cbos[1]})
     step = rng.choice([1500, 3000, 9000]) if slow else rng.choice([200, 400, 1000, 4000])
     for old, new in [(f"addi x29, x29, {TIMER_STEP}\n", f"li   x28, {step}\n    add  x29, x29, x28\n    lui  x28, 0x2004\n"),
                      ("lhu  x29, 0(x28)", "add.uw x29, x28, x0\n    lhu  x29, 0(x29)"),     # (from the far copy)

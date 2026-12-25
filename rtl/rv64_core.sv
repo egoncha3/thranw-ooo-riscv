@@ -796,9 +796,10 @@ module rv64_core
   logic [31:0] ptw_mem_addr;
 
   // A data access that needs a walk (none for a misaligned one: that
-  // exception comes first)
+  // exception comes first, and none for an FP access or a CBO that is illegal
+  // here: a trap and a walk together would end in a second trap)
   logic mem_misaligned, d_miss;
-  assign d_miss    = dtrans && ex0_mem && d_canon && !dtlb_hit && !mem_misaligned && !fp_illegal;
+  assign d_miss    = dtrans && ex0_mem && d_canon && !dtlb_hit && !mem_misaligned && !priv_illegal;
 
   // ---- exceptions (lane 0) -------------------------------------------------
   logic        ld_misaligned, st_misaligned, mem_beyond_pa;

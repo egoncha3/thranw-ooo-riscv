@@ -146,10 +146,22 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   `NEVER("more in flight than the ROB holds", (rob_tail - rob_head) > (RW+1)'(ROB))
 endmodule
 
+// In-order core: an instruction traps or needs a walk, not both, and nothing traps while a walk runs
+module chk_core (
+  input logic clk, rst_n, x_exc, x_walk, trap_take, walking, walk_q, ptw_busy, commit0
+);
+  `NEVER("an exception and a page-table walk for one instruction", x_exc && x_walk)
+  `NEVER("a trap during a page-table walk", trap_take && walking)
+  `NEVER("a walk starts beside another", walk_q && ptw_busy)
+  `NEVER("a commit during a page-table walk", commit0 && walking)
+endmodule
+
 `ifndef NO_OOO
 bind rv64_ooo_lsu chk_ooo_lsu #(.LMQ(LMQ), .MSHRS(MSHRS), .SQ(SQ), .MW(MW), .SW(SW)) u_chk (
   .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .pt_tlb (u_ptw.state == 2'd3), .*);
 bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR)) u_chk (.*);
+`else
+bind rv64_core chk_core u_chk (.*);
 `endif
 bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
 bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS)) u_chk (.*);
