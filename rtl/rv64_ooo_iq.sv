@@ -27,6 +27,8 @@
 // Order:
 //   - stores compute addresses in any order; their data goes through port 3
 //     independently
+//   - a store's address goes through a port of its own (`sa_*`). That one never waits: a store that isn't
+//     ordinary (TLB miss, fault, device) comes back (`sa_retry`) and then goes through port 2 like the loads
 //   - loads may pass older stores whose address isn't known yet (the load/store
 //     unit finds out if that was wrong), unless `d_wait` says that this load
 //     has been caught before
@@ -88,11 +90,20 @@ module rv64_ooo_iq #(
   output logic [NP-1:0][PW-1:0] i_d,
   output logic [EW-1:0]   i_ix,                  // port 2: entry number, for the answer
   output logic [W-1:0]    i_wk,                  // ports 0, 1 and 4: wakes up what needs i_d
+  // ... and the store-address port
+  output logic            sa_valid,
+  output logic [RW-1:0]   sa_rob,
+  output logic [PW-1:0]   sa_s1,
+  output logic            sa_s1_ld,
+  output logic [EW-1:0]   sa_ix,
 
   // Answers of the load/store unit: from the AGU and from the lookup stage
   input  logic            ag_done,
   input  logic            ag_retry_old,
   input  logic [EW-1:0]   ag_ix,
+  input  logic            sa_done,               // the store that issued through sa_* a cycle ago
+  input  logic            sa_retry,
+  input  logic [EW-1:0]   sa_aix,
   input  logic            lk_done,
   input  logic            lk_retry_data,
   input  logic [EW-1:0]   lk_ix,
@@ -118,6 +129,7 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]      fl;                   // in the AGU or lookup stage
   logic [ENTRIES-1:0]      ad, dd;               // store: address known, data sent
   logic [ENTRIES-1:0]      ho, hd;               // held until oldest / until some store data
+  logic [ENTRIES-1:0]      ga;                   // store: takes port 2, the other one couldn't do it
   logic [ENTRIES-1:0]      l1, l2, l3;           // source is the load in the lookup stage
   logic [ENTRIES-1:0][ENTRIES-1:0] older;        // [g][h]: h was there before g
   logic [W-1:0][ENTRIES-1:0] take;               // entries for the dispatch slots
@@ -155,7 +167,7 @@ module rv64_ooo_iq #(
 
   // --------------------------------------------- memory: who may go when
   // Everything is decided by pairs, all at once: is anything older in the way?
-  logic [ENTRIES-1:0] may, oldest;               // oldest: memory instruction not done
+  logic [ENTRIES-1:0] may, sma, oldest;          // port 2, store-address port; oldest: memory instruction not done
   assign old_v = (todo != '0);
   always_comb begin
     old_rob = '0;
@@ -167,7 +179,8 @@ module rv64_ooo_iq #(
     assign free   = !amo[g] && !ho[g] && !hd[g] &&
                     (st[g] || (((todo & amo & older[g]) == '0) &&             // no atomic before it
                                (!wt[g] || (todo & st & older[g]) == '0)));      // no store without address
-    assign may[g] = todo[g] && !fl[g] && ready[g] && (oldest[g] || free);
+    assign may[g] = todo[g] && !fl[g] && ready[g] && (oldest[g] || free) && (!st[g] || ga[g]);
+    assign sma[g] = todo[g] && !fl[g] && ready[g] && st[g] && !ga[g];
   end
 
   // --------------------------------------------------------------- select
@@ -178,7 +191,7 @@ module rv64_ooo_iq #(
   localparam int TR = 1 << LV;
   logic [ENTRIES-1:0][2:0]         na;                     // ALU operations ahead of each (below)
   logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
-  logic [ENTRIES-1:0]              a1, a2, a3, al, bo, mo, so;
+  logic [ENTRIES-1:0]              a1, a2, a3, al, bo, mo, so, ao;
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
     logic [ENTRIES-1:0] ahead;                             // ready ALU ops before this one
     assign alu[g] = ready[g] && (cls[g] == CLS_ALU);
@@ -204,6 +217,7 @@ module rv64_ooo_iq #(
     assign a3[g]  = alu[g] && na[g][1] && !na[g][2] && W == 3;       // exactly two
     assign bo[g]  = own[g] && ((own & older[g]) == '0);
     assign mo[g]  = may[g] && ((may & older[g]) == '0);
+    assign ao[g]  = sma[g] && ((sma & older[g]) == '0);
     assign so[g]  = sdt[g] && ((sdt & older[g]) == '0);
   end
 
@@ -248,6 +262,18 @@ module rv64_ooo_iq #(
     assign i_valid[p] = pk_v[p] && pk_ok[p] && !flush && !(kill && q_young);
   end
 
+  // The store-address port
+  always_comb begin
+    sa_rob = '0;  sa_s1 = '0;  sa_ix = '0;
+    for (int i = 0; i < ENTRIES; i++) begin
+      sa_rob = sa_rob | (rob[i] & {RW{ao[i]}});
+      sa_s1  = sa_s1  | (s1[i]  & {PW{ao[i]}});
+      if (ao[i]) sa_ix = sa_ix | EW'(i);
+    end
+  end
+  assign sa_s1_ld = ((ao & r1) == '0);
+  assign sa_valid = (sma != '0) && (!sa_s1_ld || ld_hit) && !flush && !(kill && (ao & young) != '0);
+
   // Port 0's third operand, port 2's entry number
   always_comb begin
     i_s3 = '0;
@@ -270,6 +296,7 @@ module rv64_ooo_iq #(
     ad_n = ad;
     dd_n = dd;
     if (ag_done && st[ag_ix]) ad_n[ag_ix] = 1'b1;
+    if (sa_done)              ad_n[sa_aix] = 1'b1;
     if (i_valid[3])           dd_n = dd_n | pk[3];
     gone = st & ad_n & dd_n;
     if (i_valid[0]) gone = gone | pk[0];
@@ -340,7 +367,7 @@ module rv64_ooo_iq #(
       v   <= '0;  r1 <= '0;  r2 <= '0;  r3 <= '0;  s3 <= '0;  l1 <= '0;  l2 <= '0;  l3 <= '0;
       kdiv <= '0; kmul <= '0;  kfdiv <= '0;  fast <= '0;
       rob <= '0;  cls <= '0; s1 <= '0;  s2 <= '0;  d <= '0;
-      st  <= '0;  amo <= '0; wt <= '0;  fl <= '0;  ad <= '0;  dd <= '0;  ho <= '0;  hd <= '0;
+      st  <= '0;  amo <= '0; wt <= '0;  fl <= '0;  ad <= '0;  dd <= '0;  ho <= '0;  hd <= '0;  ga <= '0;
     end else begin
       r1 <= r1 | w1;
       r2 <= r2 | w2;
@@ -352,7 +379,8 @@ module rv64_ooo_iq #(
       ad <= ad_n;
       dd <= dd_n;
       if (st_data)       hd        <= '0;
-      if (i_valid[2])    fl        <= fl | mo;
+      fl <= fl | (mo & {ENTRIES{i_valid[2]}}) | (ao & {ENTRIES{sa_valid}});
+      if (sa_retry)      begin fl[sa_aix] <= 1'b0; ga[sa_aix] <= 1'b1; end
       if (ag_retry_old)  begin fl[ag_ix] <= 1'b0; ho[ag_ix] <= 1'b1; end
       if (lk_retry_data) begin fl[lk_ix] <= 1'b0; hd[lk_ix] <= !st_data; end
       for (int k = 0; k < W; k++) begin
@@ -366,7 +394,7 @@ module rv64_ooo_iq #(
             {kfdiv[i], kmul[i], kdiv[i]} <= d_kind[k];  fast[i] <= d_fast[k];
             st[i]  <= d_st[k];  amo[i] <= d_amo[k]; wt[i]  <= d_wait[k];
             fl[i]  <= 1'b0;     ad[i]  <= 1'b0;     dd[i]  <= 1'b0;
-            ho[i]  <= 1'b0;     hd[i]  <= 1'b0;
+            ho[i]  <= 1'b0;     hd[i]  <= 1'b0;     ga[i]  <= 1'b0;
           end
         end
       end

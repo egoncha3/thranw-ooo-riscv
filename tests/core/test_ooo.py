@@ -645,7 +645,7 @@ def test_ooo_corner_cases():
         run("groups", programs.wrap("    li x6, 1000\n    li x7, 3\n" + (_GROUPS + "    nop\n") * 6))
     unreachable = {"load-miss queue full"} if _L2_HOLDS_ALL else set()
     missing = {what: seen[what] for what in EVENTS + WIDE_EVENTS * (sim.WIDTH == 3) if seen[what] < 3 and what not in unreachable}
-    assert not missing, (missing, seen)
+    assert not missing, missing
 
 
 def _walk_evicts_special(kind: str, rounds: int = 96) -> str:

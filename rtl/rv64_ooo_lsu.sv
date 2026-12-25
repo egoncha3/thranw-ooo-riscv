@@ -113,6 +113,21 @@ module rv64_ooo_lsu
   input  logic [4:0]    i_amo_op,
   input  logic [SW:0]   i_sq,
 
+  // Issue, second port: a store that only wants its address translated. Never held up
+  input  logic          b_valid,
+  input  logic [RW-1:0] b_i_rob,
+  input  logic [63:0]   b_i_op1,
+  input  logic          b_i_op1_ld,
+  input  logic [IXW-1:0] b_i_ix,
+  input  logic [63:0]   b_i_imm,
+  input  logic [1:0]    b_i_size,
+  input  logic [SW-1:0] b_i_sq,
+  output logic          iq_b_done,
+  output logic          iq_b_retry,              // not an ordinary one: to the first port
+  output logic [IXW-1:0] iq_b_ix,
+  output logic          bs_done,                 // finished: the data was there already
+  output logic [RW-1:0] bs_rob,
+
   // Answers to the issue queue
   input  logic          old_v,
   input  logic [RW-1:0] old_rob,
@@ -358,6 +373,79 @@ module rv64_ooo_lsu
   rv64_lsu u_fmt (.funct3 (a_f3), .addr_lo (va[2:0]), .store_data (op2), .wdata (st_wdata),
                   .be (a_be), .rdata (64'b0), .load_data (st_unused));
 
+  // =================================================== second AGU: stores
+  // It takes ordinary stores: aligned, cached, page in the D-TLB, allowed. All others go back to the issue
+  // queue after a cycle and then through the first AGU: faults, walks and devices start in one place only.
+  // Its TLB is a copy: the contents depend on fills and flushes alone.
+  logic           b_v, b_op1_ld, b_live, b_ok, b_go, b_mis, b_canon;
+  logic [RW-1:0]  b_rob, b_age;
+  logic [63:0]    b_op1, b_imm, b_va;
+  logic [IXW-1:0] b_ix;
+  logic [1:0]     b_size;
+  logic [SW-1:0]  bx;
+  /* verilator lint_off UNUSEDSIGNAL */          // (the offset is in b_va)
+  logic [31:0]    b_pa;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [7:0]     b_be;
+  logic           bt_hit, bt_r, bt_w, bt_x, bt_u, bt_d, bt_nc, b_perm;
+  logic [19:0]    bt_ppn;
+  assign b_age  = b_rob - rob_head;
+  assign b_live = b_v && !flush && !(kill && b_age > kill_age);
+  assign b_va   = (b_op1_ld ? ld_val : b_op1) + b_imm;
+  rv64_tlb #(.ENTRIES(8)) u_btlb (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .flush      (tlb_flush),
+    .flush_pg   (tlb_flush_pg),
+    .flush_vpn  (tlb_flush_vpn),
+    .vpn        (b_va[38:12]),
+    .hit        (bt_hit),
+    .ppn        (bt_ppn),
+    .r (bt_r), .w (bt_w), .x (bt_x), .u (bt_u), .d (bt_d), .nc (bt_nc),
+    .fill       (dtlb_fill),
+    .fill_vpn   (fill_vpn),
+    .fill_level (fill_level),
+    .fill_ppn   (fill_ppn),
+    .fill_r (fill_perm[0]), .fill_w (fill_perm[1]), .fill_x (fill_perm[2]),
+    .fill_u (fill_perm[3]), .fill_d (fill_perm[4]), .fill_nc (fill_nc)
+  );
+  rv64_pte_perm u_bperm (.acc (ACC_W), .priv (d_priv), .sum (sum), .mxr (mxr),
+                         .r (bt_r), .w (bt_w), .x (bt_x), .u (bt_u), .a (1'b1), .d (bt_d),
+                         .ok (b_perm));
+  assign b_canon = (b_va[63:38] == {26{b_va[38]}});
+  assign b_pa    = dtrans ? {bt_ppn, b_va[11:0]} : b_va[31:0];
+  always_comb begin
+    case (b_size)
+      2'b00:   begin b_mis = 1'b0;               b_be = 8'h01 << b_va[2:0]; end
+      2'b01:   begin b_mis = b_va[0];            b_be = 8'h03 << b_va[2:0]; end
+      2'b10:   begin b_mis = (b_va[1:0] != '0);  b_be = 8'h0F << b_va[2:0]; end
+      default: begin b_mis = (b_va[2:0] != '0);  b_be = 8'hFF; end
+    endcase
+  end
+  assign b_ok = !b_mis && b_pa[31] && b_pa[31:28] != 4'hF &&
+                (dtrans ? b_canon && bt_hit && b_perm && !bt_nc : b_va[63:PA_W] == '0);
+  assign b_go       = b_live && b_ok;
+  assign iq_b_done  = b_go;
+  assign iq_b_retry = b_live && !b_ok;
+  assign iq_b_ix    = b_ix;
+  assign bs_done    = b_go && sq_dv[bx];
+  assign bs_rob     = b_rob;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      b_v <= 1'b0;  b_rob <= '0;  b_op1 <= 64'b0;  b_op1_ld <= 1'b0;  b_ix <= '0;  b_imm <= 64'b0;
+      b_size <= 2'd0;  bx <= '0;
+    end else begin
+      b_v      <= b_valid;                       // (the issue queue has applied the squash)
+      b_rob    <= b_i_rob;
+      b_op1    <= b_i_op1;
+      b_op1_ld <= b_i_op1_ld;
+      b_ix     <= b_i_ix;
+      b_imm    <= b_i_imm;
+      b_size   <= b_i_size;
+      bx       <= b_i_sq;
+    end
+  end
+
   // ===================================================== page-table walker
   logic        pt_start, pt_busy, pt_done, pt_req, pt_ack, pt_rvalid;
   logic        pt_fetch, pt_own, pt_nofill;      // for fetch; AGU op still alive; stale
@@ -523,6 +611,11 @@ module rv64_ooo_lsu
           sq_be[i]   <= a_be;
           sq_nop[i]  <= !a_go_st;
           sq_av[i]   <= 1'b1;
+        end else if (sq_wb[i]) begin
+          sq_addr[i] <= b_pa[31:3];
+          sq_be[i]   <= b_be;
+          sq_nop[i]  <= 1'b0;
+          sq_av[i]   <= 1'b1;
         end
       if (sd_v) begin
         sq_data[sd_ix] <= sd_data;
@@ -544,7 +637,7 @@ module rv64_ooo_lsu
   logic [63:0]   sd_val, sd_op, sd_data;
   assign sd_op   = sd_ld ? ld_val : sd_val;
   assign iq_st_data = sd_v;
-  assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix));
+  assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix) || (b_go && bx == sd_ix));
   always_comb begin                              // aligned, so copies in every lane will do
     case (sd_size)
       2'd0:    sd_data = {8{sd_op[7:0]}};
@@ -575,17 +668,20 @@ module rv64_ooo_lsu
   assign older = (m1_ptw ? sq_cmt : m1_sq) - sq_head;
   // sq_same: the entry has the load's doubleword (sq_addr == m1_addr). Found a cycle
   // ahead, as either address arrives
-  logic [SQ-1:0]    sq_same, sq_wr;              // sq_wr: gets its address now
-  logic             nx_in, wr_same;
+  logic [SQ-1:0]    sq_same, sq_wr, sq_wb;       // sq_wr, sq_wb: gets its address now, first / second AGU
+  logic             nx_in, wr_same, wb_same;
   logic [28:0]      nx_dw;                       // what is looked up next
   assign nx_in   = pt_ack || a_go_ld;
   assign nx_dw   = pt_req ? pt_addr[31:3] : pa[31:3];
   assign wr_same = !nx_in ? (pa[31:3] == m1_addr[31:3]) : (!pt_req || pa[31:3] == pt_addr[31:3]);
+  assign wb_same = (b_pa[31:3] == (nx_in ? nx_dw : m1_addr[31:3]));
   for (genvar g = 0; g < SQ; g++) begin : g_same
+    assign sq_wb[g] = b_go && (bx == SW'(g));
     assign sq_wr[g] = (a_go_st || (sp_busy && sp_done && a_we && !a_amo)) && (ax == SW'(g));
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n)        sq_same[g] <= 1'b1;     // (both addresses are 0)
       else if (sq_wr[g]) sq_same[g] <= wr_same;
+      else if (sq_wb[g]) sq_same[g] <= wb_same;
       else if (nx_in)    sq_same[g] <= (sq_addr[g] == nx_dw);
     end
   end
@@ -631,9 +727,12 @@ module rv64_ooo_lsu
     logic          now;
     assign age     = RW'(g) - rob_head;
     assign now     = iq_lk_done && (m1_rob == RW'(g));
-    assign viol[g] = a_go_st && (age > a_age) &&
-                     ((lt_v[g] && lt_addr[g] == pa[31:3] && (lt_be[g] & a_be) != 8'b0) ||
-                      (now && m1_addr[31:3] == pa[31:3] && (m1_be & a_be) != 8'b0));
+    assign viol[g] = (a_go_st && (age > a_age) &&
+                      ((lt_v[g] && lt_addr[g] == pa[31:3] && (lt_be[g] & a_be) != 8'b0) ||
+                       (now && m1_addr[31:3] == pa[31:3] && (m1_be & a_be) != 8'b0))) ||
+                     (b_go && (age > b_age) &&
+                      ((lt_v[g] && lt_addr[g] == b_pa[31:3] && (lt_be[g] & b_be) != 8'b0) ||
+                       (now && m1_addr[31:3] == b_pa[31:3] && (m1_be & b_be) != 8'b0)));
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

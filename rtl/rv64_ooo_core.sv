@@ -686,7 +686,7 @@ module rv64_ooo_core
   logic [W:0][31:0]          i_im;               // ALU ports, memory port
   logic [63:0]               i0_ptgt;
   logic [W-1:0][PSW-1:0]     d_pos;
-  logic [2:0][PSW-1:0]       i_posx;             // ports 0, 2, 3
+  logic [3:0][PSW-1:0]       i_posx;             // ports 0, 2, 3, store address
   logic [9:0]                i0_arch;            // {rs1, rd}: branch training hints
   logic [8:0]                i0_fp;              // {fp, fdiv, fsqrt, double, op}
   for (genvar g = 0; g < W; g++) begin : g_dpl
@@ -694,6 +694,14 @@ module rv64_ooo_core
     assign d_ckk[g] = {q_after[g], q_ck[g]};
     assign d_pos[g] = {d_sqpos[g], ck_free};
   end
+  logic                      sa_v, sa_s1_ld, sa_done, sa_retry, bs_done;      // the store-address port
+  logic [RW-1:0]             sa_rob, bs_rob;
+  logic [PW-1:0]             sa_s1;
+  logic [IXW-1:0]            sa_ix, sa_aix;
+  logic [31:0]               sa_im;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [31:0]               sa_ctl;
+  /* verilator lint_on UNUSEDSIGNAL */
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(2*W)) u_t_pc (
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (q_pc), .ra ({ra_alu, hw}), .rd ({a_pc, h_pc}));
   // (PC[16:1] once more, for rv64_dpf: less than another read port of 64 bits)
@@ -710,14 +718,14 @@ module rv64_ooo_core
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_reg), .ra (hw), .rd (h_reg));
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(CK_IW+1), .NR(W+1)) u_t_ck (
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_ckk), .ra ({i_rob[0], hw}), .rd ({i0_ck, h_ck}));
-  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(W+1)) u_t_imm (                   // sign-extended on use
-    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_imm32), .ra ({i_rob[2], ra_alu}), .rd (i_im));
-  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(NIP)) u_t_ctl (
-    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_ctl), .ra (i_rob), .rd (i_ctl));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(W+2)) u_t_imm (                   // sign-extended on use
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_imm32), .ra ({sa_rob, i_rob[2], ra_alu}), .rd ({sa_im, i_im}));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(NIP+1)) u_t_ctl (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_ctl), .ra ({sa_rob, i_rob}), .rd ({sa_ctl, i_ctl}));
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(1)) u_t_ptgt (
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (q_ptgt), .ra (i_rob[0]), .rd (i0_ptgt));
-  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(PSW), .NR(3)) u_t_pos (
-    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_pos), .ra ({i_rob[3], i_rob[2], i_rob[0]}), .rd (i_posx));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(PSW), .NR(4)) u_t_pos (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_pos), .ra ({sa_rob, i_rob[3], i_rob[2], i_rob[0]}), .rd (i_posx));
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(10), .NR(1)) u_t_arch (
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_arch), .ra (i_rob[0]), .rd (i0_arch));
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(9), .NR(1)) u_t_fp (
@@ -748,6 +756,7 @@ module rv64_ooo_core
       if (dv_fin)                     rb_done[dv_rob]  <= 1'b1;
       if (wbm_v)                      rb_done[wbm_rob] <= 1'b1;
       if (ag_done)                    rb_done[ag_rob]  <= 1'b1;
+      if (bs_done)                    rb_done[bs_rob]  <= 1'b1;
       if (sd_done)                    rb_done[sd_rob]  <= 1'b1;
       for (int s = 0; s < W; s++) begin
         if (fire[s]) begin
@@ -830,6 +839,14 @@ module rv64_ooo_core
     .i_s3_ld   (i_s3_ld),
     .i_d       (i_d),
     .i_ix      (i_ix),
+    .sa_valid  (sa_v),
+    .sa_rob    (sa_rob),
+    .sa_s1     (sa_s1),
+    .sa_s1_ld  (sa_s1_ld),
+    .sa_ix     (sa_ix),
+    .sa_done   (sa_done),
+    .sa_retry  (sa_retry),
+    .sa_aix    (sa_aix),
     .ag_done       (iq_ag_done),
     .ag_retry_old  (iq_ag_retry),
     .ag_ix         (ag_ix),
@@ -844,11 +861,11 @@ module rv64_ooo_core
     .flush     (flush)
   );
 
-  // Register file. Reads: port 0, port 1, memory (2 each), store data, port 4 (2), commit trace (W),
+  // Register file. Reads: port 0, port 1, memory (2 each), store data, port 4 (2), commit trace (W), store address,
   // port 0's third operand.
   // Writes: port 0, port 1, loads, MUL / DIV / FP / system, port 4.
   localparam int NRC = 3 + 2 * W;                // where the commit trace begins
-  localparam int NRD = NRC + W + (FPU ? 1 : 0);
+  localparam int NRD = NRC + W + 1 + (FPU ? 1 : 0);
   localparam int NWR = 2 + W;
   logic [NRD-1:0][PW-1:0]  pr_ra;
   logic [NRD-1:0][63:0] pr_rd;
@@ -869,6 +886,7 @@ module rv64_ooo_core
     assign pr_ra[8:7] = {i_s2[4], i_s1[4]};
   end
   assign pr_ra[NRC +: W] = c_new;
+  assign pr_ra[NRC + W]  = sa_s1;
   rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .NW(NWR)) u_prf (
     .clk (clk), .rst_n (rst_n), .ra (pr_ra), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd)
   );
@@ -1164,11 +1182,12 @@ module rv64_ooo_core
   logic [7:0]             dw_strb, du_be;
   logic [63:0]            dw_data;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [SW+KW:0]         i_pos, s_pos;
+  logic [SW+KW:0]         i_pos, s_pos, sa_pos;
   logic [31:0]            s_ctl, m_ctl, m_im;
   /* verilator lint_on UNUSEDSIGNAL */
   assign i_pos = i_posx[1];
   assign s_pos = i_posx[2];
+  assign sa_pos = i_posx[3];
   assign s_ctl = i_ctl[3];
   assign m_ctl = i_ctl[2];
   assign m_im  = i_im[W];
@@ -1217,6 +1236,19 @@ module rv64_ooo_core
     .i_cbo        (m_ctl[31:30]),
     .i_fence      (m_ctl[29]),
     .i_sq         (i_pos[SW+KW:KW]),
+    .b_valid      (sa_v),
+    .b_i_rob      (sa_rob),
+    .b_i_op1      (pr_rd[NRC + W]),
+    .b_i_op1_ld   (sa_s1_ld),
+    .b_i_ix       (sa_ix),
+    .b_i_imm      ({{32{sa_im[31]}}, sa_im}),
+    .b_i_size     (sa_ctl[20:19]),
+    .b_i_sq       (sa_pos[SW+KW-1:KW]),
+    .iq_b_done    (sa_done),
+    .iq_b_retry   (sa_retry),
+    .iq_b_ix      (sa_aix),
+    .bs_done      (bs_done),
+    .bs_rob       (bs_rob),
     .old_v        (old_v),
     .old_rob      (old_rob),
     .iq_ag_done   (iq_ag_done),
