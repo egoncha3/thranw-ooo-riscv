@@ -131,7 +131,8 @@ c) **[board]** `sudo ./net.sh`, then `sudo ./rv64host boot -v --net rv0 --disk u
 - `A start job is running for ...` is only slowness: the limits are set to minutes. A red `FAILED`: `systemctl status <name>`, `journalctl -b -p warning`.
 
 **13. Faster than 100 MHz.** `mhz=` of `build.tcl` sets the clock; the ARM's program reads it back and tells Linux. For the default bitstream first look
-at `summary.txt`: what Vivado has left over at 100 MHz says what to try next. `mhz=110 effort=high`, and further in steps of 10. A bitstream
+at `summary.txt`: what Vivado has left over at 100 MHz says what to try next. `mhz=110 effort=high`, and further in steps of 10. Vivado's result
+for the board top on another chip (ZU7EV; `fpga/README.md` on main): 119.7 MHz with the second memory port, 126.8 without, one run each. So 110 is likely, 120 is the edge. A bitstream
 with `WARNING: timing is NOT met` may well seem to work and then calculate wrongly: not for use. Boot times shrink a little less than the clock
 grows, because the DDR4 doesn't get faster.
 

@@ -109,8 +109,7 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
   300 disk reads and comes back 300,000 clocks later; all are answered.
 - **Ubuntu 24.04 with systemd**, image of `ubuntu-disk.sh`, 512 MiB of RAM, 256 KiB L2 (out-of-order only, RTL of commit 89e2430): first boot to the login prompt in
   1.87 billion clocks, 19 s at 100 MHz. Logged in on the console: programs, perl, ping, a file of random bytes that reads back the same directly from the disk,
-  `systemctl is-system-running` says `running`, no failed units. The list after the login ran with an earlier kernel (32 s to the prompt), which
-  still made 256 old terminals. Boots ran with a check in every clock for an atomic access beside a table walk (a bug that is
+  `systemctl is-system-running` says `running`, no failed units. The boots ran with a check in every clock for an atomic access beside a table walk (a bug that is
   fixed in that commit); it never fired.
   Only in QEMU, not on our processor: ssh, `apt-get`, gcc and python3, reboot, use of the swap file.
 - **Block tests:** `tests/unit/test_board.py`, on both cores. Injected bugs: `python3 scripts/mutation_check.py -k board_`.
