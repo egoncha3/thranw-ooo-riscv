@@ -575,3 +575,65 @@ def test_ooo_corner_cases():
     run("interpreter", programs.wrap(INTERPRETER))
     missing = {what: seen[what] for what in EVENTS if seen[what] < 3}
     assert not missing, (missing, seen)
+
+
+def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
+    # The abandoned walk ends while the special access waits for it, and its translation takes the place of the
+    # special access's own one: that is the oldest of the eight in the D-TLB. If the access starts in this very
+    # cycle, a walk for it starts beside it. x22: the special access's address, x8: other pages, x9: their PTEs.
+    # The new walk's first read misses, and its next one comes when the atomic reads its data. Uncached: three
+    # levels (root[7], a table at 0x80190000, pt_l0) and two misses, the last read comes at about the time of the answer.
+    body = f"""
+        li   x11, 1
+        la   x20, pt_root
+        la   x9, pt_l0 + 2048
+        li   x8, 0x80100000
+        li   x22, {programs.alias_va("rw") + 0x18_0000 if kind == "atomic" else 0x1_C018_0000:#x}
+        li   x21, 0x80190000
+        lui  x12, 1
+        addi x23, x9, {8 * 24}
+        srli x5, x9, 12             # the tables for "uncached"
+        slli x5, x5, 10
+        ori  x5, x5, 1
+        sd   x5, 0(x21)
+        li   x5, {0x80190 << 10 | 1:#x}
+        sd   x5, 56(x20)
+        li   x5, {1 << 61 | 0x80180 << 10 | 0xCF:#x}
+        sd   x5, 1024(x9)
+        sfence.vma
+"""
+    for k in range(rounds):
+        body += f"""
+        {programs.cbo(2, 'x23')}
+        fence
+        sfence.vma
+        ld   x5, 0(x22)             # the first of eight translations
+        ld   x5, 0(x20)
+        ld   x5, 0(x21)
+        mv   x24, x8
+""" + "        ld   x5, 1024(x24)\n        add  x24, x24, x12\n" * 5 + f"""
+        addi x24, x20, 32
+        {programs.cbo(2, 'x24')}
+        {programs.cbo(2, 'x21')}
+        li   x24, 0x80118000
+        fence
+        ld   x13, 1024(x8)
+        or   x13, x13, x11
+""" + "        addi x13, x13, 0\n" * (4 + k % 13) + f"""        bnez x13, 1f
+        ld   x6, 0(x24)
+        .balign 32
+1:      {"amoadd.d x7, x11, (x22)" if kind == "atomic" else "ld   x7, 0(x22)"}
+        addi x7, x7, 1
+"""
+    return body
+
+
+@pytest.mark.parametrize("kind", ["atomic", "uncached"])
+def test_ooo_walk_evicts_special_access(kind):
+    """A special access that waited for an abandoned walk must not start in the cycle in which the walk ends:
+    an atomic got a PTE instead of its data."""
+    res = check_vs_iss(f"walk_evicts_special_{kind}",
+                       programs.wrap(_walk_evicts_special(kind), paged={
+                           "mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE | programs.MENV_PBMTE}),
+                       bp_check=True, mem_minlat=8, mem_maxlat=12)
+    assert res["ooo_seen"]["special access waits for a page walk"] >= 10, dict(res["ooo_seen"])

@@ -785,9 +785,10 @@ module rv64_ooo_lsu
   assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);
   // A walk may still be under way for a load that is gone (wrong path, interrupt). Nothing special starts
   // beside it: an atomic would read the PTE, the align stage has one place for both results, and a
-  // PTE's miss during a flush would lose the dirty line it evicts
+  // PTE's miss during a flush would lose the dirty line it evicts. Nor in the cycle in which a walk ends:
+  // its translation may evict the special access's own one, which then would walk beside itself
   assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
-                   drained && !m1_v && !m2_v && !pt_busy &&
+                   drained && !m1_v && !m2_v && !pt_busy && !pt_done &&
                    (a_amo || !a_we || sq_dv[ax]);
   assign fl_done = fl_busy && sp_done;
 
