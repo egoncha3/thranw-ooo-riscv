@@ -2250,6 +2250,93 @@ def test_irq_and_what_allows_it(kind):
     assert len(res["traps"]) > 24, "never taken before it was forbidden"
 
 
+# All interrupts but the external one to M are pending when a mode is entered that allows them: they must come in the
+# order of the specification, those for M first: MSI, MTI, SEI, SSI, STI. In S and U, both with the supervisor's
+# delegated and not
+@pytest.mark.parametrize("deleg", [0, 0x222], ids=["kept", "delegated"])
+@pytest.mark.parametrize("mode", ["M", "S", "U"])
+def test_irq_priority(mode, deleg):
+    if mode == "M" and deleg:
+        pytest.skip("delegated ones don't interrupt M (test_irq_and_what_allows_it)")
+    mpp = {"M": 0x1880, "S": 0x880, "U": 0x80}[mode]
+    body = f"""
+        csrci mstatus, 8
+        la   x9, 8f
+        csrw mtvec, x9
+        la   x9, 9f
+        csrw stvec, x9
+        li   x14, 0x2000000
+        li   x15, 0x2004000
+        li   x25, 0
+        li   x11, 0x222
+        csrs mip, x11
+        li   x13, 1
+        sw   x13, 0(x14)
+        sd   x0, 0(x15)
+        ld   x13, 0(x15)
+        fence
+        li   x11, {deleg}
+        csrw mideleg, x11
+        li   x11, 0x2AA
+        csrw mie, x11
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, {mpp}
+        csrs mstatus, x12
+        csrsi sstatus, 2
+        la   x21, 1f
+        csrw mepc, x21
+        li   x5, 5
+        mret
+1:      bne  x25, x5, 1b
+        ecall
+
+        .balign 4
+8:      csrr x29, mcause
+        bgez x29, 5f
+        addi x25, x25, 1
+        andi x29, x29, 31
+        addi x28, x29, -3
+        beqz x28, 2f
+        addi x28, x29, -7
+        beqz x28, 3f
+        li   x28, 1
+        sll  x28, x28, x29
+        csrc mip, x28
+        mret
+2:      sw   x0, 0(x14)
+        lw   x28, 0(x14)
+        mret
+3:      li   x28, -1
+        sd   x28, 0(x15)
+        ld   x28, 0(x15)
+        mret
+
+        .balign 4
+9:      csrr x29, scause                 # (its sources can't all be cleared in S: not enabled any more)
+        addi x25, x25, 1
+        andi x29, x29, 31
+        li   x28, 1
+        sll  x28, x28, x29
+        csrc sie, x28
+        sret
+
+5:      csrw mie, x0
+        csrw mip, x0
+        csrw mideleg, x0
+        la   x28, trap_handler
+        csrw mtvec, x28
+        li   x28, 0x1800
+        csrs mstatus, x28
+        la   x28, 6f
+        csrw mepc, x28
+        mret
+6:
+"""
+    res = check_vs_iss(f"irq_priority_{mode}_{deleg}", programs.wrap(body), min_irqs=5, mem_maxlat=0)
+    assert [t[0] ^ IRQ_BIT for t in res["traps"] if t[0] & IRQ_BIT] == [3, 7, 9, 1, 5], res["traps"]
+
+
 def test_irq_external_during_long_ops():
     # Interrupts constantly arriving while divides, loads and branches run
     body = "".join(f"""
