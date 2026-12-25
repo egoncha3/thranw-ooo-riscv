@@ -18,7 +18,7 @@
 
 // One answer for every PTE read that the walker waits for, wherever it is
 module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) (
-  input logic clk, rst_n, pt_req, pt_busy, m1_v, m1_ptw, m2_v, m2_ptw, a_v, a_kill, sp_busy, sp_done, sp_ld, fl_busy, a_go_sp, sp_lock,
+  input logic clk, rst_n, pt_req, pt_busy, m1_v, m1_ptw, m1_acc, m1_kill, m1_retry, m2_v, m2_ptw, a_v, a_kill, a_leave, sp_busy, sp_done, sp_ld, fl_busy, a_go_sp, sp_lock,
   input logic flush, kill, tlb_flush, dtlb_fill, itlb_fill, sq_pop, st_req, sp_we_amo, pt_tlb,
   input logic [LMQ-1:0] q_v, q_got, q_ptw,
   input logic [LMQ-1:0][MW-1:0] q_mshr,
@@ -55,8 +55,8 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   `NEVER("squash while a special access must commit", sp_lock && flush)
   `NEVER("a TLB entry written during a TLB flush", tlb_flush && (dtlb_fill || itlb_fill))
   `WAITS(w_pt, "the page-table walker", pt_busy)
-  `WAITS(w_a,  "the AGU", a_v)
-  `WAITS(w_m1, "the lookup stage", m1_v)
+  `WAITS(w_a,  "the AGU", a_v && !a_leave)   // (a new operation can follow every cycle)
+  `WAITS(w_m1, "the lookup stage", m1_v && !(m1_acc || m1_kill || m1_retry))
   `WAITS(w_st, "a committed store", st_req && !sq_pop)
 endmodule
 
