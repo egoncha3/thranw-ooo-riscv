@@ -268,7 +268,7 @@ several cores. Ours has only ever run in simulation.
   It has 8 miss registers and 64-byte lines, ours 4 and 32 bytes. Easy to try: `MSHRS` is a parameter.
 - **Slower than our own 2-wide core:** in the same table the 3-wide one takes 10% more cycles in `scatter` and 7% more in `update`. Worth a look.
 - **Not worth copying for an FPGA:** the large reorder buffer and issue queues. BOOM medium has twice our reorder buffer and three times our queue entries, and is
-  slower per cycle than our 2-wide core on all of these sets of programs, at about twice the LUTs.
+  slower per cycle than our 2-wide core on all of these sets of programs, at 1.4 times the LUTs (Vivado).
 
 ## Reproduce
 
@@ -280,4 +280,4 @@ bench/boom/run.py boom-mega,ours coremark64,bench 0,30  # simulators, programs, 
 bench/boom/report.py                                    # fills the tables of this file
 ```
 
-**Not done:** BOOM through Vivado (clock, LUTs), Linux or any large program on both, power, BOOM v4, several cores.
+**Not done:** BOOM large and mega through Vivado, medium with a harder target and retiming, Linux or any large program on both, power, BOOM v4, several cores.
