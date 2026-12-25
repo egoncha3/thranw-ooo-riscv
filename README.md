@@ -601,6 +601,10 @@ nothing in the core or in software changes. `L2_KB` sets the size (0: none), `L2
   Part of a line that isn't there: the line is fetched first.
 - **Prefetch:** a read that misses also fetches the next four lines (`L2_PF`), and the first read of a prefetched line
   the one four further on, within 4 KiB. A program that reads on finds everything there.
+  Programs that jump around only pay for this, so the cache counts: while fewer than one prefetched line in four gets
+  read (`PF_GOOD`), a miss fetches one line ahead. `membench.c` with arrays of 512 KiB, memory 30 cycles away, out of order:
+  `update` 24,055 -> 18,959 cycles, `scatter` 246,124 -> 233,648, `chase` 43,148 -> 45,698 (it lost), the others and Ubuntu's
+  user part unchanged (41.83 -> 41.80 million). One in two: `scatter` 216,968, but Ubuntu +0.3%.
 - **Limits:** a burst has to stay within a 32-byte line, and an ID can have one read in flight. Both hold for the
   core. A real device with longer bursts needs an adapter that splits them in front of it.
 
@@ -909,7 +913,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 874 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 878 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in

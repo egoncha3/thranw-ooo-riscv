@@ -27,7 +27,9 @@
 //   prefetch      a read that misses also fetches the next PREFETCH lines, and the first read
 //                 of a prefetched line the one PREFETCH further on, within 4 KiB. (A tag bit
 //                 says "prefetched, not read yet".) A read that finds its line on its way as a
-//                 prefetch takes it over. What can't start at once is forgotten
+//                 prefetch takes it over. What can't start at once is forgotten.
+//                 Programs that jump around use hardly any of these lines, and wait for them: while
+//                 fewer than one in PF_GOOD gets read (`pf_score`), a miss fetches one line, not PREFETCH
 // Can't be done now: the line is on its way in or out, no free MSHR, write-back queue full,
 // the way to replace is itself being filled, or (reads) the line is in the write queue.
 //
@@ -37,7 +39,8 @@ module rv64_l2 #(
   parameter int KB       = 256,
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
-  parameter int PREFETCH = 4                     // lines ahead (0..7; 0: none)
+  parameter int PREFETCH = 4,                    // lines ahead (0..7; 0: none)
+  parameter int PF_GOOD  = 4                     // it pays if one line in so many gets read
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -330,15 +333,18 @@ module rv64_l2 #(
   logic [26:0] line_q;                           // of the operation whose beats are under way (to ph 0)
 
   // What to prefetch (ph 2): from which line on, how many (up to the end of the 4 KiB)
-  logic        pa_first, pa_miss;                // the operation was a first use / a miss of a read
+  logic        pa_first, pa_miss, pa_fetch;      // the operation was a first use / a miss of a read / of a prefetch
   logic [6:0]  pa_at, pa_max;
   logic [2:0]  pa_n;
+  logic [7:0]  pf_score;                         // +PF_GOOD for a prefetched line read, -1 for each one fetched
+  logic [2:0]  pf_ahead;                         // lines after a miss
+  assign pf_ahead = (PREFETCH > 1 && !pf_score[7]) ? 3'd1 : 3'(PREFETCH);
   always_comb begin
     pa_at  = line_q[6:0] + (pa_first ? 7'(PREFETCH) : 7'd1);
     pa_max = 7'd127 - line_q[6:0];              // lines after this one
     pa_n   = 3'd0;
     if (pa_first)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 3'd1 : 3'd0;
-    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 3'(PREFETCH) : pa_max[2:0];
+    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(pf_ahead)) ? pf_ahead : pa_max[2:0];
     if (PREFETCH == 0) pa_n = 3'd0;
   end
 
@@ -492,7 +498,7 @@ module rv64_l2 #(
       b_last_q <= 1'b0;
       way_q    <= '0;
       b_read_q <= 1'b0;  b_evict_q <= 1'b0;  b_write_q <= 1'b0;
-      pa_first <= 1'b0;  pa_miss <= 1'b0;
+      pa_first <= 1'b0;  pa_miss <= 1'b0;  pa_fetch <= 1'b0;  pf_score <= 8'd255;
       t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_pf <= 1'b0;  t_tree <= '0;
       wr_v     <= 1'b0;  wr_way <= '0;  wr_addr <= '0;  wr_be <= '0;  wr_data <= '0;
       rq_n     <= '0;  rq_v <= '0;  rq_w <= '0;
@@ -540,6 +546,9 @@ module rv64_l2 #(
       if (dec) begin
         way_q <= use_w;  b_read_q <= go_read;  b_evict_q <= go_evict;  b_write_q <= go_write;
       end
+      if (pa_first) pf_score <= (pf_score > 8'd255 - 8'(PF_GOOD)) ? 8'd255 : pf_score + 8'(PF_GOOD);
+      else if (pa_fetch && pf_score != 8'd0) pf_score <= pf_score - 8'd1;
+      pa_fetch <= go_miss && op_kind == FETCH;
       pa_first <= first_use;
       pa_miss  <= go_miss && op_kind == READ;
       t_tag   <= go_miss || go_write || first_use;   // (a prefetched line isn't dirty before its first use)

@@ -67,7 +67,7 @@ Verilator comes first on `PATH`.
   In Vivado 127.8 MHz against 132.3 two wide (-3.4%) and 8% more LUTs. That was commit c50cd8d; the fetch and queue changes
   after it cost no cycles but haven't been in Vivado.
 - Second memory port for store addresses (`docs/ooo.md`): Ubuntu's user part 42.93 -> 41.83 million cycles. Not in Vivado yet.
-- 874 injected bugs in the merged tree; a full run on it is still to do.
+- 878 injected bugs in the merged tree; a full run on it is still to do.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
