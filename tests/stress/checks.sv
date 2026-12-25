@@ -93,7 +93,7 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   for (genvar g = 0; g < MSHRS; g++) begin : g_m
     `WAITS(w_m, "a refill", m_v[g])
   end
-  `WAITS(w_sp, "a special operation", state != 3'd0 || sp_req)
+  `WAITS(w_sp, "a special operation", (state != 3'd0 || sp_req) && state != 3'd7)   // (7: done, and the next can follow at once)
 endmodule
 
 module chk_icache #(parameter int MSHRS = 4, WAYS = 4) (
