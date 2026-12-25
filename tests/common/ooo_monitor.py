@@ -49,7 +49,7 @@ EVENTS = [
     "early read found by the first port", "early read in lookup found by the first port", "store address through the first port",
     "first port: store address finds its data there", "first port: store address before its data",
     "first port: store address and data in one cycle", "first port: store address while a load stays in lookup",
-    "first port: ... for the same doubleword",
+    "first port: ... for the same doubleword", "first port: an older load has read the same bytes",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
 WIDE_EVENTS = [                        # with three instructions per cycle
@@ -176,6 +176,9 @@ async def monitor(dut, seen: Counter) -> None:
                 hits.append(i(lsu.m1_rob))
                 seen["early read in lookup found by the first port"] += 1
             early |= set(hits)
+            seen["first port: an older load has read the same bytes"] += any(
+                i(lsu.lt_v) >> k & 1 and a == pa and m & be and idx.get(k, 999) < age
+                for k, (a, m) in enumerate(zip(fields(i(lsu.lt_addr), 29, n_rob), fields(i(lsu.lt_be), 8, n_rob))))
             ax = i(lsu.ax)
             seen["store address through the first port"] += 1
             seen["first port: store address finds its data there"] += i(lsu.sq_dv) >> ax & 1

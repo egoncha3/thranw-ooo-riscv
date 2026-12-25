@@ -383,6 +383,7 @@ def test_ooo_first_port_store_and_its_data():
     seen = check_vs_iss("order_first_port_data", programs.wrap(_order(_FIRST_PORT_DATA), paged={"mode": "S", "pages": "4k"}),
                         bp_check=True, mem_maxlat=0)["ooo_seen"]
     assert seen["early read found by the first port"] >= 4, seen
+    assert seen["first port: an older load has read the same bytes"] >= 4, seen
     assert seen["first port: store address before its data"] >= 3, seen
     assert seen["first port: store address and data in one cycle"] >= 2, seen
 
