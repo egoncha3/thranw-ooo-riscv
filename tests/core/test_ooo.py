@@ -476,9 +476,15 @@ def test_ooo_walk_beside_special_access(kind):
 def _walk_beside_flush(rounds: int = 24) -> str:
     # The same with FENCE.I, which writes the D$ back set by set. The walk's last read misses in a set
     # that is full of dirty lines and not written back yet: the line it evicts must not get lost.
+    # The root's entry 7 leads where entry 2 does, but nothing else goes through it: so the walker
+    # doesn't remember the way, and the walk is three reads long. It is the last of its line to arrive:
+    # else the last read misses before the D$ starts to look for dirty lines.
     body = """
         li   x11, 1
         la   x20, pt_root
+        ld   x5, 16(x20)
+        sd   x5, 56(x20)
+        addi x23, x20, 32
         la   x9, pt_l0 + 2048
         li   x5, 4095
         add  x21, x19, x5
@@ -491,7 +497,7 @@ def _walk_beside_flush(rounds: int = 24) -> str:
     for k in range(rounds):
         body += f"""
         sfence.vma
-        li   x8, {0x8010_0000 + 4096 * 4 * k:#x}
+        li   x8, {0x1_C010_0000 + 4096 * 4 * k:#x}
         addi x24, x9, {32 * k}
         addi x22, x21, {32 * k}
         ld   x5, 0(x24)
@@ -501,8 +507,8 @@ def _walk_beside_flush(rounds: int = 24) -> str:
         add  x22, x22, x18
 """ * 6 + f"""
         ld   x5, 0(x31)             # (after the stores' own walks, and before the root leaves the D$)
-        ld   x5, 0(x20)
-        {programs.cbo(2, 'x20')}
+        ld   x5, 0(x23)
+        {programs.cbo(2, 'x23')}
         fence
         ld   x13, 0(x31)
         or   x13, x13, x11

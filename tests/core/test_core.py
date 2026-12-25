@@ -1041,6 +1041,19 @@ func:   li   x8, 42
         csrr  x5, mstatus
     """,
 }
+# The same with the branch in lane 1 at its first visit after the patch, the only one with the stale entry: an odd number
+# of instructions before it, behind a CSR read that lets the buffer fill
+DIRECTED["fence_i_selfmod_straddle_lane1"] = DIRECTED["fence_i_selfmod_straddle"].replace("""
+        .option rvc
+        c.nop                   # parcel 2
+""", """
+        nop
+        .option rvc
+        c.nop
+        c.nop
+        c.nop                   # parcel 2 of the next block
+""").replace("li   x5, 16\n        j    5b", "li   x5, 16\n        j    4b")
+assert DIRECTED["fence_i_selfmod_straddle_lane1"].count("j    4b") == 2
 
 
 @pytest.mark.parametrize("name", list(DIRECTED))
@@ -1276,6 +1289,9 @@ PAGED_DIRECTED = {
         add  x24, x24, x5
         sd   x11, 0(x10)
         addi x14, x13, 1234         # (any address in the page)
+        sd   x14, 24(x20)
+        li   x14, 0
+        ld   x14, 24(x20)           # (the address is only just there)
         sfence.vma x14
         ld   x5, 16(x13)            # its own again
         slli x24, x24, 1

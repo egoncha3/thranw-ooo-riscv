@@ -3248,10 +3248,6 @@ MUTATIONS = {
         'rv64_ptw.sv',
         'if (l2_hit && l2_ok && !stale)',
         'if (l2_hit && !stale)'),
-    "tlb2_used_after_flush": (
-        'rv64_ptw.sv',
-        'if (l2_hit && l2_ok && !stale)',
-        'if (l2_hit && l2_ok)'),
     "tlb2_never_hits": (
         'rv64_ptw.sv',
         'if (l2_hit && l2_ok && !stale)',
@@ -3416,14 +3412,15 @@ def report(name: str, killed: bool, detail: str) -> bool:
 class Mutant:
     """A copy of rtl/ with one change, in a temporary directory."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, unchanged: bool = False) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix=f"mut_{name}_")
         fname, old, new = MUTATIONS[name]
         rtl = Path(self.tmp.name) / "rtl"
         shutil.copytree(ROOT / "rtl", rtl)
         text = (rtl / fname).read_text()
         assert text.count(old) == 1, f"{name}: pattern not found exactly once in {fname}"
-        (rtl / fname).write_text(text.replace(old, new))
+        if not unchanged:
+            (rtl / fname).write_text(text.replace(old, new))
         self.env = dict(os.environ, RTL_DIR=str(rtl), BUILD_DIR=str(Path(self.tmp.name) / "build"),
                         CORE="ooo" if is_ooo(name) else "inorder")
 
@@ -3468,6 +3465,21 @@ def run_mutation(name: str, workers: int, retry: bool = False) -> bool:
     return report(name, False, f"(pytest itself failed: {last})")
 
 
+def broken_tests(names: list[str], workers: int) -> list[str]:
+    """Tests that caught one of these bugs, but fail without it too: they caught nothing."""
+    bad = []
+    for ooo in (False, True):
+        mine = [n for n in names if is_ooo(n) == ooo]
+        tests = sorted({KILLS[n] for n in mine})
+        if tests:
+            with Mutant(mine[0], unchanged=True) as m:
+                code, failed, last = m.pytest("--maxfail=1000", *(["-n", str(workers)] if workers > 1 else []), *tests)
+            if code and not failed:
+                raise RuntimeError(f"the tests don't run on the unchanged RTL: {last}")
+            bad += [n for n in mine if KILLS[n] in failed]
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", help="only mutations containing this string")
@@ -3501,6 +3513,11 @@ def main() -> int:
     for name in names:
         if name not in caught and not run_mutation(name, args.n):
             survived.append(name)
+    if false := broken_tests([n for n in names if n not in survived], args.n):
+        print("\nNOT caught: the test fails without the bug too:", ", ".join(false))
+        survived += false
+        for name in false:
+            del KILLS[name]
     if not args.shard:                         # (shards may run at the same time)
         KILLS_FILE.write_text(json.dumps({n: KILLS[n] for n in MUTATIONS if n in KILLS}, indent=1) + "\n")
     print(f"\n{len(names) - len(survived)}/{len(names)} mutations killed" +

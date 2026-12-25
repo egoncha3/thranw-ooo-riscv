@@ -405,7 +405,6 @@ module rv64_decoder
           else if (funct7 == 7'b0001001 && inst[11:7] == 5'd0) begin   // sfence.vma
             sfence   = 1'b1;
             uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)
-            uses_rs1 = 1'b1;
             uses_rs2 = 1'b1;
           end else illegal = 1'b1;
         end else if (funct3 == 3'b100) begin
