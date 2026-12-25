@@ -31,7 +31,7 @@ RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
       rtl/rv64_tlb.sv rtl/rv64_pte_perm.sv rtl/rv64_ptw.sv rtl/rv64_fetch.sv rtl/rv64_biu.sv \
       rtl/rv64_fpu_pkg.sv rtl/rv64_fpu_unpack.sv rtl/rv64_fpu_round.sv rtl/rv64_fpu.sv \
       rtl/rv64_fdivsqrt.sv rtl/rv64_fpipe.sv \
-      rtl/rv64_ooo_rename.sv rtl/rv64_ooo_prf.sv rtl/rv64_ooo_iq.sv rtl/rv64_ooo_lsu.sv \
+      rtl/rv64_ooo_table.sv rtl/rv64_ooo_rename.sv rtl/rv64_ooo_prf.sv rtl/rv64_ooo_iq.sv rtl/rv64_ooo_lsu.sv \
       rtl/rv64_ooo_core.sv \
       rtl/rv64_core.sv rtl/rv64_clint.sv rtl/rv64_axi_regs.sv rtl/rv64_axi_xbar.sv rtl/rv64_uart.sv rtl/rv64_plic.sv \
       rtl/rv64_axi_merge.sv rtl/rv64_l2.sv \

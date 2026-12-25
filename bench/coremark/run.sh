@@ -7,7 +7,7 @@
 # simulators (built here if missing: remove build/linux/sim_* after a change to rtl/).
 set -euo pipefail
 cd "$(dirname "$0")/../.."; root=$PWD; w=$root/build/coremark; mkdir -p "$w"
-cores=${*:-inorder ooo}; iterations=${ITERATIONS:-64}; pre=${RISCV_PREFIX:-riscv64-unknown-elf-}
+cores=${*:-inorder ooo}; iterations=${ITERATIONS:-80}; pre=${RISCV_PREFIX:-riscv64-unknown-elf-}
 flags="-O3 -funroll-loops -finline-functions --param max-inline-insns-auto=20 -falign-functions=8 -falign-jumps=8 -falign-loops=8"
 [ -d "$w/coremark" ] || git clone -q --depth 1 https://github.com/eembc/coremark "$w/coremark"
 sims=${LINUX_BUILD:-build/linux}

@@ -14,11 +14,12 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 
 import programs  # noqa: E402
 import sim  # noqa: E402
-from ooo_monitor import EVENTS  # noqa: E402
+from ooo_monitor import EVENTS, WIDE_EVENTS  # noqa: E402
 from test_core import (DIRECTED, INTERPRETER, SIG_X24, UNMODELLED, check_vs_iss, cycles_of,  # noqa: E402
                        no_l2, slope, squashed_walk, timed)
 
 pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only (CORE=ooo)")
+wide = pytest.mark.skipif(sim.WIDTH < 3, reason="needs three instructions per cycle (WIDTH)")
 rob32 = pytest.mark.skipif(sim.ROB < 32, reason="needs a window of 32 instructions (ROB)")
 
 
@@ -28,14 +29,36 @@ def test_ooo_ipc():
     assert slope("ooo_dep", "    add x1, x1, x2\n") == 1.0
     assert slope("ooo_mul_dep", "    mul x1, x1, x2\n") == 2.0
     assert slope("ooo_ld_dep", "    andi x5, x5, 0\n    add x5, x5, x31\n    lw x5, 0(x5)\n") == 4.0
-    # ... and two per cycle otherwise, whatever the pairing
-    assert slope("ooo_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == 1.0
+    # ... and two and more per cycle otherwise, whatever the pairing
+    assert slope("ooo_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == pytest.approx(2 / sim.WIDTH, abs=0.05)
     assert slope("ooo_mul_alu", "    mul x1, x3, x2\n    add x2, x13, x14\n") == 1.0
     assert slope("ooo_ld_alu", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 1.0
     assert slope("ooo_br_alu", "    bne x0, x0, .+4\n    add x2, x11, x12\n") == 1.0
     # an in-order pipe can't start the second chain during the first one's stalls
-    assert slope("ooo_two_chains", "    lw x1, 0(x31)\n    add x1, x1, x1\n    add x1, x1, x1\n"
-                                   "    lw x2, 0(x31)\n    add x2, x2, x2\n    add x2, x2, x2\n") == 3.0
+    # (a window of 16 instructions, less than three rounds, isn't quite enough for three per cycle)
+    chains = slope("ooo_two_chains", "    lw x1, 0(x31)\n    add x1, x1, x1\n    add x1, x1, x1\n"
+                                     "    lw x2, 0(x31)\n    add x2, x2, x2\n    add x2, x2, x2\n")
+    assert chains == 6 / sim.WIDTH if sim.ROB >= 32 else chains <= 3.0
+
+
+@wide
+def test_ooo_three_wide_ipc():
+    # Three per cycle on independent code, with any one of them a load, store, branch or MUL
+    three = lambda name, one: slope(f"ooo_three_{name}", f"    {one}\n    add x2, x13, x14\n    add x3, x15, x16\n")  # noqa: E731
+    assert three("alu", "add x1, x11, x12") == 1.0
+    assert three("load", "lw x1, 0(x31)") == 1.0
+    assert three("store", "sw x11, 0(x31)") == 1.0
+    assert three("branch", "bne x0, x0, .+4") == 1.0
+    assert three("mul", "mul x1, x11, x12") == 1.0
+    # results go straight to instructions decoded with them: the three-long chain takes three cycles,
+    # and three such chains run side by side
+    chain = lambda r: f"    add x{r}, x{r}, x{r}\n" * 3  # noqa: E731
+    assert slope("ooo_three_chain", chain(1)) == 3.0
+    assert slope("ooo_three_chains", chain(1) + chain(2) + chain(3)) == 3.0
+    # one memory port, one branch port, one multiplier
+    assert slope("ooo_two_loads", "    lw x1, 0(x31)\n    lw x2, 4(x31)\n    add x3, x15, x16\n") == 2.0
+    assert slope("ooo_two_branches", "    bne x0, x0, .+4\n    bne x0, x0, .+4\n    add x3, x15, x16\n") == 2.0
+    assert slope("ooo_two_muls", "    mul x1, x11, x12\n    mul x2, x11, x12\n    add x3, x15, x16\n") == 2.0
 
 
 @rob32
@@ -338,6 +361,46 @@ def test_ooo_two_mispredicts_in_a_row():
     assert res["ooo_seen"]["older branch in EX behind a mispredict"] >= 4, res["ooo_seen"]
 
 
+# Groups of three in every position of the ROB, with everything that rename, dispatch and
+# commit handle per slot: chains inside the group, one register written three times, three
+# stores, a second branch, a slow head behind which finished ones pile up
+_GROUPS = """
+        divu x5, x6, x7
+        add  x8, x9, x10
+        add  x8, x8, x11
+        add  x8, x8, x8
+        add  x9, x8, x10
+        sub  x10, x8, x9
+        xor  x11, x9, x10
+        sd   x8, 0(x31)
+        sd   x9, 8(x31)
+        sd   x10, 16(x31)
+        sw   x9, 24(x31)
+        sb   x8, 28(x31)
+        ld   x12, 8(x31)
+        beq  x0, x5, 1f
+        beq  x5, x5, 1f
+        addi x9, x9, 99
+1:      addi x8, x12, 1
+        addi x8, x8, 1
+        addi x8, x11, 1
+        bne  x0, x0, 2f
+2:      addi x13, x13, 1
+        addi x14, x13, 1
+""" + "    .option push\n    .option norvc\n" + "    addi x15, x15, 3\n" * 3 + "    .option pop\n"
+
+
+@wide
+def test_ooo_groups_of_three():
+    code = "    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n" + (_GROUPS + "    nop\n") * 12
+    res = check_vs_iss("groups_of_three", programs.wrap(code), bp_check=True)
+    seen = res["ooo_seen"]
+    for what in ("three dispatched", "three committed", "three stores committed", "second branch waits for the next cycle",
+                 "third instruction needs the first's result", "third instruction needs the second's result",
+                 "third writes the register the first two write"):
+        assert seen[what] >= 4, (what, seen)
+
+
 # ------------------------------------------------- wrong paths and recovery
 # A branch on the result of three slow divides: about 100 cycles during which
 # the wrong path runs. {wp} is that path (at most one ROB full).
@@ -573,7 +636,9 @@ def test_ooo_corner_cases():
     run("selfmod", programs.wrap((start + DIRECTED["fence_i_selfmod_lane1"]) * 4))
     # jumps whose target depends on the path
     run("interpreter", programs.wrap(INTERPRETER))
-    missing = {what: seen[what] for what in EVENTS if seen[what] < 3}
+    if sim.WIDTH == 3:
+        run("groups", programs.wrap("    li x6, 1000\n    li x7, 3\n" + (_GROUPS + "    nop\n") * 6))
+    missing = {what: seen[what] for what in EVENTS + WIDE_EVENTS * (sim.WIDTH == 3) if seen[what] < 3}
     assert not missing, (missing, seen)
 
 

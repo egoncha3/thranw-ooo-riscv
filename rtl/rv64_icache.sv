@@ -6,9 +6,9 @@
 // page offset), the tag compare uses the physical address. Without an MMU,
 // or with translation off, both are the same address.
 //
-// Lookup is combinational and returns one aligned 8-byte fetch block. Each
-// way is a doubleword-wide array (one row per {set, block}), so the arrays
-// map to distributed RAM.
+// Lookup is combinational and returns one aligned fetch block of FB bytes (8 or 16). Each
+// way is a doubleword-wide array (one row per {set, doubleword}), or two of them for even and
+// odd doublewords, so the arrays map to distributed RAM.
 //
 // On a miss while `fetch_req` is high, the cache refills the line with a
 // 4-beat burst; beats are written as they arrive, and a block can be fetched
@@ -31,6 +31,7 @@ module rv64_icache #(
   parameter int WAYS     = 4,                    // 2 or 4
   parameter int MSHRS    = 4,                    // refills in flight (2..4)
   parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)
+  parameter int FB       = 8,                    // bytes per lookup: 8 or 16
   parameter int MW       = $clog2(MSHRS)         // (derived)
 )(
   input  logic         clk,
@@ -42,7 +43,7 @@ module rv64_icache #(
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic         fetch_req,
   output logic         hit,
-  output logic [63:0]  blk,                    // the 8-byte block at paddr[31:3]
+  output logic [8*FB-1:0] blk,                 // the aligned block that holds paddr
 
   input  logic         invalidate,
   output logic         inv_busy,
@@ -83,7 +84,7 @@ module rv64_icache #(
   logic [26:0]           f_line;                 // the refill whose beat arrives
   logic [WAYS-1:0]       f_way;
   logic [WAYS-1:0]       h, v, pf_h, pf_vl, sel;
-  logic [WAYS-1:0][63:0] d;
+  logic [WAYS*8*FB-1:0]  d;
   assign line   = paddr[31:5];
   assign idx    = vidx[IW+4:5];
   assign pf_idx = pf_line[IW-1:0];
@@ -96,28 +97,37 @@ module rv64_icache #(
 
   for (genvar w = 0; w < WAYS; w++) begin : g_way
     logic [TW-1:0]   tag [SETS];
-    logic [63:0]     dat [4*SETS];
     logic [SETS-1:0] valid;
-    initial begin
-      for (int i = 0; i < SETS; i++)     tag[i] = '0;
-      for (int i = 0; i < 4 * SETS; i++) dat[i] = '0;
-    end
+    initial for (int i = 0; i < SETS; i++) tag[i] = '0;
     assign v[w]     = valid[idx];
     assign h[w]     = valid[idx] && (tag[idx] == line[26:IW]);
-    assign d[w]     = dat[{idx, vidx[4:3]}];
     assign pf_vl[w] = valid[pf_idx];
     assign pf_h[w]  = valid[pf_idx] && (tag[pf_idx] == pf_line[26:IW]);
 
     always_ff @(posedge clk) begin               // no reset: distributed RAM
       if (bus_rvalid && f_way[w]) begin
-        dat[{f_idx, bus_rbeat}] <= bus_rdata;
-        tag[f_idx]              <= f_line[26:IW];
+        tag[f_idx] <= f_line[26:IW];
       end
     end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n)                           valid <= '0;
       else if (inv_pending && m_v == '0)    valid <= '0;
       else if (bus_rvalid && f_way[w])      valid[f_idx] <= (bus_rbeat == 2'd3);
+    end
+
+    if (FB == 8) begin : g_one
+      logic [63:0] dat [4*SETS];
+      initial for (int i = 0; i < 4 * SETS; i++) dat[i] = '0;
+      always_ff @(posedge clk) if (bus_rvalid && f_way[w]) dat[{f_idx, bus_rbeat}] <= bus_rdata;
+      assign d[64*w +: 64] = dat[{idx, vidx[4:3]}];
+    end else begin : g_two
+      for (genvar b = 0; b < 2; b++) begin : g_bank
+        logic [63:0] dat [2*SETS];
+        initial for (int i = 0; i < 2 * SETS; i++) dat[i] = '0;
+        always_ff @(posedge clk)
+          if (bus_rvalid && f_way[w] && bus_rbeat[0] == 1'(b)) dat[{f_idx, bus_rbeat[1]}] <= bus_rdata;
+        assign d[64*(2*w+b) +: 64] = dat[{idx, vidx[4]}];
+      end
     end
   end
 
@@ -127,7 +137,8 @@ module rv64_icache #(
     logic [3:0] got;
     assign got         = m_got[g];
     assign m_hit[g]    = m_v[g] && (m_line[g] == line);
-    assign m_early[g]  = m_hit[g] && got[vidx[4:3]];
+    // (beats come in order: with the odd doubleword of 16 bytes the even one is there, too)
+    assign m_early[g]  = m_hit[g] && got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}];
     assign m_same[g]   = m_v[g] && (m_line[g][IW-1:0] == idx);
     assign pf_mh[g]    = m_v[g] && (m_line[g] == pf_line);
     assign pf_same[g]  = m_v[g] && (m_line[g][IW-1:0] == pf_idx);
@@ -139,8 +150,8 @@ module rv64_icache #(
   always_comb begin
     sel = h;
     for (int k = 0; k < MSHRS; k++) if (m_hit[k]) sel = sel | m_way[k];
-    blk = 64'b0;
-    for (int w = 0; w < WAYS; w++) if (sel[w]) blk = blk | d[w];
+    blk = '0;
+    for (int w = 0; w < WAYS; w++) if (sel[w]) blk = blk | d[8*FB*w +: 8*FB];
   end
   assign inv_busy = inv_pending || invalidate;
   assign hit      = (h != '0 || m_early != '0);

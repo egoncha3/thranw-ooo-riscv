@@ -31,16 +31,19 @@ MUTATIONS = {
     # ------------------------------------------------------ out-of-order core
     "ooo_decode_second_slot_lost": (
         "rv64_ooo_core.sv",
-        "if (q_free0) q_all[0] <= q_free1 ? n_all[0] : q_all[1];",
-        "if (q_free0) q_all[0] <= n_all[0];"),
+        "begin st_v[i] = q_valid[i+k]; st_all[i] = q_all[i+k]; end",
+        "begin st_v[i] = q_valid[i+k]; st_all[i] = q_all[i]; end",
+    ),
     "ooo_decode_survives_redirect": (
         "rv64_ooo_core.sv",
-        "    else if (redirect) q_valid <= 2'b00;\n",
-        ""),
+        "    else if (redirect) q_valid <= '0;\n",
+        "",
+    ),
     "ooo_decode_takes_twice": (
         "rv64_ooo_core.sv",
-        "(q_free0 || q_free1) ? {1'b0, n_valid[0]} : 2'd0;",
-        "2'd0;"),
+        "assign pop = (n_off > 2'(W) - n_stay) ? 2'(W) - n_stay : n_off;",
+        "assign pop = (n_off > 2'(W) - n_stay) ? 2'd0 : n_off;",
+    ),
     "ooo_decode_marker_in_slot1_ignored": (
         "rv64_ooo_core.sv",
         "|| q_refetch[g] || (q_fault[g] != 2'd0);",
@@ -67,12 +70,14 @@ MUTATIONS = {
         "if (x0_wr) "),
     "ooo_iq_slot1_not_after_slot0": (
         "rv64_ooo_iq.sv",
-        "older[g] <= v | take[0];",
-        "older[g] <= v;"),
+        "assign there[k] = there[k-1] | take[k-1];",
+        "assign there[k] = v;",
+    ),
     "ooo_iq_age_of_former_entry": (
         "rv64_ooo_iq.sv",
-        "older[g] <= older[g] & ~(take[0] | take[1]);",
-        "older[g] <= older[g] & ~take[0];"),
+        "older[g] & ~(there[W-1] & ~v) & ~take[W-1];",
+        "older[g] & ~take[0];",
+    ),
     "ooo_iq_load_in_lookup_forgotten": (
         "rv64_ooo_iq.sv",
         "assign n1[g]    = ln_go ? (ln_tag == s1[g]) : (l1[g] && ln_hold);",
@@ -118,39 +123,45 @@ MUTATIONS = {
         "assign nx_dw   = pt_req ? pt_addr[31:3] : pa[31:3];",
         "assign nx_dw   = pa[31:3];"),
     "ooo_ren_slot1_rs1_stale": (
-        'rv64_ooo_rename.sv',
-        "assign rs1_p[1] = dep1 ? new0 : PW'(rat_r[rs1[1]]);",
-        "assign rs1_p[1] = PW'(rat_r[rs1[1]]);"),
+        "rv64_ooo_rename.sv",
+        "begin rs1_p[i] = got[j]; d1 = 1'b1; end",
+        "d1 = 1'b1;",
+    ),
     "ooo_ren_slot1_rs2_stale": (
-        'rv64_ooo_rename.sv',
-        "assign rs2_p[1] = dep2 ? new0 : PW'(rat_r[rs2[1]]);",
-        "assign rs2_p[1] = PW'(rat_r[rs2[1]]);"),
+        "rv64_ooo_rename.sv",
+        "begin rs2_p[i] = got[j]; d2 = 1'b1; end",
+        "d2 = 1'b1;",
+    ),
     "ooo_ren_slot1_old_stale": (
-        'rv64_ooo_rename.sv',
-        "assign old_p[1] = depd ? new0 : PW'(rat_r[rd[1]]);",
-        "assign old_p[1] = PW'(rat_r[rd[1]]);"),
+        "rv64_ooo_rename.sv",
+        "        if (rd_we[j] && rd[j] == ad) old_p[i] = got[j];\n",
+        "",
+    ),
     "ooo_ren_ck_includes_slot1": (
-        'rv64_ooo_rename.sv',
-        'ck_rat[ck_id]  <= ck_slot ? rat2  : rat1;',
-        'ck_rat[ck_id]  <= rat2;'),
+        "rv64_ooo_rename.sv",
+        "    ck_rat_n  = rat_n[0];\n",
+        "    ck_rat_n  = rat_n[1];\n",
+    ),
     "ooo_ren_ck_head_includes_slot1": (
-        'rv64_ooo_rename.sv',
-        'ck_head[ck_id] <= ck_slot ? head2 : head1;',
-        'ck_head[ck_id] <= head2;'),
+        "rv64_ooo_rename.sv",
+        "    ck_head_n = head_n[0];\n",
+        "    ck_head_n = head_n[1];\n",
+    ),
     "ooo_ren_ck_misses_slot1": (
-        'rv64_ooo_rename.sv',
-        'ck_rat[ck_id]  <= ck_slot ? rat2  : rat1;',
-        'ck_rat[ck_id]  <= rat1;'),
+        "rv64_ooo_rename.sv",
+        "begin ck_rat_n = rat_n[i]; ck_head_n = head_n[i]; end",
+        "begin ck_rat_n = rat_n[i-1]; ck_head_n = head_n[i]; end",
+    ),
     "ooo_ren_commit_order": (
-        'rv64_ooo_rename.sv',
-        "      if (c_we[0] && c_rd[0] == AW'(i)) arat_n[i] = c_new[0];\n"
-        "      if (c_we[1] && c_rd[1] == AW'(i)) arat_n[i] = c_new[1];",
-        "      if (c_we[1] && c_rd[1] == AW'(i)) arat_n[i] = c_new[1];\n"
-        "      if (c_we[0] && c_rd[0] == AW'(i)) arat_n[i] = c_new[0];"),
+        "rv64_ooo_rename.sv",
+        "    for (int k = 0; k < W; k++)\n      for (int i = 0; i < NA; i++) if (c_we[k]",
+        "    for (int k = W - 1; k >= 0; k--)\n      for (int i = 0; i < NA; i++) if (c_we[k]",
+    ),
     "ooo_ren_frees_new_register": (
-        'rv64_ooo_rename.sv',
-        'ring[i] <= c_old[0];',
-        'ring[i] <= c_new[0];'),
+        "rv64_ooo_rename.sv",
+        "ring[i] <= c_old[k];",
+        "ring[i] <= c_new[k];",
+    ),
     "ooo_ren_flush_leaks_registers": (
         'rv64_ooo_rename.sv',
         '        head <= chead;',
@@ -196,41 +207,48 @@ MUTATIONS = {
         "!(kdiv[g] && p0_wait[0]) && ",
         ""),
     "ooo_iq_two_go_to_one_slot": (
-        'rv64_ooo_iq.sv',
-        "else if (space == 2'd1) begin f1 = EW'(i); space = 2'd2; end",
-        "else if (space == 2'd1) begin f1 = f0; space = 2'd2; end"),
+        "rv64_ooo_iq.sv",
+        "assign fr[2][i] = !v[i] && nf[LV][i][1] && !nf[LV][i][2];",
+        "assign fr[2][i] = !v[i] && nf[LV][i][0] && !nf[LV][i][2];",
+    ),
     "ooo_dispatch_misses_wakeup": (
         'rv64_ooo_core.sv',
         "assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) &&",
         'assign d_r1[g] = prdy[d_s1[g]] &&'),
     "ooo_dispatch_slot1_dep_ready": (
-        'rv64_ooo_core.sv',
-        '!(g == 1 && dep[1])',
-        "1'b1"),
+        "rv64_ooo_core.sv",
+        "m1 != '0) && !dp[0]",
+        "m1 != '0)",
+    ),
     "ooo_ready_not_cleared": (
         'rv64_ooo_core.sv',
         "prdy[d_new[s]] <= 1'b0;",
         'prdy[d_new[s]] <= prdy[d_new[s]];'),
     "ooo_rob_overflows": (
-        'rv64_ooo_core.sv',
-        "!sy_v && (rob_free != '0) &&",
-        '!sy_v &&'),
+        "rv64_ooo_core.sv",
+        "assign ok = (rob_free > (RW+1)'(g)) &&",
+        "assign ok = (rob_free > (RW+1)'(g) || g == 0) &&",
+    ),
     "ooo_rob_overflows_slot1": (
-        'rv64_ooo_core.sv',
-        "(rob_free >= (RW+1)'(2)) &&",
-        "1'b1 &&"),
+        "rv64_ooo_core.sv",
+        "assign ok = (rob_free > (RW+1)'(g)) &&",
+        "assign ok = (rob_free > (RW+1)'(g > 1 ? 1 : g)) &&",
+    ),
     "ooo_sq_overflows": (
-        'rv64_ooo_core.sv',
-        "(!d_st[0]   || sq_free != '0) &&",
-        "1'b1 &&"),
+        "rv64_ooo_core.sv",
+        "sq_free >= (SW+1)'(u_st[g])",
+        "1'b1",
+    ),
     "ooo_checkpoints_overflow": (
-        'rv64_ooo_core.sv',
-        '(!d_cf[0]   || ck_free_v);',
-        "1'b1;"),
+        "rv64_ooo_core.sv",
+        "(ck_free_v && !u_cf2[g])",
+        "!u_cf2[g]",
+    ),
     "ooo_two_branches_one_checkpoint": (
-        'rv64_ooo_core.sv',
-        '!(d_cf[0] && d_cf[1]) &&',
-        "1'b1 &&"),
+        "rv64_ooo_core.sv",
+        "(ck_free_v && !u_cf2[g])",
+        "ck_free_v",
+    ),
     "ooo_checkpoint_leaks_resolved": (
         'rv64_ooo_core.sv',
         "if (y0_v) ck_v[y0_rck] <= 1'b0;",
@@ -240,9 +258,10 @@ MUTATIONS = {
         'ck_v <= ck_v & ~ck_young;',
         'ck_v <= ck_v;'),
     "ooo_dispatch_past_system": (
-        'rv64_ooo_core.sv',
-        '!sy_v && (rob_free',
-        "1'b1 && (rob_free"),
+        "rv64_ooo_core.sv",
+        "assign room[g]  = q_valid[g] && !sy_v && ok;",
+        "assign room[g]  = q_valid[g] && ok;",
+    ),
     "ooo_system_survives_squash": (
         'rv64_ooo_core.sv',
         'else if (flush || kill || sy_commit) begin',
@@ -268,9 +287,10 @@ MUTATIONS = {
         'lsu_exc && (!ex_v || ag_age < ex_age)',
         'lsu_exc && !ex_v'),
     "ooo_commits_faulting_slot1": (
-        'rv64_ooo_core.sv',
-        '!(ex_v && ex_rob == h1) &&',
-        "1'b1 &&"),
+        "rv64_ooo_core.sv",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n && g == 0) && !rb_rp[n];",
+    ),
     "ooo_irq_splits_special": (
         'rv64_ooo_core.sv',
         'head_valid && !sp_lock && !fa_pend &&',
@@ -284,13 +304,15 @@ MUTATIONS = {
         'q_pt[s] && !d_cf[s] && !d_sys[s];',
         "1'b0;"),
     "ooo_false_jump_slot1_ignored": (
-        'rv64_ooo_core.sv',
-        '!rb_fa[h0] && !rb_fa[h1];',
-        '!rb_fa[h0];'),
+        "rv64_ooo_core.sv",
+        "c_ok[g-1] && ok && !rb_fa[h0] && !rb_fa[n];",
+        "c_ok[g-1] && ok && !rb_fa[h0];",
+    ),
     "ooo_false_jump_with_slot1": (
-        'rv64_ooo_core.sv',
-        '!rb_fa[h0] && !rb_fa[h1];',
-        '!rb_fa[h1];'),
+        "rv64_ooo_core.sv",
+        "c_ok[g-1] && ok && !rb_fa[h0] && !rb_fa[n];",
+        "c_ok[g-1] && ok && !rb_fa[n];",
+    ),
     "ooo_false_jump_on_system": (
         'rv64_ooo_core.sv',
         'sy_sfence || satp_wr || sy_pt);',
@@ -324,9 +346,10 @@ MUTATIONS = {
         "assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];",
         "assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_fp[g];"),
     "ooo_instret_counts_one": (
-        'rv64_ooo_core.sv',
-        "({1'b0, commit[0]} + {1'b0, commit[1]}),\n    .mispredict_inc",
-        "({1'b0, commit[0]}),\n    .mispredict_inc"),
+        "rv64_ooo_core.sv",
+        "(ones(commit)),",
+        "({1'b0, commit[0]}),",
+    ),
     "ooo_bp_recovers_wrong_group_state": (
         'rv64_ooo_core.sv',
         '= {y0_after, y0_ck};\n  end',
@@ -428,9 +451,10 @@ MUTATIONS = {
         'assign m1_retry = m1_v &&',
         "assign m1_retry = 1'b0 && m1_v &&"),
     "ooo_violation_committed_slot1": (
-        'rv64_ooo_core.sv',
-        '!(ex_v && ex_rob == h1) && !rb_rp[h1] &&',
-        '!(ex_v && ex_rob == h1) &&'),
+        "rv64_ooo_core.sv",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];",
+        "hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !(rb_rp[n] && g == 0);",
+    ),
     "ooo_violation_flag_sticks": (
         'rv64_ooo_core.sv',
         "          rb_rp[d_rob[s]]   <= 1'b0;\n",
@@ -512,13 +536,15 @@ MUTATIONS = {
         '(a_amo ? st_wdata : sq_data[ax])',
         '(st_wdata)'),
     "ooo_store_data_flag_not_cleared": (
-        'rv64_ooo_lsu.sv',
-        "begin sq_av[tx0] <= 1'b0; sq_dv[tx0] <= 1'b0; end",
-        "begin sq_av[tx0] <= 1'b0; end"),
+        "rv64_ooo_lsu.sv",
+        "if (sq_new[i]) begin sq_av[i] <= 1'b0; sq_dv[i] <= 1'b0; end",
+        "if (sq_new[i]) sq_av[i] <= 1'b0;",
+    ),
     "ooo_store_address_flag_not_cleared": (
-        'rv64_ooo_lsu.sv',
-        "begin sq_av[tx0] <= 1'b0; sq_dv[tx0] <= 1'b0; end",
-        "begin sq_dv[tx0] <= 1'b0; end"),
+        "rv64_ooo_lsu.sv",
+        "if (sq_new[i]) begin sq_av[i] <= 1'b0; sq_dv[i] <= 1'b0; end",
+        "if (sq_new[i]) sq_dv[i] <= 1'b0;",
+    ),
     "ooo_miss_forgets_forwarded_bytes": (
         'rv64_ooo_lsu.sv',
         'q_data[i] <= merge(fl_data, q_data[i], q_mask[i]);',
@@ -1011,7 +1037,9 @@ MUTATIONS = {
     # --------------------------------------------------------- fetch / RVC
     "fetch_overfills_buffer": (
         "rv64_fetch.sv",
-        "(count <= 5'(PB - 4))", "(count <= 5'(PB - 3))"),
+        "(count <= (BW+1)'(PB - NP))",
+        "(count <= (BW+1)'(PB - NP + 1))",
+    ),
     "aligner_pairs_after_taken": (
         "rv64_fetch.sv",
         "(!a_pt || b_lo_tg) &&", "1'b1 &&"),
@@ -1020,10 +1048,24 @@ MUTATIONS = {
         "assign a_stray = a_pt && hv[a_len] && !htg[a_len];", "assign a_stray = 1'b0;"),
     "aligner_no_refetch": (
         "rv64_fetch.sv",
-        "assign a_ref  = hv[0] && !a16 && hv[1] && htg[1];", "assign a_ref  = 1'b0;"),
+        "assign a_ref  = (hv[0] && !a16 && hv[1] && htg[1]) || a_sd;", "assign a_ref  = a_sd;"),
+    "aligner_late_stray_kept": (
+        "rv64_fetch.sv",
+        "(hv[0] && !a16 && hv[1] && htg[1]) || a_sd;", "(hv[0] && !a16 && hv[1] && htg[1]);"),
+    "aligner_late_stray_kept_wide": (
+        "rv64_fetch.sv",
+        "assign a_sd   = hv[0] && (a16 ? hsd[0] : hv[1] && !htg[1] && hsd[1]);", "assign a_sd   = hv[0] && a16 && hsd[0];"),
+    "ooo_fetch_b_late_stray": (
+        "rv64_fetch.sv",
+        "(!a_pt || b_lo_tg) && !b_sd && ", "(!a_pt || b_lo_tg) && "),
+    "ooo_fetch_c_late_stray": (
+        "rv64_fetch.sv",
+        "(!bi_pt || lo_tg) && !c_sd && ", "(!bi_pt || lo_tg) && "),
     "fetch_no_target_marker": (
         "rv64_fetch.sv",
-        "pb_tgt[i]   <= (w_k[i] == 4'd0) && after_taken;", "pb_tgt[i]   <= 1'b0;"),
+        "pb_tgt[i]   <= (w_k[i] == '0) && after_taken;",
+        "pb_tgt[i]   <= 1'b0;",
+    ),
     "fetch_lane1_pc_of_wrong_group": (
         "rv64_fetch.sv",
         "assign gb  = a16 ? hgr[1] : hgr[2];", "assign gb  = hgr[1];"),
@@ -1037,12 +1079,16 @@ MUTATIONS = {
     "fetch_fault_address_of_first_half": (
         "rv64_fetch.sv",
         "assign gf  = a_flt_lo ? hgr[0] : hgr[1];", "assign gf  = hgr[0];"),
-    "fetch_groups_run_out": (                    # only 8 of them: a live one is overwritten
+    "fetch_groups_run_out": (
         "rv64_fetch.sv",
-        "if (push) grp <= grp + 4'd1;", "if (push) grp <= {1'b0, grp[2:0] + 3'd1};"),
+        "if (push) grp <= grp + 1'b1;",
+        "if (push) grp <= {1'b0, grp[BW-2:0] + 1'b1};",
+    ),
     "fetch_straddle_jumps_early": (
         "rv64_fetch.sv",
-        "assign straddle = taken && !bp_c && bp_off == 2'd3;", "assign straddle = 1'b0;"),
+        "assign straddle = taken && !bp_c && bp_off == '1;",
+        "assign straddle = 1'b0;",
+    ),
     "pc_plus4_for_rvc_link": (
         'rv64_core.sv',
         "assign ex0_seq      = ex0_pc + (ex0_c ? 64'd2 : 64'd4);",
@@ -1424,84 +1470,99 @@ MUTATIONS = {
         '        if (rec_push)'),
     "phr_ignores_ras_target": (
         "rv64_bpu.sv",
-        '    assign t_ph[w]  = t_tgt[w][1:0] ^ t_tgt[w][4:3] ^ w_off[w];',
-        '    assign t_ph[w]  = w_tgt[w][1:0] ^ w_tgt[w][4:3] ^ w_off[w];'),
+        "assign t_ph[w]  = t_tgt[w][1:0] ^ t_tgt[w][4:3] ^",
+        "assign t_ph[w]  = w_tgt[w][1:0] ^ w_tgt[w][4:3] ^",
+    ),
     "phr_other_ways_target": (
         "rv64_bpu.sv",
-        'sel ? t_ph[1] : t_ph[0]};',
-        't_ph[0]};'),
+        "(t_ph[x]  & {2{sel[x]}})",
+        "(t_ph[x & ~1]  & {2{sel[x]}})",
+    ),
     "phr_shifts_behind_a_straddler": (
         "rv64_bpu.sv",
         'if (spec_valid && pred_taken) phr',
         'if (alloc && pred_taken) phr'),
     "btb_ignores_offset": (
         "rv64_bpu.sv",
-        'assign w_h[w]   = w_m[w] && (w_off[w] >= if_pc[2:1]);',
-        'assign w_h[w]   = w_m[w];'),
+        "assign w_h[x]   = w_m[x] && (w_off[x] >= if_pc[OW:1]);",
+        "assign w_h[x]   = w_m[x];",
+    ),
     "btb_length_bit_wrong": (
         "rv64_bpu.sv",
         'u_pc[2:1], u_c, u_kind,',
         "u_pc[2:1], 1'b1, u_kind,"),
     "btb_later_way_first": (
         "rv64_bpu.sv",
-        '(!w_t[0] || w_off[1] < w_off[0]);',
-        '(!w_t[0] || w_off[1] > w_off[0]);'),
+        "w_lo[4*h+2 +: 2] < w_lo[4*h +: 2]",
+        "w_lo[4*h+2 +: 2] > w_lo[4*h +: 2]",
+    ),
     "btb_one_way_only": (
         "rv64_bpu.sv",
-        '  assign u_way   = u_match[1] || (!u_match[0] && r_vic);',
-        "  assign u_way   = 1'b0;"),
+        "assign u_way   = u_match[1] || (!u_match[0] && x_vic);",
+        "assign u_way   = 1'b0;",
+    ),
     "btb_same_branch_in_both_ways": (
         "rv64_bpu.sv",
-        '  assign u_way   = u_match[1] || (!u_match[0] && r_vic);',
-        '  assign u_way   = r_vic;'),
+        "assign u_way   = u_match[1] || (!u_match[0] && x_vic);",
+        "assign u_way   = x_vic;",
+    ),
     "btb_evicts_recent_way": (
         "rv64_bpu.sv",
-        'assign older  = (w_age[0] < w_age[1]) ||',
-        'assign older  = (w_age[0] > w_age[1]) ||'),
+        "(w_age[2*h] < w_age[2*h+1])",
+        "(w_age[2*h] > w_age[2*h+1])",
+    ),
     "btb_equal_stamps_always_way_0": (
         "rv64_bpu.sv",
-        ' || (w_age[0] == w_age[1] && clock[0]);',
-        ';'),
+        " || (w_age[2*h] == w_age[2*h+1] && clock[0]);",
+        ";",
+    ),
     "btb_stamp_only_when_taken": (
         "rv64_bpu.sv",
-        "      if (u_know && u_way == 1'(w)) ",
-        "      if (bk_we && u_way == 1'(w)) "),
+        "if (u_know && u_half[x/2] &&",
+        "if (bk_we && u_half[x/2] &&",
+    ),
     "btb_stamp_age_not_wrapped": (
         "rv64_bpu.sv",
-        '    assign w_age[w] = now - st;',
-        '    assign w_age[w] = ~st;'),
+        "assign w_age[x] = now - st;",
+        "assign w_age[x] = ~st;",
+    ),
     "btb_tag_ignored": (
         "rv64_bpu.sv",
         'v && (tg == if_pc[BTB_IW+3 +: TAG_W]);',
         'v;'),
     "btb_way_1_read_unhashed": (
         "rv64_bpu.sv",
-        'assign ra = (w == 0) ? nx_i : nx_i ^ nx_hi;',
-        'assign ra = nx_i;'),
+        "assign ra = (W == 0) ? nx_i : nx_i ^ nx_hi;",
+        "assign ra = nx_i;",
+    ),
     "btb_way_1_killed_unhashed": (
         "rv64_bpu.sv",
-        '(w == 0) ? k_i : k_i ^ k_hi;',
-        'k_i;'),
+        "(W == 0) ? k_i : k_i ^ k_hi;",
+        "k_i;",
+    ),
     "btb_way_1_stamp_unhashed": (
         "rv64_bpu.sv",
-        'assign sa = (w == 0) ? u_i  : u_i ^ u_hi;\n    assign wa = !u_kill ? sa :',
-        'assign sa = u_i;\n    assign wa = !u_kill ? ((w == 0) ? u_i : u_i ^ u_hi) :'),
+        "assign sa = (W == 0) ? u_i  : u_i ^ u_hi;\n    assign wa = !u_kill ? sa :",
+        "assign sa = u_i;\n    assign wa = !u_kill ? ((W == 0) ? u_i : u_i ^ u_hi) :",
+    ),
     "btb_kill_loses_to_training": (
         "rv64_bpu.sv",
         "  assign u_ent = u_kill ? '0 :",
         "  assign u_ent = (u_kill && !bk_we) ? '0 :"),
     "btb_kill_one_way_only": (
         "rv64_bpu.sv",
-        "if (u_kill || (bk_we && u_way == 1'(w))) btb",
-        "if ((u_kill && w == 0) || (bk_we && u_way == 1'(w))) btb"),
+        "if (u_kill ? k_half[x/2] :",
+        "if (u_kill ? (k_half[x/2] && W == 0) :",
+    ),
     "btb_learns_not_taken": (
         "rv64_bpu.sv",
         '  assign bk_we   = u_v && u_tk;',
         '  assign bk_we   = u_v;'),
     "dir_bimodal_never_trains": (
         "rv64_bpu.sv",
-        "bim_we[o] = u_dir && (u_pc[2:1] == 2'(o));",
-        "bim_we[o] = 1'b0;"),
+        "bim_we[o] = u_dir && (u_pc[OW:1] == OW'(o));",
+        "bim_we[o] = 1'b0;",
+    ),
     "dir_bimodal_wraps": (
         "rv64_bpu.sv",
         "((ub == 2'b11) ? ub : ub + 2'b01)",
@@ -1528,8 +1589,9 @@ MUTATIONS = {
         '    assign tg_want = lk'),
     "tage_parcel_bit_ignored": (
         "rv64_bpu.sv",
-        " && (t_lo[2*t+o/2] == 1'(o%2));",
-        ';'),
+        " && (t_lo[NB*t+o/2] == 1'(o%2));",
+        ";",
+    ),
     "tage_index_lacks_history": (
         "rv64_bpu.sv",
         'assign lk_nx[AT + b] = (^(phr & M)) ^',
@@ -1584,8 +1646,9 @@ MUTATIONS = {
         'u_dir && r_lk && pd != u_tk;'),
     "tage_other_banks_counter": (
         "rv64_bpu.sv",
-        '    assign uc[t]     = u_pc[2] ? r_tc[6*t+3 +: 3] : r_tc[6*t +: 3];',
-        '    assign uc[t]     = r_tc[6*t +: 3];'),
+        "uc[t] = tc[3*h +: 3];",
+        "uc[t] = tc[2:0];",
+    ),
     "itt_never_used": (
         "rv64_bpu.sv",
         '(w_ind[w] && itt_hit)       ? ie :',
@@ -1786,12 +1849,14 @@ MUTATIONS = {
         "r3 <= r3;"),
     "ooo_fp_slot1_third_dep_ignored": (
         "rv64_ooo_rename.sv",
-        "assign rs3_p[1] = dep3 ? new0 : PW'(rat_r[rs3[1]]);",
-        "assign rs3_p[1] = PW'(rat_r[rs3[1]]);"),
+        "begin rs3_p[i] = got[j]; d3 = 1'b1; end",
+        "d3 = 1'b1;",
+    ),
     "ooo_fp_slot1_third_ready_too_early": (
         "rv64_ooo_core.sv",
-        "!(g == 1 && dep[2]);",
-        "1'b1;"),
+        "m3 != '0) && !dp[2]",
+        "m3 != '0)",
+    ),
     "ooo_fp_third_bypass_missing": (
         "rv64_ooo_core.sv",
         "assign x0_op3 = x0_s3_ld ? ld_val : x0_r3;",
@@ -1842,24 +1907,28 @@ MUTATIONS = {
         "assign fdiv_ok = !fd_busy;"),
     "ooo_fp_flags_when_executed": (
         "rv64_ooo_core.sv",
-        ".fp_flags        (c_fl[0] | c_fl[1]),",
-        ".fp_flags        (fp_v ? fp_fl : fd_fin ? fd_fl : 5'd0),"),
+        ".fp_flags        (c_flags),",
+        ".fp_flags        (fp_v ? fp_fl : fd_fin ? fd_fl : 5'd0),",
+    ),
     "ooo_fp_flags_of_lane1_lost": (
         "rv64_ooo_core.sv",
-        ".fp_flags        (c_fl[0] | c_fl[1]),",
-        ".fp_flags        (c_fl[0]),"),
+        ".fp_flags        (c_flags),",
+        ".fp_flags        (c_fl[0]),",
+    ),
     "ooo_fp_stale_flags_count": (
         "rv64_ooo_core.sv",
-        "(commit[0] && rb_fp[h0]) ? rb_fl[h0]",
-        "(commit[0]) ? rb_fl[h0]"),
+        "(commit[g] && rb_fp[n]) ? fl",
+        "commit[g] ? fl",
+    ),
     "ooo_fp_div_flags_lost": (
         "rv64_ooo_core.sv",
         "else if (fd_fin) rb_fl[fd_rob] <= fd_fl;",
         "else if (fd_fin) rb_fl[fd_rob] <= 5'd0;"),
     "ooo_fp_fs_not_dirty_lane1": (
         "rv64_ooo_core.sv",
-        "|| (c_we[1] && c_rd[1][AW-1]));",
-        ");"),
+        "assign c_fwe = FPU && (c_fpr != '0);",
+        "assign c_fwe = FPU && c_fpr[0];",
+    ),
     "ooo_fp_fs_off_ignored": (
         "rv64_ooo_core.sv",
         "(d_fst[g] && fs_off) ||",
@@ -2510,7 +2579,9 @@ MUTATIONS = {
         "dat[{f_idx, bus_rbeat}] <= bus_rdata;", "dat[{f_idx, bus_rbeat ^ 2'd1}] <= bus_rdata;"),
     "icache_hit_before_the_beat": (
         "rv64_icache.sv",
-        "assign m_early[g]  = m_hit[g] && got[vidx[4:3]];", "assign m_early[g]  = m_hit[g];"),
+        "assign m_early[g]  = m_hit[g] && got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}];",
+        "assign m_early[g]  = m_hit[g];",
+    ),
     "icache_block_there_too_early": (
         "rv64_icache.sv",
         "m_got[k] <= {bus_rbeat == 2'd3, bus_rbeat >= 2'd2, bus_rbeat >= 2'd1, 1'b1};",
@@ -3057,6 +3128,172 @@ MUTATIONS = {
         'rv64_l2.sv',
         'assign m_wvalid  = eq_w != eq_f;',
         'assign m_wvalid  = eq_w != eq_f && !m_awvalid;'),
+    # ---- three instructions per cycle, 16-byte fetch blocks
+    "btb_hash_skips_a_bit": (
+        "rv64_bpu.sv",
+        "assign u_hi  = u_pc [3+BTB_IW +: XW];",
+        "assign u_hi  = u_pc [BO+BTB_IW +: XW];",
+    ),
+    "ooo_decode_takes_too_many": (
+        "rv64_ooo_core.sv",
+        "assign pop = (n_off > 2'(W) - n_stay) ? 2'(W) - n_stay : n_off;",
+        "assign pop = n_off;",
+    ),
+    "ooo_decode_fills_wrong_slot": (
+        "rv64_ooo_core.sv",
+        "begin q_nv[i] = n_valid[i-k]; q_nx[i] = n_all[i-k]; end",
+        "begin q_nv[i] = n_valid[i-k]; q_nx[i] = n_all[i]; end",
+    ),
+    "ooo_iq_slot2_not_after_slot1": (
+        "rv64_ooo_iq.sv",
+        "assign there[k] = there[k-1] | take[k-1];",
+        "assign there[k] = v | take[0];",
+    ),
+    "ooo_ren_first_writer_wins": (
+        "rv64_ooo_rename.sv",
+        "if (rd_we[j] && rd[j] == a1) begin",
+        "if (rd_we[j] && rd[j] == a1 && !d1) begin",
+    ),
+    "ooo_ren_slot2_register_of_slot1": (
+        "rv64_ooo_rename.sv",
+        "(rd_we[0] && rd_we[1]) ? nw[2] :",
+        "(rd_we[0] && rd_we[1]) ? nw[1] :",
+    ),
+    "ooo_iq_third_alu_is_also_second": (
+        "rv64_ooo_iq.sv",
+        "assign a3[g]  = alu[g] && ct[g][1][1] && !ct[g][1][2] && W == 3;",
+        "assign a3[g]  = alu[g] && ct[g][1][0] && !ct[g][1][2] && W == 3;",
+    ),
+    "ooo_iq_port4_not_cancelled": (
+        "rv64_ooo_iq.sv",
+        "|| p != 0)) || ld_hit;",
+        "|| p != 0)) || ld_hit || p == 4;",
+    ),
+    "ooo_iq_port4_wakeup_lost": (
+        "rv64_ooo_iq.sv",
+        "assign i_wk[2] = i_valid[4] && (pk[4] & fast) != '0;",
+        "assign i_wk[2] = 1'b0;",
+    ),
+    "ooo_iq_port4_wakes_when_cancelled": (
+        "rv64_ooo_iq.sv",
+        "assign i_wk[2] = i_valid[4] && ",
+        "assign i_wk[2] = pk_v[4] && ",
+    ),
+    "ooo_iq_port4_stays_in_queue": (
+        "rv64_ooo_iq.sv",
+        "    if (i_valid[NP-1] && W == 3) gone = gone | pk[NP-1];\n",
+        "",
+    ),
+    "ooo_port4_never_done": (
+        "rv64_ooo_core.sv",
+        "for (int k = 0; k < W - 1; k++) if (x1_v[k])",
+        "for (int k = 0; k < W - 2; k++) if (x1_v[k])",
+    ),
+    "ooo_port4_bypass_of_port1": (
+        "rv64_ooo_core.sv",
+        "assign op1 = s1_ld ? ld_val : r1;\n    assign op2 = s2_ld ? ld_val : r2;\n    assign a ",
+        "assign op1 = r1;\n    assign op2 = s2_ld ? ld_val : r2;\n    assign a ",
+    ),
+    "ooo_iq_overflows_slot2": (
+        "rv64_ooo_core.sv",
+        "iq_space > 2'(g))",
+        "iq_space > 2'(g > 1 ? 1 : g))",
+    ),
+    "ooo_sq_overflows_slot2": (
+        "rv64_ooo_core.sv",
+        "sq_free >= (SW+1)'(u_st[g])",
+        "sq_free >= (SW+1)'(u_st[g] == 2'd3 ? 2'd2 : u_st[g])",
+    ),
+    "ooo_system_beside_others": (
+        "rv64_ooo_core.sv",
+        "&& !d_sys[0] && !d_sys[g] && ok;",
+        "&& !d_sys[g] && ok;",
+    ),
+    "ooo_checkpoint_of_wrong_slot": (
+        "rv64_ooo_core.sv",
+        "ck_rob[i] <= d_rob[0] + RW'(ck_slot);",
+        "ck_rob[i] <= d_rob[0];",
+    ),
+    "ooo_sq_position_misses_slot1": (
+        "rv64_ooo_core.sv",
+        "assign d_sqpos[g] = d_sqpos[g-1] + (SW+1)'(d_st[g-1]);",
+        "assign d_sqpos[g] = d_sqpos[0] + (SW+1)'(d_st[0]);",
+    ),
+    "ooo_commit_skips_unfinished": (
+        "rv64_ooo_core.sv",
+        "c_ok[g-1] && ok && !rb_fa[h0] && !rb_fa[n];",
+        "ok && !rb_fa[h0] && !rb_fa[n];",
+    ),
+    "ooo_instret_three_is_two": (
+        "rv64_csr.sv",
+        "2'd3:    minstret <= minstret_p3;",
+        "2'd3:    minstret <= minstret_p2;",
+    ),
+    "ooo_store_flags_of_third_kept": (
+        "rv64_ooo_lsu.sv",
+        "{1'b0, behind} < (SW+1)'(sq_alloc)",
+        "{1'b0, behind} < (SW+1)'(sq_alloc == 2'd3 ? 2'd2 : sq_alloc)",
+    ),
+    "ooo_table_row_not_carried": (
+        "rv64_ooo_table.sv",
+        "+ (RW-BW)'(wa[BW-1:0] > BW'(k))",
+        "",
+    ),
+    "ooo_table_wrong_slot": (
+        "rv64_ooo_table.sv",
+        "          d  = wd[s];",
+        "          d  = wd[0];",
+    ),
+    "ooo_fetch_c_pc_of_first_group": (
+        "rv64_fetch.sv",
+        "assign gc    = e2 ? hgr[2]  : e3 ? hgr[3]  : hgr[4];",
+        "assign gc    = hgr[2];",
+    ),
+    "ooo_fetch_c_stray_not_dropped": (
+        "rv64_fetch.sv",
+        "assign c_used  = {1'b0, c_end} + {3'b0, c_stray};",
+        "assign c_used  = {1'b0, c_end};",
+    ),
+    "ooo_fetch_c_behind_taken_branch": (
+        "rv64_fetch.sv",
+        "&& (!bi_pt || lo_tg) && !c_sd && (c16",
+        "&& (c16",
+    ),
+    "ooo_fetch_c_takes_marker": (
+        "rv64_fetch.sv",
+        "b_ok && lo_v && !lo_fl &&",
+        "b_ok && lo_v &&",
+    ),
+    "ooo_fetch_c_joined_across_jump": (
+        "rv64_fetch.sv",
+        "(hi_v && !hi_tg && !hi_fl));\n    assign c_pt",
+        "(hi_v && !hi_fl));\n    assign c_pt",
+    ),
+    "btb_upper_half_first": (
+        "rv64_bpu.sv",
+        "assign none = (h == 0) || (w_t[1:0] == 2'b00);",
+        "assign none = (HB == 1) || (h == 1) || (w_t[NE-1 -: 2] == 2'b00);",
+    ),
+    "btb_kill_other_half": (
+        "rv64_bpu.sv",
+        "assign k_half = (HB == 1) ? HB'(1) : HB'(1) << u_kpc[3];",
+        "assign k_half = HB'(1);",
+    ),
+    "btb_trains_lower_half": (
+        "rv64_bpu.sv",
+        "assign u_half = (HB == 1) ? HB'(1) : HB'(1) << u_pc[3];",
+        "assign u_half = HB'(1);",
+    ),
+    "ooo_icache_half_a_block_early": (
+        "rv64_icache.sv",
+        "got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}]",
+        "got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b0}]",
+    ),
+    "ooo_release_too_early": (
+        "rv64_ooo_core.sv",
+        "for (int i = 1; i < W; i++) if (commit[i]) hckn",
+        "for (int i = 1; i < W; i++) hckn",
+    ),
 }
 
 
@@ -3084,13 +3321,13 @@ def ordered_tests() -> list[str]:
 
 
 TESTS: list[str] = []
-_PREDICTOR = ("test_unit[rv64_bpu]", "test_bpu_small_tables", "test_predictor_tagged", "test_predictor_checkpoints", "test_timing_predictor")
+_PREDICTOR = ("test_unit[rv64_bpu]", "test_bpu_sizes", "test_predictor_tagged", "test_predictor_checkpoints", "test_timing_predictor")
 _FPU = ("test_unit[rv64_fpu]", "test_unit[rv64_fdivsqrt]")
 _MEMORY = ("test_random_memory", "test_memory_corner_cases", "test_timing_store", "test_timing_hit",
            "test_cache_")
 
 
-_OOO = ("test_ooo_wrong_path", "test_ooo_memory_order", "test_ooo_viol", "test_random_order",
+_OOO = ("test_ooo_groups", "test_ooo_wrong_path", "test_ooo_memory_order", "test_ooo_viol", "test_random_order",
         "test_random_memory", "test_squashed_walk", "test_false_jump",
         "test_interrupt_around", "test_paged[", "test_ooo_many", "test_ooo_corner", "test_random[",
         "test_random_irq", "test_random_paged", "test_directed[", "test_ooo")
@@ -3117,8 +3354,8 @@ def tests_for(name: str) -> list[str]:
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
         core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)
-        own = [t for t in TESTS if "test_unit[rv64_ooo_prf]" in t]
-        return own + core if MUTATIONS[name][0] == "rv64_ooo_prf.sv" else core
+        own = {"rv64_ooo_prf.sv": "test_unit[rv64_ooo_prf]", "rv64_ooo_table.sv": "test_ooo_table"}.get(MUTATIONS[name][0])
+        return [t for t in TESTS if own and own in t] + core
     if MUTATIONS[name][0] == "rv64_bpu.sv" or name.startswith("bp_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _PREDICTOR))
     if name.startswith("fp_") or name in ("rvc_fsd_wrong_offset", "rvc_fldsp_as_cl", "regfile_f0_is_zero"):

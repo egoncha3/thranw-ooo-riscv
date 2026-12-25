@@ -75,6 +75,9 @@ module rv64_fpga_top #(
       .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_inst1 (), .retire_we1 (),
       .retire_rd1 (), .retire_wdata1 (), .retire_st1 (), .retire_st_addr1 (),
       .retire_st_be1 (), .retire_st_data1 (),
+      .retire_valid2 (), .retire_pc2 (), .retire_inst2 (), .retire_we2 (),
+      .retire_rd2 (), .retire_fflags2 (), .retire_wdata2 (), .retire_st2 (),
+      .retire_st_addr2 (), .retire_st_be2 (), .retire_st_data2 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
       .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
     );
