@@ -13,8 +13,8 @@ Both have:
 - RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
   can be left out (`FPU=0`)
 - machine, supervisor and user modes with trap delegation; precise traps
-- Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages), a second-level TLB with 256
-  entries behind both, and a hardware page-table walker that remembers the upper levels; A/D bits are managed by software
+- Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages), a second level of 128 entries for
+  fetch and one of 256 entries behind both, and a hardware page-table walker that remembers the upper levels; A/D bits are managed by software
   (Svade-style page faults)
 - cache control for devices that access memory themselves: Zicbom (`cbo.clean`, `cbo.flush`,
   `cbo.inval`) and uncached pages (Svpbmt)
@@ -47,7 +47,7 @@ BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
 DPF=0 L2_KB=256 L2_PF=2 make   # no stride prefetcher; with an L2 that fetches 2 lines ahead
-make mutation          # inject 778 realistic bugs, check every one is caught
+make mutation          # inject 811 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -245,27 +245,26 @@ misses. 256 KiB of L2, million cycles, each row on top of the one before:
 | L2 fetches 2 lines ahead | 64.9 | 55.3 | 76.0 | 66.5 |
 | ... 4 lines | 64.1 | 53.5 | | 64.6 |
 | + stride prefetcher in front of the D$ | 63.1 | 52.8 | 74.2 | 63.6 |
-| + second-level TLB, remembered upper levels, SFENCE.VMA for one page | **58.8** | **48.3** | | |
+| + second-level TLB for both sides, remembered upper levels, SFENCE.VMA for one page | 58.8 | 48.3 | | |
+| + jump targets and one next line prefetched into the I$ | 57.6 | 48.0 | | |
+| + fetch's own second-level I-TLB | **57.3** | **47.3** | **67.8** | **57.6** |
+| the same with 512 KiB of L2 | **54.5** | **44.9** | **62.1** | **52.4** |
 
-L2 size there (4 lines ahead, before the last two rows, out of order, 30 cycles): none 76.7, 128 KiB 57.6, 256 KiB 53.5,
-512 KiB 50.8, 1 MiB 49.1. So 512 KiB is worth 5% more than 256, and 1 MiB another 3% if there is block RAM for it.
+From the first row to the last with 256 KiB that is 12% fewer cycles in order and 14% out of order, at 60 cycles 11% and 13%.
+Two second levels for fetch look like one too many: alone, the I-TLB one was worth 1.8% out of order. Beside the shared one
+it is still worth 0.6% in order and 1.3% out of order, because it saves the wait until the walk is the oldest instruction.
+Without SFENCE.VMA for one page in it, it was 0.5% and 0.9%.
+
+**L2 size: 512 KiB** is worth 5% more than 256 at 30 cycles and 8 to 9% at 60. In an earlier version (4 lines ahead, no stride
+prefetcher, out of order, 30 cycles): none 76.7, 128 KiB 57.6, 256 KiB 53.5, 512 KiB 50.8, 1 MiB 49.1.
 
 The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 36% of the misses are the first touch of a line, about
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
 
-**Fetch on Ubuntu's programs** (two wide). They behave differently from the kernel starting. 45 million instructions from the first one in user mode
-on (`FROM=user scripts/measure_ubuntu.sh`; `ls` and `perl` in bash, with the kernel's part), `L2_KB=256`, million cycles:
+**All of it together with the three-wide core**, out of order, the same measurement: 49.93 (three wide alone) -> **42.96** million cycles, IPC 1.05.
 
-| | In-order | Out-of-order |
-|---|---:|---:|
-| before | 64.93 | 56.13 |
-| **jump targets and one next line prefetched, second-level I-TLB** | **63.03** | **54.03** |
-| the kernel starting, before / after | 41.15 / 40.70 | 34.52 / 34.12 |
-
-Step by step (the out-of-order core still without its two newest pipeline registers): one next line instead of two
--0.7% out of order, jump targets from 512 entries another -0.7%, the second-level I-TLB -1.8% (in order -0.9%), 1024 entries -0.5%.
-There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark, the C kernels and
-the branch and memory benchmarks take the same cycles as before: they fit into the I$ and run without translation.
+There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
+first-level caches and run without translation: within 0.4% of the cycles they took before.
 
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
 30 cycles before each read reaches the bus). "Before", in order: 16 KiB caches, but one write-back at a time
@@ -465,13 +464,15 @@ instruction is known.
 - **Second-level I-TLB** (`rv64_itlb2.sv`, in the fetch unit): 128 entries, direct-mapped, in distributed
   RAM. It is looked at only after a miss in the first, from registers, and costs 4 cycles
   instead of a walk (18 and more, and out of order the walk waits until it is the oldest).
-  Only finished walks fill it, and every flush empties it.
+  Only finished walks fill it. SFENCE.VMA for one page drops that page's entry
+  and the superpages in the same half of the address space; every other flush empties it. A walk that
+  ends during a flush fills nothing.
 - **D-TLB** (in EX, with its own address adder): same structure. EX is the commit
   point, so page faults are precise like every other exception, and M1/M2
   and the D$ only see physical addresses.
 - Entries keep R/W/X/U/D and whether the page is cached, and are rechecked on every access (privilege, SUM
   and MXR can change without SFENCE.VMA). SFENCE.VMA and `satp` writes flush
-  both TLBs and refetch; SFENCE.VMA with an address (rs1 not x0) drops only that page. Linux sends 98% of them that way.
+  all TLBs and refetch; SFENCE.VMA with an address (rs1 not x0) drops only that page. Linux sends 98% of them that way.
 - **Second-level TLB** (in `rv64_ptw.sv`): 64 sets x 4 ways of 4 KiB pages, for both TLBs, looked up when one of them misses.
   If its entry doesn't allow the access, the walker asks memory all the same: software may have set A or D
   or loosened the page without a flush.
@@ -664,6 +665,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_core.sv` | in-order core: issue logic, two-lane EX, D-TLB, walker control, M1/M2/WB, traps, commit |
 | `rtl/rv64_fetch.sv` | PC, I-TLB, I$, predictor, parcel buffer, RVC aligner |
 | `rtl/rv64_tlb.sv`, `rv64_ptw.sv`, `rv64_pte_perm.sv` | fully associative TLB; Sv39 walker with the second-level TLB; leaf permission check |
+| `rtl/rv64_itlb2.sv` | fetch's second-level I-TLB |
 | `rtl/rv64_rvc_expand.sv` | 16 → 32-bit instruction expansion |
 | `rtl/rv64_icache.sv` / `rv64_dcache.sv` | caches (D$: non-blocking, atomics) |
 | `rtl/rv64_dpf.sv` | data prefetcher: loads that walk in equal steps |

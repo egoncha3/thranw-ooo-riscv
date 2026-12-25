@@ -58,8 +58,10 @@ Verilator comes first on `PATH`.
 - Speed (cycles) and test tables: README. Where the OOO core loses time:
   `docs/ooo.md`, "Where the cycles go".
 - On top of the 256 KiB cache, on Ubuntu's programs (45 million instructions from the first user-mode one, 30-cycle memory): data prefetching
-  (4 lines ahead in the L2, a stride table in front of the D$) and address translation (second-level TLB, remembered
-  upper levels, SFENCE.VMA for one page): 64.9 -> 58.8 million cycles in order, 55.3 -> 48.3 out of order.
+  (4 lines ahead in the L2, a stride table in front of the D$), address translation (second-level TLB, remembered
+  upper levels, SFENCE.VMA for one page) and fetch (jump targets, its own second-level I-TLB): 64.9 -> 57.3 million cycles
+  in order, 55.3 -> 47.3 out of order; with 512 KiB 54.5 and 44.9.
+  Together with the three-wide core: 49.9 -> 43.0 (256 KiB).
 - The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
   starting, +12% on Ubuntu's programs.
   16% more LUTs; the 132 MHz are the two-wide core's, Vivado hasn't seen this one (the logic depth grew by 2%).
@@ -120,6 +122,8 @@ Verilator comes first on `PATH`.
 
 ## Lessons
 
+- **A flush of one entry has a hole that a flush of everything hasn't:** what is written in the same cycle. A walk's result that
+  overwrote an entry just then came out valid and stale (`rv64_itlb2`). Drop fills during any flush, and test that cycle.
 - **An index into packed elements whose width isn't a power of two becomes a
   multiplier** in Yosys (`arr[i]` with 38-bit elements). Use a loop with
   `if (idx == i)`, or an AND-OR read. For a large table read by number, a copy of it padded

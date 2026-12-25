@@ -3664,6 +3664,10 @@ class Mutant:
         """Run tests on it: exit code, failed tests, last line."""
         proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *args],
                               cwd=ROOT, env=self.env, capture_output=True, text=True)
+        # A test that can't write its files fails too: that says nothing about the bug
+        if proc.returncode and ("No space left on device" in proc.stdout or
+                                shutil.disk_usage(self.tmp.name).free < 1 << 30):
+            raise RuntimeError("the disk is full (or nearly): results from here on would mean nothing")
         return proc.returncode, FAILED.findall(proc.stdout), (proc.stdout.strip().splitlines() or ["?"])[-1]
 
     def __enter__(self) -> "Mutant":
