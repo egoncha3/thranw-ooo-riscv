@@ -26,6 +26,10 @@ UNITS = [                                   # (toplevel, module, test filter)
     ("rv64_fdivsqrt", "tb_fpu", "fdivsqrt_"),
     ("rv64_bpu", "tb_bpu", None),
     ("rv64_biu", "tb_biu", None),
+    ("rv64_dpf", "tb_dpf", None),
+    ("rv64_ptw", "tb_ptw", None),
+    ("rv64_itlb2", "tb_itlb2", None),
+    ("rv64_tlb", "tb_tlb", None),
     ("rv64_uart", "tb_uart", None),
     ("rv64_plic", "tb_plic", None),
 ]

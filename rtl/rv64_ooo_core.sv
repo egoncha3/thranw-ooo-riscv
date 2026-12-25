@@ -36,6 +36,7 @@ module rv64_ooo_core
   parameter int          DC_KB       = 16,
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
+  parameter int          DPF         = 4,         // rv64_dpf: loads in equal steps fetched so many ahead (0: none)
   parameter int          W           = 3,         // decoded, dispatched, committed per cycle; ALUs: 2 or 3
   parameter int          FB          = 16,        // bytes per fetch: 8 or 16
   parameter int          IQ          = 16,        // issue queue entries
@@ -167,6 +168,8 @@ module rv64_ooo_core
 
   logic [1:0]  priv, mpp, d_priv;
   logic        mprv, sum, mxr, tvm, tw, tsr, sv39, itrans, dtrans, tlb_flush;
+  logic        tlb_flush_pg;                     // only one page: SFENCE.VMA with an address
+  logic [26:0] tlb_flush_vpn;
   logic [43:0] satp_ppn;
   assign d_priv = mprv ? mpp : priv;
   assign itrans = sv39 && priv != PRV_M;
@@ -242,6 +245,8 @@ module rv64_ooo_core
     .itrans            (itrans),
     .priv              (priv),
     .itlb_flush        (tlb_flush),
+    .itlb_flush_pg     (tlb_flush_pg),
+    .itlb_flush_vpn    (tlb_flush_vpn),
     .itlb_fill         (itlb_fill),
     .itlb_fill_vpn     (fill_vpn),
     .itlb_fill_level   (fill_level),
@@ -630,6 +635,7 @@ module rv64_ooo_core
   // Reorder buffer and payload, by ROB number
   // ===========================================================================
   // Commit side
+  logic [RW-1:0]    lk_rob;                      // the load in the D$ lookup
   logic [4:0]           rb_fl   [ROB];                // FP flags raised
   logic [ROB-1:0]      rb_done, rb_we, rb_st, rb_amo, rb_sys;
   logic [ROB-1:0]      rb_fa;                       // flush after commit: wrongly predicted taken
@@ -690,6 +696,14 @@ module rv64_ooo_core
   end
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(2*W)) u_t_pc (
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (q_pc), .ra ({ra_alu, hw}), .rd ({a_pc, h_pc}));
+  // (PC[16:1] once more, for rv64_dpf: less than another read port of 64 bits)
+  logic [W-1:0][15:0]        d_lpc;
+  logic [15:0]               lk_pc;
+  for (genvar g = 0; g < W; g++) begin : g_lpc
+    assign d_lpc[g] = q_pc[g][16:1];
+  end
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(16), .NR(1)) u_t_lpc (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_lpc), .ra (lk_rob), .rd (lk_pc));
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(W)) u_t_raw (
     .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_raw), .ra (hw), .rd (h_raw));
   rv64_ooo_table #(.ROB(ROB), .W(W), .DW(RGW), .NR(W)) u_t_reg (
@@ -1160,7 +1174,9 @@ module rv64_ooo_core
   assign m_im  = i_im[W];
 
   rv64_ooo_lsu #(.ROB(ROB), .NA(NA), .IQ(IQ), .SQ(SQ), .LMQ(LMQ), .MSHRS(MSHRS),
-                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .W(W)) u_lsu (
+                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF), .W(W)) u_lsu (
+    .lk_rob       (lk_rob),
+    .lk_pc        (lk_pc),
     .clk          (clk),
     .rst_n        (rst_n),
     .rob_head     (h0),
@@ -1176,6 +1192,8 @@ module rv64_ooo_core
     .satp_ppn     (satp_ppn),
     .pbmte        (pbmte),
     .tlb_flush    (tlb_flush),
+    .tlb_flush_pg (tlb_flush_pg),
+    .tlb_flush_vpn (tlb_flush_vpn),
     .sq_alloc     (ones(fire & d_st)),
     .d_fire       (fire),
     .d_rob        (d_rob),
@@ -1392,6 +1410,8 @@ module rv64_ooo_core
   assign fl_req     = sy_v && (sy_st == Y_FLUSH);
   assign icache_inv = sy_commit && sy_fencei;
   assign tlb_flush  = sy_commit && (sy_sfence || satp_wr);
+  assign tlb_flush_pg  = sy_sfence && sy_inst[19:15] != 5'd0;
+  assign tlb_flush_vpn = sy_op[38:12];
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

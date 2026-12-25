@@ -79,9 +79,13 @@ def test_timing_fence_between_missing_loads():
     """Four loads that miss overlap, unless FENCEs order them. One that only stores follow
     costs nothing."""
     def cycles(name, fence):
-        body = "        mv   x5, x19\n        li   x6, 16\n1:\n" + "".join(
+        # (16 blocks in an order without equal steps, which the data prefetcher would follow)
+        body = "        mv   x5, x19\n        li   x6, 16\n        li   x12, 0\n1:\n" + "".join(
             f"        ld   x{rd}, {32 * i}(x5)\n        {fence}\n" for i, rd in enumerate((7, 8, 10, 11))) + """
-        addi x5, x5, 128
+        add  x12, x12, x6
+        andi x12, x12, 15
+        slli x5, x12, 7
+        add  x5, x5, x19
         addi x6, x6, -1
         bnez x6, 1b
 """
@@ -117,6 +121,36 @@ def test_flush_more_lines_than_the_queue_holds():
     body = (loop("sd   x6, 8(x5)", 1) + loop(cbo(2, "x5"), 2) +
             loop("sub  x7, x19, x5\n        add  x7, x7, x19\n        ld   x7, 1000(x7)\n        slli x8, x8, 1\n        add  x8, x8, x7", 3))
     check_vs_iss("flush_many", programs.wrap(body), mem_maxlat=0, mem_minlat=40)
+
+
+def test_prefetch_doesnt_bring_back_a_dropped_line():
+    """Loads walk towards a line that the program then drops, for a device to write to. The data
+    prefetcher wants that line, but may not fetch it any more: it would be the old one."""
+    body = "        li   x9, 4096\n        add  x20, x19, x9\n"
+    for k in range(4):
+        body += f"""
+        li   x5, {0x4321 + k:#x}
+        sd   x5, {256 * k}(x19)
+        addi x6, x19, {256 * k}
+        {cbo(1, "x6")}
+        addi x7, x20, {512 * k}
+        li   x9, {4 + k % 3}
+        mv   x15, x7
+1:      ld   x8, 0(x15)
+        addi x15, x15, 32
+        addi x9, x9, -1
+        bnez x9, 1b
+        addi x15, x15, 96
+        {cbo(0, "x15")}
+""" + copy("x6", "x15", 1) + f"""
+        ld   x8, 24(x13)
+        fence
+        ld   x10, 0(x15)
+        slli x11, x11, 4
+        add  x11, x11, x10
+"""
+    for lat in (0, 30):
+        check_vs_iss(f"prefetch_dropped_{lat}", programs.wrap(body), mem_maxlat=0, mem_minlat=lat)
 
 
 def test_copy_any_alignment():

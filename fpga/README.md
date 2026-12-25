@@ -170,6 +170,22 @@ In distributed RAM, read a cycle ahead into flip-flops, they are no longer on it
 in block RAM; on the ZU48DR that should be quicker compared to a LUT than on the ECP5. Vivado
 hasn't seen this version yet.
 
+### The jump-target prefetcher and the second-level I-TLB
+
+`rv64_fetch` alone (`synth.py --top rv64_fetch`, ECP5 cells, `IC_PF=2`), before and after:
+
+| | Before | After |
+|---|---:|---:|
+| LUT / FF | 23,951 / 3,108 | 25,998 / 3,615 |
+| LUT-RAM cells | 3,934 | 4,030 |
+| Block RAM, 18 kbit | 37 | 39 |
+| Longest path (estimate) | 20.6 ns | 20.8 ns |
+
+The path starts in the BTB and has the same steps in both; nothing new is on
+it. Two slightly different versions of the same logic had 24,653 LUTs and 20.1 ns, 25,201 and 20.6, so
+that much is noise. Both additions work from registers. The only new input on a late path: a fault parcel waits
+for the second level's answer. Vivado hasn't seen this version, and the whole SoC wasn't built again.
+
 ### The out-of-order core's longest paths
 
 A first look, without F and D. The design is too big for the ECP5-85F, so this is the logic depth
@@ -214,6 +230,22 @@ With the predictor of today (TAGE, big BTB) the two registers cost, first one / 
 Estimated depth now: 23 ns, against 25 in the in-order core (same RTL, same method). What is left at
 21 to 23 ns: load data -> address -> D-TLB -> AGU free or store queue; select -> register read;
 fetch PC -> I-TLB -> I$ hit; load data -> ALU -> through the register file.
+
+**Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
+script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide
+core in two hours), so the paths are longer than in the other tables and only good for this comparison:
+
+| | Two wide | Three wide | |
+|---|---:|---:|---:|
+| LUT4 | 147,968 | 171,868 | +16% |
+| Flip-flops | 25,513 | 20,149 | -21%: per-instruction tables are LUT RAM now (`rv64_ooo_table`) |
+| LUT-RAM cells | 9,670 | 13,516 | +40% |
+| Block RAMs | 69 | 75 | |
+| Longest path | 34.6 ns | 35.4 ns | +2% |
+
+Units alone, usual script, longest path: issue queue 14.8 -> 16.4 ns, fetch 20.6 -> 20.2, rename 7.2 -> 8.0, memory pipe 21.5 -> 21.3,
+register file (13 read, 5 write ports) 3.0 -> 4.0 and 18,000 -> 30,000 LUTs. This says nothing about wires, of which a
+wider core has more. **Not through Vivado yet:** the gain counts on losing less than about 10% of the clock (user programs).
 
 **In-order core, longest paths (25 ns; not changed yet).** Seven are within 1 ns, so a faster clock
 needs most of these cuts together (gains are estimates):

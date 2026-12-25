@@ -128,6 +128,11 @@ go somewhere else, and is run again if that was wrong.
 - **Page walks** start once every older store has committed, and read through
   the D$ port and the committed part of the store queue: a page-table entry
   written on a wrong path must never reach the TLB.
+- **TLB misses that needn't walk:** any access may look into the walker's second-level TLB at once (`pt_look`), as that reads no
+  memory. If the page is there, the access finds it in the D-TLB on its next try; if not, it waits for its turn to walk as
+  above. A look never holds the port.
+- **Prefetches** (`rv64_dpf`, README) learn from the loads in the lookup stage, wrong-path ones too: they cost
+  a refill at worst.
 - **Misses** wait in the load-miss queue and write back when their doubleword
   arrives, in any order. Later loads and everything else carry on.
 - **Stores** go to the D$ after commit, in order, from the store queue.
@@ -152,7 +157,7 @@ go somewhere else, and is run again if that was wrong.
   Nothing is dispatched behind one until it has finished; it executes as the
   only instruction in the machine, with the in-order core's rules. So the CSR
   file and the privilege state never see speculation.
-- An I-TLB miss is such a marker: the walk runs when it is the oldest, then
+- An I-TLB miss (in both levels) is such a marker: the walk runs when it is the oldest, then
   fetch restarts at that instruction.
 
 ## Recovery
@@ -270,8 +275,11 @@ op ever limits the clock).
 1. A second load port: the best next piece, +5% on Ubuntu's programs by the model (D$ and D-TLB banks, a
    second lookup, one more wakeup).
 2. More than four D$ misses in flight, or some kept for loads.
-3. Redirect direct jumps at decode instead of EX: 9% of the mispredicts left on Ubuntu are direct
-   jumps that the BTB doesn't know. (Little to gain: there are only 2 mispredicts per 1000 instructions.)
+3. Redirect jumps that the BTB doesn't know before EX. In 45 million instructions of Ubuntu's programs these are
+   48,000 direct jumps and calls, 18,000 returns and 12,000 backward branches, mostly new code (a BTB four times as big saves
+   only 6% of all mispredicts). Direct jumps alone, from the decode register: about 0.3% of the cycles (an estimate). All of
+   them: 0.7 to 1%, but then the return stack and the branch history have to be put right at decode too.
+   Restoring the whole return stack after a mispredict, not only its top, was measured: 0.04%.
 4. CSR reads that don't serialise (a trap handler pays about 3 cycles per CSR
    instruction).
 5. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
