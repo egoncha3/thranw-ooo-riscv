@@ -576,6 +576,37 @@ module rv64_ooo_lsu
   assign st_req  = (sq_head != sq_cmt) && !sq_nop[hx];
   assign sq_pop  = (sq_head != sq_cmt) && (sq_nop[hx] || st_ack);
 
+  // Four stores one behind the other that write a whole line: it needn't be read (rv64_dcache). `sq_next`:
+  // the entry is the doubleword after the one before it, in the same line. Known a cycle after the addresses.
+  // If not all four have committed yet, the first waits for the others, but not for long: something between
+  // them may be waiting until the store queue is empty
+  logic [SQ-1:0] sq_dw, sq_next, sq_line, sq_skip;   // sq_dw: all of a doubleword; sq_line: first of four; sq_skip: no refill
+  logic          st_line, st_full, st_soon;
+  logic [2:0]    st_late;
+  for (genvar g = 0; g < SQ; g++) begin : g_line
+    localparam int P1 = (g + SQ - 1) % SQ, N1 = (g + 1) % SQ, N2 = (g + 2) % SQ, N3 = (g + 3) % SQ;
+    logic in_line;
+    assign in_line = sq_av[g] && sq_av[P1] && sq_addr[g][28:2] == sq_addr[P1][28:2];
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        sq_next[g] <= 1'b0;  sq_skip[g] <= 1'b0;
+      end else begin
+        sq_next[g] <= in_line && sq_dw[g] && sq_addr[g][1:0] == sq_addr[P1][1:0] + 2'd1 && sq_addr[g][1:0] != 2'd0;
+        sq_skip[g] <= sq_line[g] || in_line;     // (the line of the one before: asked for already)
+      end
+    end
+    assign sq_dw[g]   = sq_be[g] == 8'hFF && !sq_nop[g];
+    assign sq_line[g] = sq_av[g] && sq_dw[g] && sq_addr[g][1:0] == 2'd0 && sq_next[N1] && sq_next[N2] && sq_next[N3];
+  end
+  assign st_line = sq_line[hx];
+  assign st_full = st_line && (sq_cmt - sq_head) >= (SW+1)'(4);
+  assign st_soon = st_line && !st_full && st_late != 3'd7;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                 st_late <= 3'd0;
+    else if (!st_soon || sq_pop) st_late <= (st_line && !st_full && !sq_pop) ? st_late : 3'd0;
+    else                        st_late <= st_late + 3'd1;
+  end
+
   // Refills for the committed stores behind the head: the first pf_n of them need
   // nothing more
   logic [SW:0]   pf_n;
@@ -584,7 +615,7 @@ module rv64_ooo_lsu
   logic [28:0]   pf_addr;
   assign pf_ix   = hx + pf_n[SW-1:0];
   assign pf_v    = (pf_n < sq_cmt - sq_head);
-  assign pf_skip = pf_v && sq_nop[pf_ix];
+  assign pf_skip = pf_v && (sq_nop[pf_ix] || sq_skip[pf_ix]);
   always_comb begin
     pf_addr = '0;
     for (int i = 0; i < SQ; i++) if (pf_ix == SW'(i)) pf_addr = sq_addr[i];
@@ -1002,8 +1033,10 @@ module rv64_ooo_lsu
     .st_addr    (hd_addr),
     .st_data    (sq_data[hx]),
     .st_be      (sq_be[hx]),
+    .st_full    (st_full),
+    .st_soon    (st_soon),
     .st_ack     (st_ack),
-    .pf_req     (pf_v && !sq_nop[pf_ix]),
+    .pf_req     (pf_v && !pf_skip),
     .pf_addr    ({pf_addr, 3'b000}),
     .pf_done    (pf_done),
     .hp_req     (hp_req),

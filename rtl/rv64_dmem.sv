@@ -359,6 +359,8 @@ module rv64_dmem #(
     .st_addr    ({hd_addr, 3'b0}),
     .st_data    (sb_data[sb_head]),
     .st_be      (sb_be[sb_head]),
+    .st_full    (1'b0),
+    .st_soon    (1'b0),
     .st_ack     (sb_pop),
     .pf_req     (pf_n < sb_cnt),
     .pf_addr    ({pf_addr, 3'b0}),

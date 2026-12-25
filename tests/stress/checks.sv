@@ -65,7 +65,7 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
 endmodule
 
 module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
-  input logic clk, rst_n, ld_req, st_ack, amo_write, fill_valid, go, go0, wb_push, wb_full, sp_req,
+  input logic clk, rst_n, ld_req, st_ack, amo_write, fill_valid, go, go0, go_new, p1_mm, st_req, pf_turn, wb_push, wb_full, sp_req,
   input logic [2:0] state,
   input logic [MW-1:0] fill_mshr, free_id,
   input logic [1:0] fill_beat,
@@ -89,7 +89,9 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `NEVER("two refills of one line", twice)
   `NEVER("two refills into one way", way2)
   `NEVER("data for a refill that isn't there, or twice", fill_valid && (!m_v[fill_mshr] || m_got[{fill_mshr, fill_beat}]))
-  `NEVER("a refill replaces another", go && m_v[free_id])
+  `NEVER("a refill replaces another", go && !go_new && m_v[free_id])
+  `NEVER("a new line that is there or on its way", go && go_new && (p1_h != '0 || p1_mm))
+  `NEVER("a new line for something other than a store", go && go_new && !(st_req && state == 3'd0 && !pf_turn))
   `NEVER("the write-back queue runs over", wb_push && wb_full)
   `NEVER("a refill during a flush, a CBO or an uncached access", go && state != 3'd0 && state != 3'd4)
   `NEVER("an atomic and a store write in one cycle", amo_write && st_ack)

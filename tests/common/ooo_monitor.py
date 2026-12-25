@@ -39,6 +39,9 @@ EVENTS = [
     "CSR instruction waits for the write port", "interrupt while a CSR instruction waits", "CSR write squashes what is behind it",
     "CSR instruction goes alone: it did squash before", "mispredict behind a waiting CSR instruction",
     "atomic passes committed stores", "atomic waits for a store to the same doubleword", "atomic with rl waits for the stores",
+    "line that isn't read", "line that isn't read, no free MSHR", "line that isn't read replaces a dirty one",
+    "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
+    "load in a new line that isn't all written",
     "atomic waits for the stores before a FENCE", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
     "special access", "special access waits for a page walk", "flush waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
@@ -100,6 +103,7 @@ async def monitor(dut, seen: Counter) -> None:
     arat = list(range(n_arch))
     rat = list(range(n_arch))
     expect_bp = None
+    new_line = None
     fenced = 0                         # committed stores in the queue from before the last FENCE
     off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
@@ -264,6 +268,7 @@ async def monitor(dut, seen: Counter) -> None:
         q_rob = fields(i(lsu.q_rob), rb, 8)
         if lk:
             mask, need = i(lsu.fw_mask), i(lsu.m1_be)
+            seen["load in a new line that isn't all written"] += new_line == i(lsu.m1_addr) >> 5 and n_cmt > 0 and mask != 0
             seen["load covered by store queue"] += i(lsu.covered)
             seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)
             seen["missed load keeps forwarded bytes"] += bool(mask & need) and i(lsu.dc_wait)
@@ -301,6 +306,19 @@ async def monitor(dut, seen: Counter) -> None:
                 seen["atomic waits for the stores before a FENCE"] += bool(fenced) and not i(lsu.a_rl) and not same
         elif i(lsu.a_go_sp):
             assert not n_cmt, "a special access passes stores"
+        # A line that isn't read: the four oldest stores must be all of it, and committed
+        if i(dc.go) and i(dc.go_new):
+            four = [(i(lsu.sq_head) + k) % n_sq for k in range(4)]
+            addr, be = fields(i(lsu.sq_addr), 29, n_sq), fields(i(lsu.sq_be), 8, n_sq)
+            assert n_cmt >= 4 and [addr[k] for k in four] == [(addr[four[0]] & ~3) + k for k in range(4)] and \
+                all(be[k] == 255 and not i(lsu.sq_nop) >> k & 1 for k in four), "a line is not read, but not all of it is written"
+            seen["line that isn't read"] += 1
+            new_line = i(dc.go_line)
+            seen["line that isn't read, no free MSHR"] += i(dc.m_v) == 15
+            seen["line that isn't read replaces a dirty one"] += i(dc.go_dirty)
+        if i(lsu.st_req) and not i(lsu.st_ack):
+            seen["store waits until the whole line has committed"] += i(lsu.st_soon)
+            seen["store has waited long enough for the rest of the line"] += i(lsu.st_line) and i(lsu.st_late) == 7
         if i(dc.state) == 5:
             seen["atomic reads beside a refill"] += i(dc.m_v) != 0
             seen["atomic waits for the bank that a refill writes"] += i(dc.amo_clash)

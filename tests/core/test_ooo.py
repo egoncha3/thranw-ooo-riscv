@@ -263,6 +263,49 @@ def test_ooo_atomic_beside_stores(lat):
         assert seen[what] >= 5, (what, dict(seen))
 
 
+# x20: lines that are nowhere, or dirty ones of the same set; x31: a line in the D$
+_ALIGNED = "        addi x19, x19, 31\n        andi x19, x19, -32\n        mv   x20, x19\n"     # (`big` isn't aligned to a line)
+_LINE = "".join(f"        sd   x{1 + k}, {8 * k}(x20)\n" for k in range(4))
+WHOLE_LINES = {
+    "copy": "\n".join(f"{_LINE}        ld   x{5 + k % 3}, {8 * (k % 4)}(x20)\n        addi x1, x1, 5\n        addi x20, x20, {32 if k % 9 else 1024}" for k in range(60)),
+    # five lines of one set, twice: the new line itself may be replaced; loads of it at once and from all sides
+    "one_set": "\n".join(f"{_LINE}        andi x9, x4, 0\n{'        addi x9, x9, 0\n' * (k % 18)}        add  x9, x9, x20\n        ld   x5, 24(x9)\n        ld   x6, 16(x9)\n        add  x4, x5, x6\n        lw   x7, {4 * (k % 8)}(x20)\n"
+                         f"        {'li   x21, -20480' if k % 6 == 5 else 'lui  x21, 1'}\n        add  x20, x20, x21\n"
+                         for k in range(36)),
+    # misses fill the MSHRs
+    "busy": "        li   x22, 16384\n        add  x22, x22, x20\n" + "\n".join(
+        "".join(f"        ld   x{5 + j}, {j * 32}(x22)\n" for j in range(4)) +
+        f"{_LINE}        addi x20, x20, 32\n        addi x22, x22, 128\n        add  x1, x1, x5" for k in range(40)),
+    # almost: a hole, bytes, the wrong order, another line, and something between that waits for the stores
+    "almost": "\n".join(f"""
+        li   x20, {64 * (k * 13 % 64) + 2048 * (k % 5)}
+        add  x20, x20, x19
+        li   x7, -1
+        sd   x1, 0(x20)
+        sd   x2, 8(x20)
+        sd   x3, 16(x20)
+        {odd}
+        sd   x4, {last}(x20)
+        ld   x5, 24(x20)
+        ld   x6, 16(x20)
+        add  x3, x5, x6""" for k, (odd, last) in enumerate([("nop", 32), ("sw x7, 24(x20)", 40), ("sd x4, 24(x20)", 24), ("sd x5, 0(x20)", 24), ("fence.i", 24),
+                                                ("amoadd.d.aqrl x5, x6, (x31)", 24), ("amoadd.d x5, x6, (x31)", 24), ("divu x4, x7, x2", 24),
+                                                ("fence", 24), ("sb x5, 25(x20)", 24)] * 5)),
+}
+
+
+@pytest.mark.parametrize("kind", list(WHOLE_LINES))
+def test_ooo_whole_lines(kind):
+    """Lines that four stores overwrite completely aren't read first."""
+    seen = check_vs_iss(f"whole_lines_{kind}", programs.wrap(_ALIGNED + WHOLE_LINES[kind]),
+                        bp_check=True, mem_check=True, mem_minlat=20, mem_maxlat=3)["ooo_seen"]
+    want = {"copy": [], "busy": ["line that isn't read, no free MSHR"],
+            "one_set": ["load in a new line that isn't all written", "line that isn't read replaces a dirty one"],
+            "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
+    for what in want + ["line that isn't read"]:
+        assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
+
+
 def test_ooo_behind_csr_timing():
     """20 independent instructions behind each CSR instruction: they don't wait, except behind menvcfg."""
     adds = "".join(f"    add x{1 + k % 7}, x11, x12\n" for k in range(20))
@@ -901,6 +944,8 @@ def test_ooo_corner_cases():
     run("interpreter", programs.wrap(INTERPRETER))
     for kind, body in CSR_BEHIND.items():
         run(f"csr_{kind}", programs.wrap(body, paged={"mode": "S", "pages": "4k"} if kind == "translation" else None))
+    for kind, body in WHOLE_LINES.items():
+        run(f"lines_{kind}", programs.wrap(_ALIGNED + body), mem_minlat=20, mem_maxlat=3)
     for lat in (0, 7):
         run(f"atomics{lat}", programs.wrap("        mv   x20, x19\n" + ATOMIC_BESIDE_STORES), mem_minlat=lat, mem_maxlat=3)
     if sim.WIDTH == 3:
