@@ -671,8 +671,8 @@ module rv64_ooo_core
     assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];
     assign d_fpc[g]   = {d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fop[g]};
     assign d_cbop[g]  = !d_cbo[g] ? 2'b00 : {q_inst[g][21:20] != 2'd0 || cbo_inval_flush, q_inst[g][21:20] != 2'd1};
-    // {cbo, fence, amo_op, amo or fence, we, funct3, word, div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
-    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g],
+    // {cbo, fence, amo_op, amo or fence, we, funct3, word (atomics: rl), div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
+    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g] || (d_amo[g] && q_inst[g][25]),
                        d_muldiv[g] &&  q_inst[g][14], d_muldiv[g] && !q_inst[g][14], d_link[g],
                        d_jalr[g], d_jal[g], d_branch[g], q_pt[g], d_src_b[g], d_src_a[g], d_aluop[g]};
   end
@@ -1241,6 +1241,7 @@ module rv64_ooo_core
     .i_we         (m_ctl[22]),
     .i_amo        (m_ctl[23]),
     .i_amo_op     (m_ctl[28:24]),
+    .i_rl         (m_ctl[18]),
     .i_cbo        (m_ctl[31:30]),
     .i_fence      (m_ctl[29]),
     .i_sq         (i_pos[SW+KW:KW]),

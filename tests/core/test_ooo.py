@@ -233,6 +233,36 @@ def test_ooo_behind_csr_interrupts():
     assert not seen["CSR write squashes what is behind it"]
 
 
+# x20: a line that is in no cache (stores to it wait), x31: one that is in the D$
+ATOMIC_BESIDE_STORES = "".join(f"""
+        sd   x{1 + k % 7}, {k % 4 * 8}(x20)
+        sd   x{2 + k % 7}, {(k + 1) % 4 * 8 + 32}(x20)
+        {fence}
+        amoadd.{'dw'[k % 2]}{order} x5, x6, ({base})
+        add  x7, x7, x5
+        sd   x7, 0(x31)
+        amoxor.d x5, x7, ({base})
+        xor  x9, x9, x5
+        lr.d x5, (x31)
+        sc.d x8, x7, (x31)
+        add  x9, x9, x8
+        ld   x5, {k % 4 * 8}(x20)
+        add  x9, x9, x5
+        addi x20, x20, 64
+""" for k, (fence, order, base) in enumerate(
+    [("nop", "", "x31"), ("fence w, w", "", "x31"), ("nop", ".rl", "x31"), ("nop", "", "x20"), ("addi x5, x5, 1", ".aq", "x31"),
+     ("nop\n        nop\n        nop", "", "x31"), ("fence\n        sd x5, 16(x31)", "", "x31"), ("nop", ".aqrl", "x31")] * 6))
+
+
+@pytest.mark.parametrize("lat", [0, 7, 40])
+def test_ooo_atomic_beside_stores(lat):
+    seen = check_vs_iss(f"atomic_beside_stores{lat}", programs.wrap("        mv   x20, x19\n        ld   x5, 0(x31)\n" + ATOMIC_BESIDE_STORES),
+                        bp_check=True, mem_minlat=lat, mem_maxlat=3)["ooo_seen"]
+    for what in ("atomic passes committed stores", "atomic waits for a store to the same doubleword", "atomic with rl waits for the stores",
+                 "atomic waits for the stores before a FENCE", "atomic reads beside a refill"):
+        assert seen[what] >= 5, (what, dict(seen))
+
+
 def test_ooo_behind_csr_timing():
     """20 independent instructions behind each CSR instruction: they don't wait, except behind menvcfg."""
     adds = "".join(f"    add x{1 + k % 7}, x11, x12\n" for k in range(20))
@@ -869,6 +899,10 @@ def test_ooo_corner_cases():
     run("selfmod", programs.wrap((start + DIRECTED["fence_i_selfmod_lane1"]) * 4))
     # jumps whose target depends on the path
     run("interpreter", programs.wrap(INTERPRETER))
+    for kind, body in CSR_BEHIND.items():
+        run(f"csr_{kind}", programs.wrap(body, paged={"mode": "S", "pages": "4k"} if kind == "translation" else None))
+    for lat in (0, 7):
+        run(f"atomics{lat}", programs.wrap("        mv   x20, x19\n" + ATOMIC_BESIDE_STORES), mem_minlat=lat, mem_maxlat=3)
     if sim.WIDTH == 3:
         run("groups", programs.wrap("    li x6, 1000\n    li x7, 3\n" + (_GROUPS + "    nop\n") * 6))
     unreachable = {"load-miss queue full"} if _L2_HOLDS_ALL else set()

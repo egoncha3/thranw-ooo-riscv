@@ -16,7 +16,8 @@ module slots #(parameter int W = 3, ROB = 32, RW = 5, LMQ = 8, SPLIT = 16) (
   input logic [1:0] sy_fault, sy_st,
   input logic [31:0] sy_inst,
   input logic [RW:0] rob_free, input logic [1:0] iq_space, input logic ck_free_v,
-  input logic [2:0] sq_low,
+  input logic [2:0] sq_low, input logic [63:0] at_pc, input logic [3:0] mshrs, input logic [2:0] dc_state,
+  input logic drained, a_ready, sp_busy, st_wait,
   // fetch
   input logic want, ic_hit, ck_full, icache_inv_busy, input logic [1:0] f_fault,
   // memory
@@ -26,14 +27,17 @@ module slots #(parameter int W = 3, ROB = 32, RW = 5, LMQ = 8, SPLIT = 16) (
   typedef enum int {
     USED, BP, F_IC, F_TLB, F_BUB, F_CK, R_TRAP, R_IRQ, R_XRET, R_FENCE, R_REPLAY, R_FA,
     S_CSR, S_FENCE, S_XRET, S_WFI, S_OTHER,
-    L_L2, L_MEM, L_WALK, L_PIPE, L_ISSUE, ST, AMO, ALU, BR, MUL, DIV, FP, D_CF, D_NARROW, C_RULE, B_CSR, B_SYS, NC } cat_t;
+    L_L2, L_MEM, L_WALK, L_PIPE, L_ISSUE, ST, AMO, ALU, BR, MUL, DIV, FP, D_CF, D_NARROW, C_RULE, B_CSR, B_SYS, D_SQ, D_IQ, NC } cat_t;
   string nm [NC] = '{"used", "mispredict", "I$ miss", "I-TLB miss", "fetch bubble", "predictor checkpoints", "after exception", "after interrupt", "after xRET",
     "after a fence that refetches", "load read too early", "wrongly predicted non-branch", "CSR waits/executes", "SFENCE/FENCE.I waits/executes", "xRET, ECALL wait/execute", "WFI", "other system",
     "load: L2 hit", "load: memory", "load: D-TLB walk", "load: D$ hit latency", "load: not issued", "store: address or data", "atomic/fence", "ALU", "branch", "MUL", "DIV", "FP",
-    "two branches at dispatch", "fetched too few", "commits alone", "empty behind a CSR instruction", "empty behind another system instr."};
+    "two branches at dispatch", "fetched too few", "commits alone", "empty behind a CSR instruction", "empty behind another system instr.", "store queue full", "issue queue full"};
   longint n [2][NC];
   longint cyc [2], rf, rfl, iqf, sqf, ckf, cf2, full3, ev [8];
   string en [8] = '{"mispredicts", "traps", "interrupts", "replays", "CSR instructions", "xRET", "SFENCE/FENCE.I", "I-TLB walks"};
+  // store queue full: where, and how many refills are under way; atomics: what they wait for
+  longint sqpc [longint], sqm [5], sqh, am [9];
+  string an [9] = '{"not in the AGU", "translation, walk", "stores", "walk of another", "starting", "D$ idle -> look", "look (miss)", "write", "done, commit"};
   logic on; initial on = !$test$plusargs("slots_user");
 
   logic [3:0] ty [ROB];
@@ -64,7 +68,7 @@ module slots #(parameter int W = 3, ROB = 32, RW = 5, LMQ = 8, SPLIT = 16) (
         recov <= 1'b0;  since <= since + 1;
         if (sy_v || (d_sys[0] && rob_free != 0)) begin        // nothing goes behind or beside it: the reorder buffer runs dry
           sticky = (sy_v ? sy_csr : q_inst[0][6:0] == 7'h73 && q_inst[0][14:12] != 0) ? B_CSR : B_SYS;  since <= 0;
-        end else if (since > 6) sticky = !q_valid[W-1] ? D_NARROW : (d_cf != 0 && !room[W-1]) ? D_CF : sticky;
+        end else if (since > 6) sticky = !q_valid[W-1] ? D_NARROW : room[W-1] ? sticky : (d_st != 0 && sq_low < W) ? D_SQ : iq_space < W ? D_IQ : D_CF;
       end
       // ---- the slots
       if (on) begin
@@ -88,11 +92,13 @@ module slots #(parameter int W = 3, ROB = 32, RW = 5, LMQ = 8, SPLIT = 16) (
           endcase
           if (lm >= 0 && !lq_got[lm]) acc[u][lm] += W - k;
           else n[u][c] += W - k;
+          if (c == AMO && hw_v[k]) am[!(a_v && a_rob == h) ? (sp_busy ? 8 : 0) : sp_busy ? (dc_state == 0 ? 5 : dc_state == 4 ? 6 : dc_state == 5 ? 7 : 8) : !a_ready ? 1 : k != 0 ? 0 : pt_busy ? 3 : !drained ? 2 : 4] += W - k;
         end
         if (k == W) full3++;
         if (rob_free < W) begin rf++; if (hw_v[0] && !rb_done[hw[0]] && ty[hw[0]] == 6) rfl++; end
         else if (q_valid[0] && !redirect && !sy_v && !d_sys[0] && !room[W-1]) begin
-          if (iq_space < W) iqf++; else if (d_st[0] && sq_low == 0) sqf++; else if (d_cf[0] && !ck_free_v) ckf++; end
+          if (iq_space < W) iqf++; else if (d_st[0] && sq_low == 0) begin
+            sqf++;  sqpc[at_pc]++;  sqm[$countones(mshrs)]++;  if (!st_wait) sqh++; end else if (d_cf[0] && !ck_free_v) ckf++; end
         ev[0] += kill;  ev[1] += trap && !irq_take;  ev[2] += irq_take;  ev[3] += rp_take;  ev[4] += sy_commit && sy_csr;  ev[5] += sy_commit && (sy_mret || sy_sret);
         ev[6] += sy_commit && (sy_sfence || sy_fencei);  ev[7] += sy_again && !sy_refetch;
       end
@@ -115,11 +121,16 @@ module slots #(parameter int W = 3, ROB = 32, RW = 5, LMQ = 8, SPLIT = 16) (
     for (int c = 0; c < NC; c++) $display("SLOT %-34s %12d %5.1f%%   kernel %5.1f%%  user %5.1f%%", nm[c], n[0][c] + n[1][c], 100.0 * (n[0][c] + n[1][c]) / t,
       100.0 * n[0][c] / (W * cyc[0] + 1), 100.0 * n[1][c] / (W * cyc[1] + 1));
     $display("CYCLES ROB full %0d (load at its head %0d), issue queue full %0d, store queue full %0d, no rename checkpoint %0d", rf, rfl, iqf, sqf, ckf);
+    $display("CYCLES store queue full with 0..4 refills: %0d %0d %0d %0d %0d; oldest store has its line: %0d", sqm[0], sqm[1], sqm[2], sqm[3], sqm[4], sqh);
+    for (int e = 0; e < 9; e++) $display("SLOT atomic/fence: %-20s %0d", an[e], am[e]);
+    foreach (sqpc[p]) if (sqpc[p] > sqf / 200) $display("SQFULL %x %0d", p, sqpc[p]);
     for (int e = 0; e < 8; e++) $display("EVENT %s %0d", en[e], ev[e]);
   end
 endmodule
 
 bind rv64_ooo_core slots #(.W(W), .ROB(ROB), .RW(RW), .LMQ(LMQ)) u_slots (
+  .at_pc (q_pc[0]), .mshrs (4'(u_lsu.u_dcache.m_v)), .dc_state (3'(u_lsu.u_dcache.state)), .drained (u_lsu.drained),
+  .a_ready (u_lsu.a_ready), .sp_busy (u_lsu.sp_busy), .st_wait (u_lsu.st_req && !u_lsu.st_ack),
   .sq_low (sq_free > 7 ? 3'd7 : 3'(sq_free)), .sy_st (2'(sy_st)),
   .want (u_fetch.want), .ic_hit (u_fetch.ic_hit), .ck_full (u_fetch.ck_full), .f_fault (u_fetch.f_fault),
   .a_v (u_lsu.a_v), .pt_busy (u_lsu.pt_busy), .m1_v (u_lsu.m1_v && !u_lsu.m1_ptw), .a_rob (u_lsu.a_rob), .m1_rob (u_lsu.m1_rob),

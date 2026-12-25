@@ -17,8 +17,9 @@
 //            it (`pf`), to start the refill that one will need.
 //   fill   : every refill beat, as it arrives (for loads that wait)
 //   special: atomics, uncached accesses, CBOs and the FENCE.I flush, one at a time.
-//            They start once every miss and write-back has finished; the user
-//            drains its stores first and sends no loads meanwhile. The flush
+//            The user sends no loads meanwhile. An atomic is like a store that is served
+//            before those that wait; the others start once every miss and write-back
+//            has finished, and the user drains its stores first. The flush
 //            looks at one set per cycle, and stays while it has a dirty line.
 //
 // Miss handling: the victim way is invalidated when the miss starts, and a
@@ -378,6 +379,10 @@ module rv64_dcache #(
   assign hp_done  = pf_hw;
   assign pf_done  = pf_turn && !pf_hw && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
 
+  // An atomic of a line that is there needn't wait for refills, only for the bank if a beat takes it
+  logic sp_plain, amo_clash;
+  assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;
+  assign amo_clash = fill_valid && fill_beat == sp_addr[4:3];
   assign w_st   = st_ack || amo_write;
   assign w_way  = amo_write ? amo_way : p1_h;
   assign w_idx  = p1_idx;
@@ -541,7 +546,7 @@ module rv64_dcache #(
       case (state)
         // (a CBO needn't wait until earlier write-backs are confirmed: device
         // accesses do, and so does a miss to one of those lines)
-        S_IDLE: if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go) begin
+        S_IDLE: if (sp_req && (sp_plain || (m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)))) && !go) begin
           sp_wrote <= 1'b0;
           unc_sent <= 1'b0;
           f_set    <= '0;
@@ -579,10 +584,10 @@ module rv64_dcache #(
           if (sp_amo_op == AMO_LR) begin
             resv_valid <= 1'b1;
             resv_addr  <= sp_addr[31:2];
-          end else if (sp_amo_op == AMO_SC) begin
+          end else if (sp_amo_op == AMO_SC && !amo_clash) begin
             resv_valid <= 1'b0;
           end
-          state <= S_DONE;
+          if (!amo_clash) state <= S_DONE;          // (else the same again)
         end
 
         S_DONE: state <= S_IDLE;

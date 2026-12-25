@@ -259,17 +259,121 @@ MUTATIONS = {
         'ck_v <= ck_v;'),
     "ooo_dispatch_past_system": (
         "rv64_ooo_core.sv",
-        "assign room[g]  = q_valid[g] && !sy_v && ok;",
+        "assign room[g]  = q_valid[g] && (!sy_v || (sy_bg && !d_sys[g])) && ok;",
         "assign room[g]  = q_valid[g] && ok;",
     ),
     "ooo_system_survives_squash": (
         'rv64_ooo_core.sv',
-        'else if (flush || kill || sy_commit) begin',
+        'else if (flush || (kill && sy_young) || sy_commit) begin',
         'else if (flush || sy_commit) begin'),
+    "ooo_system_dies_with_younger": (
+        'rv64_ooo_core.sv',
+        'else if (flush || (kill && sy_young) || sy_commit) begin',
+        'else if (flush || kill || sy_commit) begin'),
+    "ooo_csr_all_behind": (
+        'rv64_ooo_core.sv',
+        "sy_bg      <= d_bg[0] && !d_wait[0];",
+        "sy_bg      <= d_csr[0] && !d_wait[0];"),
+    "ooo_csr_never_alone": (
+        'rv64_ooo_core.sv',
+        "sy_bg      <= d_bg[0] && !d_wait[0];",
+        "sy_bg      <= d_bg[0];"),
+    "ooo_csr_change_ignored": (
+        'rv64_ooo_core.sv',
+        "assign sy_chg = sy_chk && (sy_env != sy_env_q);",
+        "assign sy_chg = 1'b0;"),
+    "ooo_csr_change_always": (
+        'rv64_ooo_core.sv',
+        "assign sy_chg = sy_chk && (sy_env != sy_env_q);",
+        "assign sy_chg = sy_chk;"),
+    "ooo_csr_change_sum_forgotten": (
+        'rv64_ooo_core.sv',
+        "assign sy_env = {d_priv, sum, mxr, fs_off};",
+        "assign sy_env = {d_priv, 1'b0, mxr, fs_off};"),
+    "ooo_csr_change_mxr_forgotten": (
+        'rv64_ooo_core.sv',
+        "assign sy_env = {d_priv, sum, mxr, fs_off};",
+        "assign sy_env = {d_priv, sum, 1'b0, fs_off};"),
+    "ooo_csr_change_fs_forgotten": (
+        'rv64_ooo_core.sv',
+        "assign sy_env = {d_priv, sum, mxr, fs_off};",
+        "assign sy_env = {d_priv, sum, mxr, 1'b0};"),
+    "ooo_csr_change_seen_late": (
+        'rv64_ooo_core.sv',
+        "assign c_hold   = fa_pend || sy_chk; ",
+        "assign c_hold   = fa_pend; "),
+    "ooo_csr_change_wrong_pc": (
+        'rv64_ooo_core.sv',
+        "else if (sy_chg)   redirect_pc = sy_seq;",
+        "else if (sy_chg)   redirect_pc = sy_pc;"),
+    "ooo_csr_change_wrong_checkpoint": (
+        'rv64_ooo_core.sv',
+        "else if (sy_chg)        {bp_rec_after, bp_rec_ck} = {sy_after, sy_ck};",
+        "else if (1'b0)          {bp_rec_after, bp_rec_ck} = {sy_after, sy_ck};"),
+    "ooo_csr_wrong_entry_waits": (
+        'rv64_ooo_core.sv',
+        "assign lw_set   = sy_chk ? sy_pc[DPW:1] : hpc[DPW:1];",
+        "assign lw_set   = hpc[DPW:1];"),
+    "ooo_csr_port_taken": (
+        'rv64_ooo_core.sv',
+        "sy_commit = !sy_fencei && !p3_busy;",
+        "sy_commit = !sy_fencei;"),
+    "ooo_csr_operand_early": (
+        'rv64_ooo_core.sv',
+        "!sy_got && !sy_rd && prdy[sy_s1];",
+        "!sy_got && !sy_rd;"),
+    "ooo_csr_operand_late": (
+        'rv64_ooo_core.sv',
+        "!sy_got && !sy_rd && prdy[sy_s1];",
+        "!sy_got && !sy_rd && prdy[sy_s1] && sy_head;"),
+    "ooo_store_port_not_paused": (
+        'rv64_ooo_iq.sv',
+        "ready[g] && st[g] && !ga[g] && !sa_hold;",
+        "ready[g] && st[g] && !ga[g];"),
+    "ooo_atomic_passes_same": (
+        'rv64_ooo_lsu.sv',
+        "!fn_wait && am_hit == '0 && !a_leave;",
+        "!fn_wait && !a_leave;"),
+    "ooo_atomic_rl_ignored": (
+        'rv64_ooo_lsu.sv',
+        "a_amo && !a_fence && !a_rl && a_cbo",
+        "a_amo && !a_fence && a_cbo"),
+    "ooo_atomic_passes_fence": (
+        'rv64_ooo_lsu.sv',
+        "!fn_wait && am_hit == '0 && !a_leave;",
+        "am_hit == '0 && !a_leave;"),
+    "ooo_atomic_waits_for_all": (
+        'rv64_ooo_lsu.sv',
+        "(drained || am_pass) && !m1_v",
+        "drained && !m1_v"),
+    "ooo_fence_mark_never_ends": (
+        'rv64_ooo_lsu.sv',
+        "end else if (sq_head == fn_sq) begin",
+        "end else if (drained) begin"),
+    "ooo_atomic_hit_range": (
+        'rv64_ooo_lsu.sv',
+        "assign am_hit[g] = {1'b0, pos} < n_cmt &&",
+        "assign am_hit[g] = {1'b0, pos} + 1'b1 < n_cmt &&"),
+    "dcache_atomic_bank_taken": (
+        'rv64_dcache.sv',
+        "if (!amo_clash) state <= S_DONE;",
+        "state <= S_DONE;"),
+    "dcache_sc_twice": (
+        'rv64_dcache.sv',
+        "end else if (sp_amo_op == AMO_SC && !amo_clash) begin",
+        "end else if (sp_amo_op == AMO_SC) begin"),
+    "dcache_atomic_waits_for_refills": (
+        'rv64_dcache.sv',
+        "assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;",
+        "assign sp_plain  = 1'b0;"),
+    "dcache_cbo_beside_refills": (
+        'rv64_dcache.sv',
+        "assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;",
+        "assign sp_plain  = sp_amo && !sp_flush;"),
     "ooo_system_before_older_done": (
         'rv64_ooo_core.sv',
-        'assign sy_read = sy_v && (sy_st == Y_WAIT) && head_valid && rb_sys[h0];',
-        'assign sy_read = sy_v && (sy_st == Y_WAIT);'),
+        'assign sy_head  = head_valid && (sy_rob == h0);',
+        "assign sy_head  = 1'b1;"),
     "ooo_kill_squashes_branch": (
         'rv64_ooo_core.sv',
         "rob_tail <= rob_head + {1'b0, kill_age} + 1'b1;",
@@ -293,11 +397,11 @@ MUTATIONS = {
     ),
     "ooo_irq_splits_special": (
         'rv64_ooo_core.sv',
-        'head_valid && !sp_lock && !fa_pend &&',
-        'head_valid && !fa_pend &&'),
+        'head_valid && !sp_lock && !c_hold &&',
+        'head_valid && !c_hold &&'),
     "ooo_irq_hides_false_jump": (
         'rv64_ooo_core.sv',
-        '!sp_lock && !fa_pend &&',
+        '!sp_lock && !c_hold &&',
         '!sp_lock &&'),
     "ooo_false_jump_ignored": (
         'rv64_ooo_core.sv',
@@ -557,8 +661,8 @@ MUTATIONS = {
         'else if (rp_take)  redirect_pc = fa_pc;'),
     "ooo_violation_not_learnt": (
         'rv64_ooo_core.sv',
-        "if (rp_take)      lw_tab[lw_set] <= 1'b1;",
-        ''),
+        "if (rp_take || sy_chg) lw_tab[lw_set] <= 1'b1;",
+        "if (sy_chg) lw_tab[lw_set] <= 1'b1;"),
     "ooo_walk_sees_wrong_path_store": (
         'rv64_ooo_lsu.sv',
         'assign pt_look  = !iw_req && !(a_old && a_sq == sq_cmt);',
@@ -659,7 +763,7 @@ MUTATIONS = {
         'head_valid &&'),
     "ooo_special_passes_stores": (
         'rv64_ooo_lsu.sv',
-        'drained && !m1_v && !m2_v && !pt_busy &&',
+        '(drained || am_pass) && !m1_v && !m2_v && !pt_busy &&',
         '!m1_v && !m2_v && !pt_busy &&'),
     "ooo_special_beside_walk": (
         'rv64_ooo_lsu.sv',
@@ -736,8 +840,8 @@ MUTATIONS = {
         'assign p0_ok = free_v &&'),
     "dc_special_before_misses_done": (
         'rv64_dcache.sv',
-        "S_IDLE: if (sp_req && m_v == '0 && (wb_v",
-        "S_IDLE: if (sp_req && (wb_v"),
+        "S_IDLE: if (sp_req && (sp_plain || (m_v == '0 && (wb_v",
+        "S_IDLE: if (sp_req && (sp_plain || ((wb_v"),
     "sb_oldest_store_wins": (
         'rv64_dmem.sv',
         '    for (int i = 0; i < SB_DEPTH; i++)\n      for (int b = 0; b < 8; b++)',

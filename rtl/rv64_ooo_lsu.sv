@@ -111,6 +111,7 @@ module rv64_ooo_lsu
   input  logic [1:0]    i_cbo,                   // CBO: {write back, invalidate}
   input  logic          i_fence,
   input  logic [4:0]    i_amo_op,
+  input  logic          i_rl,                    // atomic: after all stores before it
   input  logic [SW:0]   i_sq,
 
   // Issue, second port: a store that only wants its address translated. Never held up
@@ -232,7 +233,7 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_old, a_retry, a_box, a_fence;
+  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_rl, a_old, a_retry, a_box, a_fence;
   logic [1:0]    a_cbo;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
@@ -335,7 +336,7 @@ module rv64_ooo_lsu
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       a_v <= 1'b0;  a_rob <= '0;  a_d <= '0;  a_op1 <= 64'b0;  a_op2 <= 64'b0;  a_imm <= 64'b0;
-      a_op1_ld <= 1'b0;  a_op2_ld <= 1'b0;  a_f3 <= 3'd0;  a_we <= 1'b0;  a_amo <= 1'b0;
+      a_op1_ld <= 1'b0;  a_op2_ld <= 1'b0;  a_f3 <= 3'd0;  a_we <= 1'b0;  a_amo <= 1'b0;  a_rl <= 1'b0;
       a_amo_op <= 5'd0;  a_cbo <= 2'd0;  a_fence <= 1'b0;  a_sq <= '0;  a_ix <= '0;  a_box <= 1'b0;
     end else if (i_valid) begin                  // (the issue queue has applied the squash)
       a_v      <= 1'b1;
@@ -352,6 +353,7 @@ module rv64_ooo_lsu
       a_we     <= i_we;
       a_amo    <= i_amo;
       a_amo_op <= i_amo_op;
+      a_rl     <= i_rl;
       a_cbo    <= i_cbo;
       a_fence  <= i_fence;
       a_sq     <= i_sq;
@@ -881,6 +883,33 @@ module rv64_ooo_lsu
   // ===================================================== special accesses
   logic drained, sp_wrote, fl_busy;
   assign drained = (sq_head == sq_cmt);
+  // An atomic without `rl` needn't wait until the stores before it are written: only for those of the
+  // same doubleword (told by the address in the page) and those before the last FENCE. It looks at them
+  // in its first cycle at the head, when all of them have committed, and starts in the next
+  logic          a_head, am_pass, fn_wait;
+  logic [SW:0]   fn_sq;
+  logic [SW:0]   n_cmt;
+  logic [SQ-1:0] am_hit;
+  assign a_head = a_live && head_valid && (a_rob == rob_head);
+  assign n_cmt  = sq_cmt - sq_head;
+  for (genvar g = 0; g < SQ; g++) begin : g_am
+    logic [SW-1:0] pos;
+    assign pos       = SW'(g) - hx;
+    assign am_hit[g] = {1'b0, pos} < n_cmt && !sq_nop[g] && sq_addr[g][8:0] == va[11:3];
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      am_pass <= 1'b0;  fn_wait <= 1'b0;  fn_sq <= '0;
+    end else begin
+      am_pass <= a_head && a_amo && !a_fence && !a_rl && a_cbo == '0 && !fn_wait && am_hit == '0 && !a_leave;
+      if (a_go_fn) begin
+        fn_wait <= !drained;
+        fn_sq   <= sq_cmt;
+      end else if (sq_head == fn_sq) begin
+        fn_wait <= 1'b0;
+      end
+    end
+  end
   // FENCE: at the head of the ROB all older loads have their data. The younger ones
   // have been waiting in the issue queue, as behind an atomic
   assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);
@@ -889,7 +918,7 @@ module rv64_ooo_lsu
   // PTE's miss during a flush would lose the dirty line it evicts. Nor in the cycle in which a walk ends:
   // its translation may evict the special access's own one, which then would walk beside itself
   assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
-                   drained && !m1_v && !m2_v && !pt_busy && !pt_done &&
+                   (drained || am_pass) && !m1_v && !m2_v && !pt_busy && !pt_done &&
                    (a_amo || !a_we || sq_dv[ax]);
   assign fl_done = fl_busy && sp_done;
 

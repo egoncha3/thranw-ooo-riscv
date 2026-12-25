@@ -92,6 +92,7 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `NEVER("a refill replaces another", go && m_v[free_id])
   `NEVER("the write-back queue runs over", wb_push && wb_full)
   `NEVER("a refill during a flush, a CBO or an uncached access", go && state != 3'd0 && state != 3'd4)
+  `NEVER("an atomic and a store write in one cycle", amo_write && st_ack)
   `NEVER("a load beside a special operation", ld_req && state != 3'd0)
   `NEVER("a refill in flight beside a flush, a CBO or an uncached access", (state == 3'd1 || state == 3'd3 || state == 3'd6) && m_v != '0)
   for (genvar g = 0; g < MSHRS; g++) begin : g_m

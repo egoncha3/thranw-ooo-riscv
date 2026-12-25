@@ -19,5 +19,5 @@ for t in "$@"; do
         *) a=("+hex=build/bench/$isa/$t/bench.hex");;
     esac
     (cd "$PWD"; "$out/sim/Vrv64_soc" "${a[@]}" +max=400000000 +mem_maxlat=0 "+mem_minlat=${MEM:-30}" > "$out/$t.log" 2> "$out/$t.err" || true
-     grep -a "^SLOT\|^CYCLES\|^EVENT\|^---" "$out/$t.log" > "$out/$t.txt"; echo "$t: $(grep -a '^---' "$out/$t.txt" | tail -1)") &
+     grep -a "^SLOT\|^SQF\|^CYCLES\|^EVENT\|^---" "$out/$t.log" > "$out/$t.txt"; echo "$t: $(grep -a '^---' "$out/$t.txt" | tail -1)") &
 done; wait
