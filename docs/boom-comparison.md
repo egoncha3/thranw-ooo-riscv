@@ -11,7 +11,7 @@ programs in simulation behind the same memory, and the same Vivado run on the sa
 - **BOOM's clock is a lower bound:** it met its target in every run so far (80, 100 and 115 MHz), and its limit isn't known until a run misses. If it goes
   higher, our lead shrinks. Our 3-wide core met its 130 MHz too, but there is probably little left: the 2-wide one reached 132.3 with 150 asked for.
 - **BOOM large and mega have no clock on this chip.** Large takes 206,718 of its 230,400 LUTs after synthesis (90%) and was not placed;
-  mega wasn't tried. For both there are only figures per MHz.
+  mega needs 377,797 (164%) and doesn't fit, 3.9 times as many as our 3-wide core. For both there are only figures per MHz.
 - All of this is on small programs and in an FPGA. BOOM is made for large programs and for chips: see "What is fair here".
 
 Our 3-wide core is main at c8cb473, but **measured without its last change to the L2** (it fetches fewer lines ahead while they aren't used): the
@@ -57,7 +57,7 @@ rv64gc programs, 256 KiB L2, memory that answers at once unless it says otherwis
 |---|---:|---:|---:|---:|---:|---:|---:|
 | BOOM medium | 116.2 MHz or more | 115 | 118,087 | 61,941 | 35 | 61 | 196,700 |
 | BOOM large, *after synthesis only* | *none* | 70 | 206,718 | 91,429 | 85 | 61 | 329,800 |
-| BOOM mega | *none* | | *not run* | | | | *ran out of memory (15 GB)* |
+| BOOM mega, *after synthesis only* | *none* | 70 | 377,797 | 119,622 | 105 | 72 | *ran out of memory (15 GB)* |
 | Ours, 2 wide | 132.3 MHz | 150 | 84,075 | 25,545 | 18 | 22 | 90,700 |
 | Ours, 3 wide | 131.8 MHz or more | 130 | 97,112 | 22,070 | 20 | 22 | |
 | *the core in it alone* | | | 96,778 | 21,801 | 4 | 22 | |
@@ -289,4 +289,4 @@ bench/boom/run.py boom-mega,ours coremark64,bench 0,30  # simulators, programs, 
 bench/boom/report.py                                    # fills the tables of this file
 ```
 
-**Not done:** a clock for BOOM large and mega, mega's size, a target that BOOM medium misses, our figures with main's last change to the L2, Linux or any large program on both, power, BOOM v4, several cores.
+**Not done:** a clock for BOOM large and mega, a target that BOOM medium misses, our figures with main's last change to the L2, Linux or any large program on both, power, BOOM v4, several cores.
