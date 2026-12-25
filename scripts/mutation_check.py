@@ -2229,6 +2229,14 @@ MUTATIONS = {
         "rv64_biu.sv",
         "(pick != ID_U || u_be == 8'hFF)      ? 3'd3 :",
         "1'b1 ? 3'd3 :"),
+    "csr_undelegated_s_interrupt_cause": (
+        'rv64_csr.sv',
+        "assign irqs        = (m_int != 12'b0) ? m_int : s_int;",
+        "assign irqs        = (m_int & 12'h888) | s_int;"),
+    "csr_write_pairs_with_next": (
+        'rv64_core.sv',
+        "(a_csr && (q_inst0[13:12] == 2'b01 || a_rs1 != 5'd0)) ||",
+        ""),
     "csr_seip_pin_latched": (
         "rv64_csr.sv",
         "rdata[9] && !(addr == 12'h344 && !seip),",

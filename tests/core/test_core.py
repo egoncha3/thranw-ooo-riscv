@@ -2172,6 +2172,84 @@ def test_irq_software_and_masking():
     assert all(t[0] == IRQ_BIT | 3 for t in res["traps"])
 
 
+# What allows interrupts changes, with one pending or just arriving. Allowed again: it must be taken before the next
+# instruction. Forbidden: it may come before that, but not any more afterwards. Each way to say it, at every distance
+# from the write that raises it. x10: an interrupt's bit in mie (software), x12: MPIE
+_IRQ_SWITCH = {
+    "mie_bit": ("csrsi mstatus, 8", "csrci mstatus, 8"),
+    "mie": ("csrw  mie, x10", "csrw  mie, x0"),
+    "mideleg": ("csrw  mideleg, x0", "csrw  mideleg, x11"),       # (a delegated one doesn't interrupt M)
+    "mret": ("la x21, 7f\n csrw mepc, x21\n csrs mstatus, x20\n csrs mstatus, x12\n mret\n7:",
+             "la x21, 7f\n csrw mepc, x21\n csrs mstatus, x20\n csrc mstatus, x12\n {raise}\n mret\n7:"),
+}
+
+
+@pytest.mark.parametrize("kind", list(_IRQ_SWITCH))
+def test_irq_and_what_allows_it(kind):
+    on, off = _IRQ_SWITCH[kind]
+    sup = kind == "mideleg"                              # supervisor software interrupt: only that can be delegated
+    raise_ = "csrs  mip, x11" if sup else "sw    x13, 0(x14)"
+    body = f"""
+        la   x9, 8f
+        csrw mtvec, x9
+        li   x10, 8
+        li   x11, 2
+        li   x12, 0x80
+        li   x20, 0x1800                 # (MPP: MRET stays in M)
+        li   x13, 1
+        li   x14, 0x2000000
+        li   x25, 0
+        csrs mstatus, x12
+        csrw mie, {"x11" if sup else "x10"}
+        csrsi mstatus, 8
+        j    1f
+
+        .balign 4
+8:      csrr x29, mcause
+        bgez x29, 9f
+        addi x25, x25, 1
+        sw   x0, 0(x14)
+        lw   x29, 0(x14)
+        csrc mip, x11
+        csrr x28, mepc
+        csrw mepc, x21                   # as before the interrupt
+        csrc mstatus, x12
+        csrsi mstatus, 8
+        jr   x28
+9:      j    trap_handler
+1:
+"""
+    for n in range(24):
+        wait = "        addi x15, x15, 1\n" * n
+        forbid = off.replace("{raise}", raise_ + "\n" + wait) if "{raise}" in off else f"{raise_}\n{wait}        {off}"
+        body += f"""
+        {forbid}
+        mv   x5, x25                     # (taken by now, or not until it is allowed)
+        addi x16, x16, 1
+        mul  x17, x16, x16
+        ld   x18, 0(x31)
+        addi x16, x16, 1
+        divu x17, x16, x13
+        mv   x6, x25
+        beq  x5, x6, 2f
+        ebreak                           # taken although forbidden
+2:      {raise_}
+        fence
+        {"csrr x7, mip" if sup else "lw   x7, 0(x14)"}
+        mv   x5, x25
+        {on}
+        mv   x6, x25
+        addi x5, x5, 1
+        beq  x5, x6, 3f
+        ebreak                           # not taken at once
+3:
+"""
+    body += "        csrw mie, x0\n        csrci mstatus, 8\n"
+    res = check_vs_iss(f"irq_switch_{kind}", programs.wrap(body), min_irqs=24, mem_maxlat=0)
+    assert {t[0] for t in res["traps"]} == {IRQ_BIT | (1 if sup else 3)}, res["traps"]
+    assert len(res["traps"]) > 24, "never taken before it was forbidden"
+
+
 def test_irq_external_during_long_ops():
     # Interrupts constantly arriving while divides, loads and branches run
     body = "".join(f"""

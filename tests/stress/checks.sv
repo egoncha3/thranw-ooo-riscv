@@ -194,9 +194,12 @@ bind rv64_ooo_lsu chk_ooo_lsu #(.LMQ(LMQ), .MSHRS(MSHRS), .SQ(SQ), .MW(MW), .SW(
   .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .pt_tlb (u_ptw.state == 2'd3), .*);
 bind rv64_ooo_core chk_prf #(.NR(NRD), .L0(NRC), .NL(W), .NW(NWR), .PW(PW), .BW(BKW), .N(NA+ROB)) u_chk_prf (
   .ra (pr_ra), .src (pr_src), .lvt (lvt), .we (pr_we), .wa (pr_wa), .*,
-  .rv (NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, W'(0), (2*W-4)'({i_v[NIP-1] && !i_s2_ld[NIP-1], i_v[NIP-1] && !i_s1_ld[NIP-1]}),
-             i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
-             i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})));
+  .rv ((W == 3) ? NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, 3'b000, i_v[NIP-1] && !i_s2_ld[NIP-1], i_v[NIP-1] && !i_s1_ld[NIP-1],
+                        i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
+                        i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})
+                : NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, 2'b00,
+                        i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
+                        i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})));
 bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR)) u_chk (.*);
 `else
 bind rv64_core chk_core u_chk (.*);
