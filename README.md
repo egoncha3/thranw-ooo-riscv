@@ -110,7 +110,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 681/681 bugs caught (152 in the out-of-order modules), each when its file last changed | |
+| Mutation check | all caught, each when its file last changed; of the 776 now, the full run on the three-wide core is still to do | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
