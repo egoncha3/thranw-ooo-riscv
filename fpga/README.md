@@ -39,7 +39,8 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 
 | | Clock | Asked for | LUTs | FF | Slowest path |
 |---|---:|---:|---:|---:|---|
-| **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
+| **In-order** (commit cda1c2b) | **151.6 MHz** | 150 | 53,022 | 13,764 | store data in M1 -> result register of M2, 23 levels |
+| an older version | 130.3 MHz | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
 | **Out-of-order, three wide, second memory port** (commit 19a19ac) | **131.8 MHz** | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
