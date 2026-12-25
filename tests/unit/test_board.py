@@ -115,7 +115,7 @@ def test_board(test, memory):
     if test == "registers" and memory == "slow":
         pytest.skip("the same")
     work = sim.BUILD / "unit" / f"board_{test}_{memory}"
-    env = {"HELLO": image("hello", HELLO, work), "STORM": image("storm", STORM, work), "OOO": str(int(sim.OOO)), "L2_KB": "4"}
+    env = {"HELLO": image("hello", HELLO, work), "STORM": image("storm", STORM, work), "OOO": str(int(sim.OOO)), "BOARD_L2_KB": str(dict(PARAMS)["L2_KB"])}
     sim.run_test("rv64_board_sim", "tb_board", work, test_filter=test, params=PARAMS, plusargs=MEMORIES[memory], extra_env=env)
 
 

@@ -518,6 +518,10 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         '(now && m1_addr[31:3] == pa[31:3]',
         "(1'b0 && m1_addr[31:3] == pa[31:3]"),
+    "ooo_store_data_in_same_cycle_lost": (
+        'rv64_ooo_lsu.sv',
+        '(sq_av[sd_ix] || (a_go_st && ax == sd_ix) ||',
+        '(sq_av[sd_ix] ||'),
     "ooo_violation_blames_older_loads": (
         'rv64_ooo_lsu.sv',
         'assign viol[g] = (a_go_st && (age > a_age) &&',

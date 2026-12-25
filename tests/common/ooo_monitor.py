@@ -46,6 +46,10 @@ EVENTS = [
     "store address finds its data there", "store address and data in one cycle",
     "store address arrives with a load for the same doubleword",
     "mispredict squashes a store in the store port", "store address during a special access",
+    "early read found by the first port", "early read in lookup found by the first port", "store address through the first port",
+    "first port: store address finds its data there", "first port: store address before its data",
+    "first port: store address and data in one cycle", "first port: store address while a load stays in lookup",
+    "first port: ... for the same doubleword",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
 WIDE_EVENTS = [                        # with three instructions per cycle
@@ -115,6 +119,14 @@ async def monitor(dut, seen: Counter) -> None:
         assert (i(c.rob_tail) - i(c.rob_head)) % (2 * n_rob) == len(rob), "ROB count"
         assert (i(c.sq_tail) - i(lsu.sq_cmt)) % (2 * n_sq) == sum(e[5] for e in rob), "store queue count"
         assert bin(i(c.ck_v)).count("1") == sum(e[6] and not e[7] for e in rob), "checkpoints in use"
+        # A finished store has its address and its data. (Not one that faults, and nothing behind that will commit)
+        av, dv, done, pos = i(lsu.sq_av), i(lsu.sq_dv), i(c.rb_done), i(lsu.sq_cmt)
+        for e in rob:
+            if i(c.ex_v) and e[0] == i(c.ex_rob):
+                break
+            if e[5]:
+                assert not done >> e[0] & 1 or (av & dv) >> pos % n_sq & 1, "store finished without address or data"
+                pos += 1
         if expect_bp is not None:
             got = groups.state()
             assert got == expect_bp[0], f"{expect_bp[1]}: predictor state {got}, expected {expect_bp[0]}"
@@ -153,6 +165,24 @@ async def monitor(dut, seen: Counter) -> None:
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
+        early = set()                  # loads that read before the stores that get their addresses now
+        # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted
+        if i(lsu.a_go_st):
+            pa, be, age = i(lsu.pa) >> 3, i(lsu.a_be), idx.get(i(lsu.a_rob), 999)
+            hits = [k for k, (a, m) in enumerate(zip(fields(i(lsu.lt_addr), 29, n_rob), fields(i(lsu.lt_be), 8, n_rob)))
+                    if i(lsu.lt_v) >> k & 1 and a == pa and m & be and idx.get(k, -1) > age]
+            seen["early read found by the first port"] += hits != []
+            if i(lsu.iq_lk_done) and i(lsu.m1_addr) >> 3 == pa and i(lsu.m1_be) & be and idx.get(i(lsu.m1_rob), -1) > age:
+                hits.append(i(lsu.m1_rob))
+                seen["early read in lookup found by the first port"] += 1
+            early |= set(hits)
+            ax = i(lsu.ax)
+            seen["store address through the first port"] += 1
+            seen["first port: store address finds its data there"] += i(lsu.sq_dv) >> ax & 1
+            seen["first port: store address before its data"] += not i(lsu.sq_dv) >> ax & 1
+            seen["first port: store address and data in one cycle"] += i(lsu.sd_v) and i(lsu.sd_ix) == ax
+            seen["first port: store address while a load stays in lookup"] += stays
+            seen["first port: ... for the same doubleword"] += stays and i(lsu.m1_addr) >> 3 == pa
         if i(lsu.b_go):
             assert not i(lsu.sq_av) >> i(lsu.bx) & 1, "a store gets a second address"
             assert idx.get(i(lsu.b_rob)) is not None and rob[idx[i(lsu.b_rob)]][5], "address for something that isn't a store in flight"
@@ -163,13 +193,14 @@ async def monitor(dut, seen: Counter) -> None:
             if i(lsu.iq_lk_done) and i(lsu.m1_addr) >> 3 == pa and i(lsu.m1_be) & be and idx.get(i(lsu.m1_rob), -1) > age:
                 hits.append(i(lsu.m1_rob))
                 seen["early read in lookup found by the store port"] += 1
-            assert all(i(c.viol) >> k & 1 for k in hits), "load that read too early"
+            early |= set(hits)
             seen["load and store address in one cycle"] += i(lsu.a_go_ld)
             seen["store's base from load align stage"] += i(lsu.b_op1_ld)
             seen["store address finds its data there"] += i(lsu.bs_done)
             seen["store address and data in one cycle"] += i(lsu.sd_v) and i(lsu.sd_ix) == i(lsu.bx)
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
             seen["store address during a special access"] += i(lsu.sp_busy)
+        assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == early, "loads that read too early, and no others"
         seen["store goes back to the first port"] += i(lsu.iq_b_retry)
         seen["load run again"] += i(c.rp_take)
         todo = i(iq.todo) & i(iq.ready) & ~i(iq.fl) & ~i(iq.may)
