@@ -418,6 +418,112 @@ def test_ooo_wrong_path_into_device(mode):
     assert res["ooo_seen"]["mispredict squashes fetch outside RAM"] >= 4, res["ooo_seen"]
 
 
+def _walk_beside_special(special: str, rounds: int = 64) -> str:
+    # Each round: a wrong-path load starts a page-table walk, whose first reads miss the D$. The right path
+    # goes on with a special access, which waits for the first miss as well; then the walk's next reads would run
+    # beside it. Even rounds: two levels, the root's entries 4 to 7 all lead to pt_alias, so the PTE comes
+    # with any of the line's four beats. Odd rounds: three levels, and two misses.
+    body = f"""
+        li   x10, -1
+        li   x11, 1
+        la   x20, pt_root
+        la   x22, pt_alias
+        la   x23, pt_l1
+        la   x9, pt_l0 + 2048
+        li   x21, 0x2004000
+        ld   x5, 48(x20)
+        sd   x5, 32(x20)
+        sd   x5, 40(x20)
+        sd   x5, 56(x20)
+        addi x24, x20, 32
+"""
+    for k in range(rounds):
+        body += f"""
+        sfence.vma
+        li   x8, {0x8010_0000 + 4096 * k if k & 1 else 0x1_0000_0000 + (k // 2 % 4 << 30) + 8 * k:#x}
+        ld   x5, 0(x31)
+        ld   x5, 0(x21)
+        ld   x5, 0(x22)
+        ld   x5, {8 * k}(x9)
+        {programs.cbo(2, 'x23')}
+        {programs.cbo(2, 'x20' if k & 1 else 'x24')}
+        fence
+        ld   x13, 0(x31)            # (the branch gets ready some time after the fence, during the walk)
+        or   x13, x13, x11
+""" + "        addi x13, x13, 0\n" * (k * 5 % 32) + f"""        bnez x13, 1f
+        ld   x6, 0(x8)
+        .balign 32
+1:      {special}
+        addi x7, x7, 1
+"""
+    return body
+
+
+SPECIAL = {"atomic": "amoadd.d x7, x11, (x31)", "device": "ld   x7, 0(x21)"}
+
+
+@pytest.mark.parametrize("kind", list(SPECIAL))
+def test_ooo_walk_beside_special_access(kind):
+    """A page-table walk whose load is gone goes on. A special access must not run beside it: an atomic
+    read the PTE instead of its own data, and a PTE that came together with a device's answer was lost."""
+    res = check_vs_iss(f"walk_beside_special_{kind}",
+                       programs.wrap(_walk_beside_special(SPECIAL[kind]), paged={"mode": "S", "pages": "4k",
+                                                                                 "menvcfg": programs.ENV_CBCFE}),
+                       bp_check=True, mem_minlat=20, mem_maxlat=12)
+    assert res["ooo_seen"]["special access waits for a page walk"] >= 10, dict(res["ooo_seen"])
+
+
+def _walk_beside_flush(rounds: int = 24) -> str:
+    # The same with FENCE.I, which writes the D$ back set by set. The walk's last read misses in a set
+    # that is full of dirty lines and not written back yet: the line it evicts must not get lost.
+    body = """
+        li   x11, 1
+        la   x20, pt_root
+        la   x9, pt_l0 + 2048
+        li   x5, 4095
+        add  x21, x19, x5
+        not  x5, x5
+        and  x21, x21, x5
+        li   x5, 2048
+        add  x21, x21, x5           # page offset 2048: the PTE's cache set
+        li   x18, 4096
+"""
+    for k in range(rounds):
+        body += f"""
+        sfence.vma
+        li   x8, {0x8010_0000 + 4096 * 4 * k:#x}
+        addi x24, x9, {32 * k}
+        addi x22, x21, {32 * k}
+        ld   x5, 0(x24)
+        {programs.cbo(2, 'x24')}
+""" + f"""        addi x7, x7, 3
+        sd   x7, 0(x22)
+        add  x22, x22, x18
+""" * 6 + f"""
+        ld   x5, 0(x31)             # (after the stores' own walks, and before the root leaves the D$)
+        ld   x5, 0(x20)
+        {programs.cbo(2, 'x20')}
+        fence
+        ld   x13, 0(x31)
+        or   x13, x13, x11
+""" + "        addi x13, x13, 0\n" * (k * 5 % 32) + f"""        bnez x13, 1f
+        ld   x6, 0(x8)
+        .balign 32
+1:      fence.i
+        addi x22, x21, {32 * k}
+""" + """        ld   x5, 0(x22)
+        add  x22, x22, x18
+""" * 6
+    return body
+
+
+def test_ooo_walk_beside_flush():
+    res = check_vs_iss("walk_beside_flush",
+                       programs.wrap(_walk_beside_flush(), paged={"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}),
+                       bp_check=True, mem_minlat=20, mem_maxlat=12)
+    assert res["ooo_seen"]["flush waits for a page walk"] >= 10, res["ooo_seen"]
+
+
 @rob32
 def test_ooo_corner_cases():
     """The random programs reach every corner case of the core, with the
@@ -435,6 +541,9 @@ def test_ooo_corner_cases():
         run(f"rand{k}", programs.random_program(2000 + k, length=700), mem_maxlat=lat, mem_minlat=extra)
         run(f"irq{k}", programs.random_program(2100 + k, length=700, irq={"timer_first": 300, "external": True}),
             ext_irq={"seed": k, "min_gap": 20, "max_gap": 200}, mem_maxlat=lat, mem_minlat=extra)
+    cbo = {"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}
+    run("walk_special", programs.wrap(_walk_beside_special(SPECIAL["device"], rounds=12), paged=cbo), mem_minlat=20)
+    run("walk_flush", programs.wrap(_walk_beside_flush(rounds=8), paged=cbo), mem_minlat=20)
     run("paged", programs.random_program(2200, length=800, paged={"mode": "S", "pages": "4k"}))
     run("wrong", programs.wrap("    mv x20, x19\n" + "".join(
         _wrong_path(*WRONG_PATH[w], rounds=4) for w in ("csr", "exceptions", "misses", "registers"))))
