@@ -19,7 +19,7 @@
 // One answer for every PTE read that the walker waits for, wherever it is
 module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) (
   input logic clk, rst_n, pt_req, pt_busy, m1_v, m1_ptw, m2_v, m2_ptw, a_v, a_kill, sp_busy, sp_done, sp_ld, fl_busy, a_go_sp, sp_lock,
-  input logic flush, kill, tlb_flush, dtlb_fill, itlb_fill, sq_pop, st_req, sp_we_amo,
+  input logic flush, kill, tlb_flush, dtlb_fill, itlb_fill, sq_pop, st_req, sp_we_amo, pt_tlb,
   input logic [LMQ-1:0] q_v, q_got, q_ptw,
   input logic [LMQ-1:0][MW-1:0] q_mshr,
   input logic [LMQ-1:0][1:0] q_beat,
@@ -28,6 +28,7 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   input logic [SW:0] sq_head, sq_cmt, sq_tail,
   input logic [SQ-1:0] sq_av, sq_dv, sq_nop
 );
+  // (pt_tlb: the walker looks into its own TLB, in versions that have one; it reads nothing then)
   int reads;
   logic lost, half;
   always_comb begin
@@ -40,7 +41,7 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
     for (int i = 0; i < SQ; i++)
       half |= (SW+1)'(SW'(i) - sq_head[SW-1:0]) < (sq_cmt - sq_head) && !sq_nop[i] && !(sq_av[i] && sq_dv[i]);
   end
-  `NEVER("a PTE read got lost, or there are two", reads != int'(pt_busy && !pt_req))
+  `NEVER("a PTE read got lost, or there are two", reads != int'(pt_busy && !pt_req && !pt_tlb))
   `NEVER("a missed load waits for a doubleword that won't come", lost)
   `NEVER("a committed store without address or data", half)
   `NEVER("store queue pointers", (sq_cmt - sq_head) > (sq_tail - sq_head) || (sq_tail - sq_head) > (SW+1)'(SQ))
@@ -147,7 +148,7 @@ endmodule
 
 `ifndef NO_OOO
 bind rv64_ooo_lsu chk_ooo_lsu #(.LMQ(LMQ), .MSHRS(MSHRS), .SQ(SQ), .MW(MW), .SW(SW)) u_chk (
-  .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .*);
+  .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .pt_tlb (u_ptw.state == 2'd3), .*);
 bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR)) u_chk (.*);
 `endif
 bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
