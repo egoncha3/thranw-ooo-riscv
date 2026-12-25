@@ -1,8 +1,11 @@
 # Two cores: a design study
 
-Nothing of this is built. *(m)* = measured in this project, *(e)* = estimate. **Recommendation:** two out-of-order cores; the
-D$s stay write-back and become coherent (MESI) through a small **hub in front of the L2** that keeps a copy of their tags.
-Built in steps that each pay off, or at least cost nothing, with one core.
+No RTL of this exists yet, only a model of the protocol (`scripts/cohmodel/`, section 1). *(m)* = measured in this project, *(e)* = estimate.
+**The design:** two out-of-order cores; the D$s stay write-back and become coherent (MESI) through a small **hub in front of the L2**
+that keeps a copy of their tags. Built in steps that each pay off, or at least cost nothing, with one core.
+
+**Decided by the user:** two out-of-order cores, built for two and not for four. A single core may lose at most 1% of its cycles and no MHz. The second
+core goes in after the first run on the real board (January); preparation may start earlier. **Still open:** coherent devices as the first goal (step 3).
 
 ## 1. Coherence
 
@@ -15,7 +18,7 @@ Every CBO, uncached access and atomic runs alone in the D$, after all its misses
 | `rv64_l2` | unchanged with tag copies; an *inclusive* L2 also needs presence bits and recalls | unchanged | must take small writes faster, and do atomics |
 | `rv64_axi_*` | the hub replaces `merge`; request says "to write" and which way; probe and "refill done" wires | `merge` with 3 masters, snoop bus | `merge` with 3 masters, invalidation wires |
 | One core gets slower by | 0 if the tag copies are read beside the L2; else 1 cycle per L2 hit = 1.0% *(m)* | 2 to 3 cycles per miss *(e)*, unless hidden | L2 busy 15% of the time with stores alone, 59% without merging (below) |
-| Line dirty in the other D$ | about 15 to 20 cycles more than an L2 hit *(e)* | about 10 *(e)* | nothing: the L2 always has it |
+| Line dirty in the other D$ | about 20 to 25 cycles more than an L2 hit *(e)* | about 10 *(e)* | nothing: the L2 always has it |
 | LUTs, all together *(e)* | 4,000 to 6,000 | 3,000 to 5,000 | 2,000 to 4,000 |
 | Devices, more cores | a device is one more requester; four cores fit | the bus must carry devices too; two cores only | good |
 | Can deadlock | yes: rules below | the same cases, without a central place that orders them | hardly |
@@ -30,24 +33,43 @@ the hub (`rv64_hub`) holds a copy of both D$s' tags: 2 x 4 ways x 128 sets, abou
 line, so **one core alone never asks twice**. A store to a shared line is an ordinary miss into the same way.
 A dirty line goes back through the write-back queue, and then the L2 answers; direct transfer can come later.
 
-What can hang or go wrong, and the rule for each:
+**The rules.** `python3 scripts/cohmodel/run.py` visits every state of a small machine (2 cores, 2 lines in one D$ set; loads, stores,
+LR/SC, atomics, CBO.CLEAN, squashed loads; requests, write addresses, write data, confirmations, refills and probes in any order). It checks: one writer; every load
+sees the latest value; the tag copies miss nothing; SC never succeeds wrongly; nothing waits for ever. Leaving out any rule below gives a fault.
 
-| Case | Rule |
-|---|---|
-| Probe for a line that is in the write-back queue | the D$ answers "not here, it is on its way"; the hub waits for the write. **Writes are always accepted**, whatever else waits |
-| Refill request overtakes the write-back of its victim (AR and AW are separate) | the request names its victim. The hub forgets a dirty one only when its write has arrived; until then others wait for it. Otherwise they read an old line from the L2 |
-| Probe while the same line is being refilled | the hub handles one request per line at a time, until the D$ says "refill done". So a probe never meets a granted, half-arrived line, and a D$ with a request still *queued* answers at once |
-| Both want the same line | the store, atomic or LR that waited gets its turn first: a probe is held for a few cycles, by a counter, never by a condition |
-| Probe during a special access or FENCE.I | specials now wait for all misses. A probe must get in **before** they start and between their sets; only LOOK -> AMO -> write (3 cycles) holds it |
-| LR/SC | LR takes the line exclusively. The reservation ends by probe, eviction or trap. Probes wait up to about 60 cycles after LR, and the line isn't replaced meanwhile, not even by wrong-path loads: else two loops can starve each other |
-| Uncached access | goes past the D$s and probes nothing, as today; mixing both views stays software's problem |
+| | Rule | Without it |
+|---|---|---|
+| **Data** | A miss is requested only after the *addresses* of all write-backs of the replaced line were accepted, also of one that a CBO has just cleaned | old value read |
+| | The hub reads a line only when no accepted write to it is unfinished (the L2 does that now) | old value |
+| | A D$ answers a probe only when no write-back of that line of its own is unconfirmed | old value |
+| | A miss on a line in the own write-back queue waits for the confirmation (as now) | old value |
+| | The hub works on one request per line until the D$ has the whole refill | D$ holds an unlisted line |
+| | A request to write takes all other copies first; "exclusive" only if nobody else is listed; stores need "exclusive" | two writers |
+| **Progress** | The hub accepts writes whatever else waits | deadlock |
+| | A D$ answers a probe although its own request for that line waits, or an atomic or CBO waits for older misses | deadlock |
+| | A CBO doesn't clean a line that a probe waits for: both need the write-back queue | waits for ever |
+| | The hub serves the cores in turn, per line | waits for ever |
+| | A line that arrives is used once before a probe or a miss takes it, **but only by the instruction that missed**: if that was squashed, nobody is waited for | two cores take it from each other; deadlock |
+| **LR/SC** | Probe, replacement and fetching again to write end the reservation | SC succeeds wrongly |
+| | Between LR and SC probes wait and the line isn't replaced, for a limited time | loops starve each other |
+| | LR lets a waiting probe go first, unless the line has just arrived for it | LR after LR starves the other |
+
+**What the model changed.** (1) The first plan had the hub remember dirty victims until their write arrives. Sending the request after the write *address* is simpler and enough, but
+delays misses with a dirty victim, by a cycle or by a whole burst if `rv64_biu` keeps sending addresses one write at a time. It must send them ahead, and the
+cost has to be measured *(unknown; one core without coherent devices doesn't need the rule)*. (2) The bold part above, the CBO rules, "LR lets a probe go first" and "fetching again ends the
+reservation" were missing: each was a fault that the model found. (3) LR needn't fetch the line exclusively, a failed SC does it for the next
+try: a matter of speed. (4) A dirty line from the other D$ costs a confirmation more, about 20 to 25 cycles *(e)*.
+
+**Not covered:** devices, uncached accesses, I$ misses, page-table walks, CBO.INVAL and FLUSH, fences, prefetchers, more than 2 ways or 2 misses at a time, more than one memory instruction
+in the second core, the inside of the L2 and its memory side. Time is not modelled: the LR/SC window counts as "long enough", and every event that stays possible happens some time.
+That the RTL does what the model does is for section 3. Uncached accesses go past the D$s and probe nothing, as today.
 
 ## 2. What else changes
 
 - **Load order (OOO).** RVWMO lets loads to different addresses swap, but not two loads of the same bytes if the younger saw an
   older value. Today only the core itself writes, so `rv64_ooo_lsu` compares stores only. New: an older load that
   finds a younger, finished load of the same bytes, whose line has left the D$ since (probe **or eviction**: after that no
-  probe comes), reports it in `viol`; the existing replay does the rest. About 1,000 LUTs *(e)*. The in-order core has no such case.
+  probe comes; also if its value came from the store queue), reports it in `viol`; the existing replay does the rest. `scripts/cohmodel/loads.py` shows that each part is needed. About 1,000 LUTs *(e)*. The in-order core has no such case.
 - **FENCE** now only orders loads. A fence with "write before read" must also wait until the store queue (`rv64_dmem`: the store
   buffer) is empty. Stores already leave in order. An SMP kernel has many fences: measure the cost with one core first.
 - **Atomics** run alone, oldest, after all stores: strong enough for `.aq` and `.rl` as they are. They need the line exclusively.
@@ -68,8 +90,7 @@ What can hang or go wrong, and the rule for each:
 
 The checker runs the ISS in lockstep, and with shared memory a load's value isn't determined by its own core any more. Proposal, in the order of use:
 
-1. **Protocol model first,** before any RTL: hub, two D$s, two lines, queues of one or two, every order of events, in 300 lines of Python or C++.
-   Finds the deadlocks and the lost write-back of the table while they are cheap.
+1. **Protocol model:** done, section 1. The RTL's rules get the same names, and its faults go back into the model first.
 2. **Memory in the order in which it happens.** A store counts in the cycle in which the D$ writes it, a load in the cycle of its (last) lookup. The test bench
    keeps one golden memory, updated in that order, and checks each load against it. Each core's ISS then gets
    its loads' values from the log, and everything else stays in lockstep. The checker gets no weaker: the value is still checked, by the golden memory.
@@ -104,7 +125,7 @@ Work *(e)*: hours of one session including simulations. For comparison: data pre
 
 | | Step | Hours | With one core |
 |---|---|---:|---|
-| 1 | Protocol model; the rules above settled | 3 | nothing changes |
+| 1 | Protocol model; the rules above settled: **done** | 3 | nothing changes |
 | 2 | `mhartid`, CLINT, PLIC, IDs for N harts; FENCE complete | 4 | merge early; measure the FENCE |
 | 3 | Hub, D$ with probes; **devices coherent** | 14 | merge early: Ubuntu's disk and network then test every probe. Must cost at most 1% |
 | 4 | I$ misses through the hub, FENCE.I without flush | 4 | merge early: faster |
@@ -115,12 +136,3 @@ Work *(e)*: hours of one session including simulations. For comparison: data pre
 
 About 65 to 70 hours, half of it before a second core exists. The riskiest are 3 and 7. Steps 2 to 4 are worth having alone. In Vivado the
 hub should stay off the slowest paths, as the L2 does; two cores on half the chip may cost some MHz in wiring. Neither is known.
-
-## 5. To be decided by the user
-
-1. **What for?** More work at once and real SMP Linux: yes. A single program faster: then a better single core is the way, not this.
-2. **Two OOO** (recommended) or OOO + in-order (50,000 LUTs less, about 15% less throughput)?
-3. **What may one core lose?** Proposal: at most 1% of the cycles and no MHz, else the step isn't merged.
-4. **Coherent devices** (step 3) as the first goal? It changes the board's memory path and device tree.
-5. **Before or after the first run on the board?** Recommended: after. Steps 1 and 2 don't have to wait.
-6. **Two cores for good, or ready for four?** The hub allows four; 4 x OOO would not fit comfortably (about 90% of the LUTs), 2 + 2 would.
