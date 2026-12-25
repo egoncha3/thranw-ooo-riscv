@@ -123,7 +123,7 @@ b) To the board, without copying 4 GB: `zstd build/linux/board/ubuntu.img`, copy
 
 c) **[board]** `sudo ./net.sh`, then `sudo ./rv64host boot -v --net rv0 --disk ubuntu.img`
 - Expected: kernel messages, then many lines with a green `OK`, then `rv64 login:`. User `ubuntu`, password `ubuntu`: change it with `passwd`.
-- Patience: about 5 billion instructions to the login, **one to one and a half minutes at 100 MHz (estimate)**. The first boot
+- Patience: about 2.5 billion instructions to the login, **about half a minute at 100 MHz (estimate)**. The first boot
   also makes the ssh key and a swap file of 512 MB.
 - Then: `systemctl --failed` (nothing), `date` (the ARM's), `ping -c 3 10.0.0.1`, `sudo apt update` (needs the board's own network connection).
 - ssh from the board: `ssh ubuntu@10.0.0.2`; from your computer through the board: `ssh -J xilinx@<board> ubuntu@10.0.0.2`.

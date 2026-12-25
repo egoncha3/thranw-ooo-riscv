@@ -62,8 +62,9 @@ RAM_ADDR_WIDTH=26 linux/board_sim.sh ooo          # the board's simulator, with 
 - `ubuntu-disk.sh` unpacks Ubuntu's base system; its packages (systemd, udev, ssh, sudo, ...) are installed by that system itself, running in
   QEMU. First boot: ssh key and swap file.
 - QEMU first, our core second: whatever works in QEMU and not here is our fault. One known difference: QEMU offers the kernel Sv57, our core Sv39.
-- To the login prompt Ubuntu executes about 5.0 billion instructions (counted by QEMU, `--icount`). Systemd's system call filters are 6% of it,
-  the network services together 13%.
+- To the login prompt Ubuntu executes about 2.5 billion instructions (counted by QEMU, `--icount`). It was 5.0 until the kernel stopped making 256
+  old-style terminals (`CONFIG_LEGACY_PTYS`), each of which systemd registered. Systemd's system call filters are about 0.3 of it, the network
+  services 0.65.
 - The simulator can save itself with the disk and go on from there (`+save=`, `+load=`, header of `board_sim.cpp`), and type a script (`+talk=`).
 - The processor has no clock that knows the date. `rv64host` puts it on the kernel's command line (`systemd.clock_usec=`).
 
