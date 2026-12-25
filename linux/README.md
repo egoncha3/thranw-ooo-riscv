@@ -112,6 +112,27 @@ A device needs `dma-noncoherent;` in the device tree, and the CPU node `riscv,cb
 program (`fpga/rfsoc4x2/host/rv64host.c`) is compiled into the simulator, so the files, the program and the RTL are the ones the board will get. The root is
 `/dev/vda`, a file on the ARM's side, and the simulator answers pings at 10.0.0.1. Design: `docs/board.md`.
 
+## Doom, as a measurement
+
+`linux/doom/doom.sh` builds Chocolate Doom's engine without a screen (`linux/doom/headless.c`) and a disk with it and the free data of Freedoom; engine
+and data come from Ubuntu's archive and stay in `build/doom`. Out-of-order core with 256 KiB L2 in the board simulation, `-timedemo demo1`, 320x200,
+each frame also converted to 32-bit colours:
+
+| | |
+|---|---|
+| frames 51 to 250 | 2.37 million clocks, 2.32 million instructions each, IPC 0.98 |
+| at 100 MHz | 42 frames per second (groups of 10 frames: 38 to 49) |
+| at 130 MHz | at most 55: calculated from the same clocks, but memory doesn't get faster with the clock |
+| the first 40 frames | the screen wipe; Doom's own timer paces it, so it measures nothing |
+
+The last picture is the same as in QEMU, bit for bit. Doom itself moves at 35 steps per second. Without sound, and nothing has shown the picture yet.
+
+**A picture on the real board**, the simplest way (planned, not built): reserve 1 MiB of the shared memory in the device tree and describe it as a
+`simple-framebuffer`; Linux on our core then has `/dev/fb0` (the kernel needs `CONFIG_FB_SIMPLE`), and Doom copies each frame there, 256 KB. The ARM reads
+memory through the L2 but doesn't see the L1 data cache, so the area must be mapped uncached or cleaned after each frame (Zicbom, as for the disk). On the
+ARM side a small program copies it, enlarged, to the ARM's own screen on the DisplayPort output, or sends it over the network to a browser: at 35 frames
+per second that is 9 MB/s uncompressed. The network way needs no screen driver and is the better first step. Keys go the other way through the console.
+
 ## Not there yet
 
 - Storage and network in `rv64_soc`. The top for the board has them (below).
