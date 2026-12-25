@@ -1710,6 +1710,17 @@ module rv64_ooo_core
   // ===========================================================================
   // CSR file
   // ===========================================================================
+  // An interrupt acts a cycle after it is there. What may forbid it changes with system instructions and traps
+  // only, and behind those the ROB is empty for longer than that
+  logic        irq_now;
+  logic [63:0] irq_cause_now;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      irq_pending <= 1'b0;  irq_cause <= 64'b0;
+    end else begin
+      irq_pending <= irq_now;  irq_cause <= irq_cause_now;
+    end
+  end
   // The time, a cycle old: the CLINT may be far away
   logic [63:0] mtime_q;
   always_ff @(posedge clk or negedge rst_n) begin
@@ -1748,8 +1759,8 @@ module rv64_ooo_core
     .frm_o           (frm),
     .fs_off          (fs_off),
     .mtime           (mtime_q),
-    .irq_pending     (irq_pending),
-    .irq_cause       (irq_cause),
+    .irq_pending     (irq_now),
+    .irq_cause       (irq_cause_now),
     .minstret_lo     (trap_instret),
     .priv_o          (priv),
     .mpp_o           (mpp),

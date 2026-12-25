@@ -124,7 +124,7 @@ endmodule
 
 // Results: only for instructions in flight, once each, one writer per register
 module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
-  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v,
+  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_commit, sy_v,
   input logic [W-1:0] fire,
   input logic [RW:0] rob_head, rob_tail,
   input logic [RW-1:0] wbm_rob, mu_rob, dv_rob, fp_rob, fd_rob,
@@ -140,6 +140,10 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
     two = 1'b0;
     for (int i = 0; i < NWR; i++) for (int j = 0; j < i; j++) two |= pr_we[i] && pr_we[j] && pr_wa[i] == pr_wa[j];
   end
+  // (what allows it was looked at a cycle earlier)
+  logic changed;
+  always @(posedge clk) changed <= rst_n && (sy_commit || flush);
+  `NEVER("an interrupt right after something that may forbid it", irq_take && changed)
   `NEVER("whether the ROB is empty", head_valid != (rob_head != rob_tail))
   `NEVER("two results for one register", two)
   `NEVER("a load's result for an instruction that isn't waiting", wbm_v && bad(wbm_rob))
