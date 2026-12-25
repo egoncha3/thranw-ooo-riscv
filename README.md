@@ -795,6 +795,7 @@ last free MSHR, never before a waiting atomic). A test with a device makes sure 
 
 **Translation.** `tests/unit/tb_ptw.py`: 15,000 walks over page tables that change all the time, with full and one-page flushes, also in the
 middle of a walk. A model knows which older versions of an entry the rules still allow. The random programs mix both kinds of SFENCE.VMA.
+`tb_tlb.py`: the small TLB against a model, with pages of all sizes that overlap (a PTE changed without SFENCE.VMA): only one may match.
 
 **Second-level cache.** A unit test (`tests/unit/tb_l2.py`) sends random reads and writes from a core's and a device's
 port through it, whole lines, parts and byte strobes, to lines that compete for the same

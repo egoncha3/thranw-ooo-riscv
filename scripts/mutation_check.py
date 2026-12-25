@@ -768,6 +768,10 @@ MUTATIONS = {
         'rv64_tlb.sv',
         "valid <= flush_pg ? valid & ~drop : '0;",
         'valid <= valid;'),
+    "tlb_page_beside_superpage": (
+        'rv64_tlb.sv',
+        "(el != 2'd0 || fill_level != 2'd0 || ev[8:0]  == fill_vpn[8:0]);",
+        "(el != 2'd0 || ev[8:0]  == fill_vpn[8:0]);"),
     "tlb_vpn1_ignored": (
         'rv64_tlb.sv',
         "(el == 2'd2 || ev[17:9] == vpn[17:9]) &&",
@@ -3611,7 +3615,7 @@ def tests_for(name: str) -> list[str]:
         return sorted((t for t in TESTS if "tests/core/" in t),
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
     if name.startswith(("tlb2_", "walk_", "tlb_page", "sfence_")):
-        first = ("test_unit[rv64_ptw]", "without_sfence", "test_paged[", "random_paged", "squashed_walk")
+        first = ("test_unit[rv64_tlb]", "test_unit[rv64_ptw]", "without_sfence", "test_paged[", "random_paged", "squashed_walk")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
     if name.startswith("itlb2_"):
         first = ("test_unit[rv64_itlb2]", "test_itlb_second", "timing_fetch_walk", "test_paged[")

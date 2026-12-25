@@ -3332,3 +3332,38 @@ def test_directed_pte_changed_without_sfence():
         xor  x14, x13, x11
 """
     check_vs_iss("pte_changed_without_sfence", programs.wrap(body, paged={"mode": "S", "pages": "4k"}))
+
+
+def test_directed_page_to_superpage_without_sfence():
+    """A table of 4 KiB pages replaced by a 2 MiB page, no SFENCE.VMA: old or new page, both are right, but nothing
+    between the two. Two matching entries in a TLB gave the OR of both addresses."""
+    va = programs.alias_va("rw") + 0x13_0000
+    csrr = "        csrr x5, sscratch                 # (in this order, also out of order)\n"
+    body = f"""
+        la   x9, pt_alias + {8 * programs.ALIAS["rw"]}     # the PTE of the whole window: first a table
+        ld   x22, 0(x9)                   # (a 2 MiB page at 0x80000000)
+        li   x20, 0x80190980              # the table: page 0x130 -> 0x80148000
+        li   x5, {0x80148 << 10 | 0xC7:#x}
+        sd   x5, 0(x20)
+        li   x5, 0x80148000               # what the pages hold: old, new, and the OR of the two
+        li   x6, 0x0AAA
+        sd   x6, 0(x5)
+        li   x5, 0x80130000
+        li   x6, 0x0BBB
+        sd   x6, 0(x5)
+        li   x5, 0x80178000
+        li   x6, 0x0CCC
+        sd   x6, 0(x5)
+        li   x5, {0x80190 << 10 | 1:#x}
+        sd   x5, 0(x9)
+        sfence.vma
+        li   x8, {va:#x}
+        ld   x10, 0(x8)
+        sd   x22, 0(x9)                   # now one page
+{csrr}        lui  x12, 1
+        add  x24, x8, x12
+        sfence.vma x24                    # (only what is known of this address: the walker's way to the table goes, too)
+        ld   x11, 0(x24)                  # brings in the 2 MiB page
+{csrr}        ld   x13, 0(x8)
+"""
+    check_vs_iss("page_to_superpage_without_sfence", programs.wrap(body, paged={"mode": "S", "pages": "4k"}))

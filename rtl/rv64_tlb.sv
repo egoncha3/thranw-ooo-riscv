@@ -51,6 +51,7 @@ module rv64_tlb
 
   // ---- lookup: one-hot match, AND-OR result --------------------------------
   logic [ENTRIES-1:0]    match;
+  logic [ENTRIES-1:0]    over;            // shares addresses with the one to fill
   logic [ENTRIES*20-1:0] m_ppn;           // per entry: page PPN if matched, else 0
   logic [ENTRIES*5-1:0]  m_perm;
   logic [ENTRIES-1:0]    drop;            // holds the page to flush
@@ -68,6 +69,9 @@ module rv64_tlb
     assign drop[g]  = (ev[26:18] == flush_vpn[26:18]) &&
                       (el == 2'd2 || ev[17:9] == flush_vpn[17:9]) &&
                       (el != 2'd0 || ev[8:0]  == flush_vpn[8:0]);
+    assign over[g]  = (ev[26:18] == fill_vpn[26:18]) &&
+                      (el == 2'd2 || fill_level == 2'd2 || ev[17:9] == fill_vpn[17:9]) &&
+                      (el != 2'd0 || fill_level != 2'd0 || ev[8:0]  == fill_vpn[8:0]);
     // superpages: the low VPN fields come from the address
     assign pg = (el == 2'd2) ? {ep[19:18], vpn[17:0]} :
                 (el == 2'd1) ? {ep[19:9],  vpn[8:0]}  : ep;
@@ -99,6 +103,7 @@ module rv64_tlb
     end else if (flush) begin
       valid <= flush_pg ? valid & ~drop : '0;
     end else if (fill) begin
+      valid       <= valid & ~over;       // (or both would match: an access gets the OR of their PPNs)
       valid[next] <= 1'b1;
       next        <= next + 1'b1;
     end
