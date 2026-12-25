@@ -244,6 +244,15 @@ async def monitor(dut, seen: Counter) -> None:
             seen["issue queue full"] += not sys0 and i(c.iq_space) == 0
             seen["store queue full"] += bool(i(c.d_st) & 1) and i(c.sq_free) == 0
             seen["no checkpoint"] += bool(i(c.d_cf) & 1) and not i(c.ck_free_v)
+        if i(c.sy_v) and i(c.sy_bg):
+            seen["dispatch behind a CSR instruction"] += bool(fire)
+            seen["CSR instruction with finished ones behind it"] += i(c.sy_commit) and i(c.rb_done) >> (h0 + 1) % n_rob & 1 \
+                and (i(c.rob_tail) - i(c.rob_head)) % (2 * n_rob) > 1
+            seen["CSR operand read before it is the oldest"] += i(c.sy_rd) and not i(c.sy_head)
+            seen["CSR instruction waits for the write port"] += i(c.sy_st) == 1 and i(c.p3_busy)
+            seen["interrupt while a CSR instruction waits"] += i(c.irq_take)
+        seen["CSR write squashes what is behind it"] += i(c.sy_chg)
+        seen["CSR instruction goes alone: it did squash before"] += fire & 1 and i(c.d_sys) & i(c.d_bg) & i(c.d_wait) & 1
         seen["store waits in the store queue"] += i(lsu.st_req) and not i(lsu.st_ack)
         lk, qv = i(lsu.m1_v) and not i(lsu.m1_ptw), i(lsu.q_v) & ~i(lsu.q_ptw)
         q_rob = fields(i(lsu.q_rob), rb, 8)
@@ -323,7 +332,8 @@ async def monitor(dut, seen: Counter) -> None:
             seen["mispredict squashes divide"] += i(c.dv_v) and not i(c.dv_dead) and inside(i(c.dv_rob))
             seen["mispredict squashes page walk"] += i(lsu.pt_busy) and i(lsu.pt_own) and i(lsu.a_kill)
             seen["mispredict squashes exception"] += i(c.ex_v) and inside(i(c.ex_rob))
-            seen["mispredict squashes system instruction"] += i(c.sy_v)
+            seen["mispredict squashes system instruction"] += i(c.sy_v) and i(c.sy_young)
+            seen["mispredict behind a waiting CSR instruction"] += i(c.sy_v) and not i(c.sy_young)
         if flush:
             seen["flush squashes missed load"] += qv != 0
             if i(c.trap):
@@ -337,7 +347,7 @@ async def monitor(dut, seen: Counter) -> None:
         if redirect:
             ck = i(c.bp_rec_ck)
             # whose checkpoint it must be: the instruction fetch restarts at or behind
-            pc = (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
+            pc = i(c.sy_pc) if i(c.sy_chg) else (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
                 i(c.sy_pc) if i(c.sy_go) else i(c.y0_pc)
             if not (flush and i(c.fa_pend)):
                 groups.check(pc, ck, "redirect")

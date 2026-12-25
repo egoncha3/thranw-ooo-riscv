@@ -127,7 +127,7 @@ _MANY_MISSES = """
         addi x20, x19, 31            # line-aligned: 4 lines a round, one per MSHR
         andi x20, x20, -32
         li   x24, 8                  # a loop: warm I$ after the first round
-2:      csrr x23, mscratch           # (start with an empty machine)
+2:      csrr x23, menvcfg            # (start with an empty machine)
 """ + ("".join(f"        ld x{1 + k}, {(k % 4) * 32 + (k // 4) * 8}(x20)\n" for k in range(16)) +
        "".join(f"        xor x21, x21, x{1 + k}\n        add x22, x22, x21\n" for k in range(16)) +
        "        addi x20, x20, 128\n        addi x24, x24, -1\n        bnez x24, 2b\n")
@@ -138,6 +138,106 @@ def test_ooo_many_missed_loads():
     # 16 loads from 4 missing lines: more than the load-miss queue holds
     res = check_vs_iss("ooo_many_misses", programs.wrap(_MANY_MISSES), bp_check=True, mem_minlat=40, mem_maxlat=0)
     assert res["ooo_seen"]["load-miss queue full"] >= 100
+
+
+# ------------------------------------------------- others behind a CSR instruction
+_CSR_SLOW = "        divu x13, x10, x11\n        divu x13, x13, x11\n"
+CSR_BEHIND = {
+    # SUM: the load behind the CSR instruction runs before it, with the old setting; then again. Later it goes alone
+    "translation": f"""
+        li   x28, {programs.alias_va("other_u") - 0x8000_0000}
+        add  x28, x28, x19
+        li   x24, {programs.alias_va("xonly") - 0x8000_0000}
+        add  x24, x24, x19
+        lui  x6, 0x40
+        lui  x9, 0x80
+        li   x20, 3
+1:
+""" + "".join(f"""
+{_CSR_SLOW}
+        csrs sstatus, x6
+        ld   x7, {8 * k}(x28)
+        addi x7, x7, 1
+{_CSR_SLOW}
+        csrc sstatus, x6
+        ld   x8, {8 * k}(x28)       # faults
+{_CSR_SLOW}
+        csrrs x5, sstatus, x9       # MXR
+        ld   x7, {8 * k}(x24)
+{_CSR_SLOW}
+        csrrc x5, sstatus, x9
+        ld   x7, {8 * k}(x24)       # faults
+""" for k in range(2)) + "        addi x20, x20, -1\n        bnez x20, 1b\n",
+    # the trap behind it goes where the CSR instruction says, with the status that it leaves
+    "trap": """
+        la   x20, trap_handler
+        la   x21, 8f
+        j    7f
+        .balign 4
+8:      j    trap_handler
+7:
+""" + "".join(f"""
+{_CSR_SLOW}
+        csrw mtvec, x{20 + (k + 1) % 2}
+        lw   x5, 1(x31)
+{_CSR_SLOW}
+        csrrc{'' if k % 3 else 'i'} x5, mstatus, {'x6' if k % 3 else '8'}
+        lw   x5, 3(x31)
+""" for k in range(6)),
+    # its result and those of MUL share a write port; mispredicts behind it
+    "ports": "        li   x20, 0x9E3779B1\n        li   x10, -1\n" + "".join(f"""
+{_CSR_SLOW}
+        csrrw x5, mscratch, x{1 + k}
+        mul  x20, x20, x20
+        addi x20, x20, {2 * k + 1}
+        bnez x10, 1f                # seen for the first time: predicted wrong
+        addi x7, x7, 1
+1:      mul  x1, x2, x5
+        """ + "\n        ".join(f"mul  x{2 + j % 3}, x10, x{6 + (j + k) % 4}" for j in range(20)) + f"""
+        csrr x6, mscratch
+        add  x7, x7, x6
+        csrrs x8, mscratch, x7
+        xor  x9, x9, x8
+""" for k in range(8)),
+}
+
+
+@pytest.mark.parametrize("kind", list(CSR_BEHIND))
+def test_ooo_behind_csr(kind):
+    paged = {"mode": "S", "pages": "4k"} if kind == "translation" else None
+    seen = check_vs_iss(f"behind_csr_{kind}", programs.wrap(CSR_BEHIND[kind], paged=paged), bp_check=True)["ooo_seen"]
+    want = {"translation": ["CSR write squashes what is behind it", "CSR instruction goes alone: it did squash before"],
+            "trap": ["CSR instruction with finished ones behind it", "exception"],
+            "ports": ["CSR instruction waits for the write port", "mispredict behind a waiting CSR instruction"]}[kind]
+    for what in want + ["dispatch behind a CSR instruction", "CSR operand read before it is the oldest"]:
+        assert seen[what] >= 2, (what, dict(seen))
+
+
+def test_ooo_behind_csr_interrupts():
+    """Interrupts off and on again around a few loads and stores, as the kernel does all the time."""
+    seen = Counter()
+    for k in range(3):
+        body = "        li   x20, 40\n1:\n" + "".join(f"""
+        csrrci x5, mstatus, 8
+        ld   x6, {8 * j}(x31)
+        add  x6, x6, x{1 + j}
+        sd   x6, {8 * j}(x31)
+        {'csrsi mstatus, 8' if j % 2 else 'csrs mstatus, x5'}
+        mul  x7, x7, x6
+        addi x7, x7, {j}
+""" for j in range(3)) + "        addi x20, x20, -1\n        bnez x20, 1b\n"
+        seen.update(check_vs_iss(f"behind_csr_irq{k}", programs.wrap(body, irq={"timer_first": 300, "external": True}), min_irqs=5,
+                                 ext_irq={"seed": k, "min_gap": 15, "max_gap": 90}, bp_check=True, mem_maxlat=k)["ooo_seen"])
+    for what in ("interrupt while a CSR instruction waits", "dispatch behind a CSR instruction"):
+        assert seen[what] >= 5, (what, dict(seen))
+    assert not seen["CSR write squashes what is behind it"]
+
+
+def test_ooo_behind_csr_timing():
+    """20 independent instructions behind each CSR instruction: they don't wait, except behind menvcfg."""
+    adds = "".join(f"    add x{1 + k % 7}, x11, x12\n" for k in range(20))
+    behind, alone = (slope(f"ooo_csr_{c}", f"    csrrs x9, {c}, x0\n" + adds) for c in ("mscratch", "menvcfg"))
+    assert behind <= 21 / sim.WIDTH + 2 and alone > behind + 2, (behind, alone)
 
 
 def test_ooo_mispredict_penalty():

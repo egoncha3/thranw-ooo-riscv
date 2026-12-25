@@ -123,7 +123,8 @@ endmodule
 
 // Results: only for instructions in flight, once each, one writer per register
 module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
-  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v,
+  input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v, sy_bg, sy_commit, sy_trap, sy_again, sy_chk, sy_chg, sy_rd, sa_v, trap, rp_take, fa_pend,
+  input logic [RW-1:0] sy_rob, input logic [W-1:0] commit, d_sys,
   input logic [W-1:0] fire,
   input logic [RW:0] rob_head, rob_tail,
   input logic [RW-1:0] wbm_rob, mu_rob, dv_rob, fp_rob, fd_rob,
@@ -146,6 +147,14 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   `NEVER("an FP result for an instruction that isn't waiting", fp_v && bad(fp_rob))
   `NEVER("an FP quotient for an instruction that isn't waiting", fd_fin && bad(fd_rob))
   `NEVER("results collide on a write port", $countones({mu_v, dv_fin, fp_v, fd_fin}) > 1)
+  // System instructions: one at a time, only as the oldest. Others behind it: only if it is a harmless CSR instruction
+  `NEVER("results collide on a write port: system instruction", sy_commit && (mu_v || dv_fin || fp_v || fd_fin))
+  `NEVER("a system instruction acts before it is the oldest", (sy_commit || sy_trap || sy_again) && !(sy_v && head_valid && sy_rob == rob_head[RW-1:0]))
+  `NEVER("a system instruction that is no longer there", sy_v && {1'b0, sy_rob - rob_head[RW-1:0]} >= (rob_tail - rob_head))
+  `NEVER("something behind an instruction that must be the last", sy_v && !sy_bg && sy_rob != RW'(rob_tail - 1'b1))
+  `NEVER("two system instructions", sy_v && fire[0] && d_sys[0])
+  `NEVER("something happens before a CSR write's effect is known", sy_chk && (commit != '0 || trap || rp_take || fa_pend))
+  `NEVER("operand of a system instruction and a store's base on one read port", sy_rd && sa_v)
   `NEVER("dispatch during a squash", (flush || kill) && fire != '0)
   `NEVER("more in flight than the ROB holds", (rob_tail - rob_head) > (RW+1)'(ROB))
 endmodule

@@ -36,6 +36,11 @@ static map<string, int> P = {
     {"l2lat", 7}, {"mem", 3}, {"pf", 4}, {"perfd", 0}, {"perfi", 0}, {"perfb", 0},
     {"skip", 0}, {"n", 0}, {"prof", 0}, {"tlb", 1},
     {"tlb2", 128},    // second-level TLB, entries (0: none)
+    {"ickb", 16}, {"icw", 4}, {"dckb", 16}, {"dcw", 4},      // first-level caches: KiB, ways
+    {"mve", 0},       // 1: register copies and "li 0" take no issue-queue entry and no time; 2: any "li" too
+    {"csrr", 0},      // 1: CSR reads run like ALU operations, 2: writes too (not satp)
+    {"fnc", 0},       // 1: FENCE costs nothing, 2: atomics don't wait to be the oldest either
+    {"sred", 0},      // 1: SFENCE.VMA, FENCE.I, xRET: fetch goes on without waiting for them
     {"dpf", 4}, {"ijp", 1}};    // stride prefetcher, steps ahead; I$ prefetches jump targets
 
 
@@ -157,7 +162,7 @@ int main(int argc, char** argv) {
         IQ = P["iq"], SQ = P["sq"], RCK = P["rck"], LMQ = P["lmq"], MSHR = P["mshr"], CK = P["ck"], REDIR = P["redir"], FE = P["fe"],
         STEER = P["steer"], LDL = P["ldlat"], RR = P["rr"], FUSE = P["fuse"], CFD = P["cfd"], TLBW = P["tlb"];
     const bool PD = P["perfd"], PI = P["perfi"], PBR = P["perfb"];
-    Mem mem; Cache ic(16, 4), dc(16, 4); Tlb itlb, dtlb;
+    Mem mem; Cache ic(P["ickb"], P["icw"]), dc(P["dckb"], P["dcw"]); Tlb itlb, dtlb;
     struct Fl { u64 line, at; bool dirty; }; vector<Fl> dm, im;                 // misses in flight: first doubleword comes at `at`
     u64 salt = 0;
     auto line = [&](u64 a) { return (a >> 63 ? a : a ^ salt) >> 5; };
@@ -177,6 +182,18 @@ int main(int argc, char** argv) {
     int portn[8] = {0}, rot = 0; u64 committed = 0; u32 relg = 0; bool sysv = false; u64 sysdone = 0;
     u64 pr[12] = {0}; u64 imiss = 0, dmiss = 0, msp = 0, fused = 0, itw = 0, dtw = 0;
     vector<Op> D(N + 1); for (size_t i = 0; i < N; i++) D[i] = decode(T[i].inst); D[N] = Op();
+    const int MVE = P["mve"], CSRR = P["csrr"], FNC = P["fnc"], SRED = P["sred"]; vector<char> mv(MVE ? N + 1 : 0, 0); u64 cnt[6] = {0};
+    for (size_t i = 0; i < N; i++) { u32 x = T[i].inst, f3 = x >> 12 & 7; Op& o = D[i];
+        if ((x & 0x7f) == 0x73 && f3) { cnt[0]++; bool ro = (f3 & 2) && !(x >> 15 & 31); cnt[1] += ro; if ((CSRR && ro) || (CSRR > 1 && x >> 20 != 0x180)) o.cls = ALU; }
+        if ((x & 0x7f) == 0x0f && f3 == 0) { cnt[2]++; if (FNC) o = Op(); }
+        if (o.cls == AMO) { cnt[3]++; if (FNC > 1) o.cls = LD; }
+        if (o.cls == SYS) cnt[4]++;
+        if (MVE && o.cls == ALU && o.rd) {
+            bool c16 = (x & 3) != 3; int q = x & 3, cf = x >> 13 & 7;
+            bool copy = c16 ? q == 2 && cf == 4 && !o.s1 : (x & 0x7f) == 0x13 && f3 == 0 && !(x >> 20) && o.s1;
+            bool li = c16 ? q == 1 && cf == 2 : (x & 0x7f) == 0x13 && f3 == 0 && !o.s1;
+            bool z = li && (c16 ? !(x >> 2 & 31) && !(x >> 12 & 1) : !(x >> 20));
+            if (copy || z || (li && MVE > 1)) { mv[i] = copy ? 1 : 2; cnt[5]++; } } }
     u64 lastnow = 0, lastc = 0; u64 pfline = ~0ull; int pfn = 9;
     auto len = [&](size_t i) { return (T[i].inst & 3) == 3 ? 2 : 1; };
     struct SW { u64 line; u64 at; };
@@ -318,7 +335,8 @@ int main(int argc, char** argv) {
                 if (o.cls == ST) e.s3 = 0;
                 if (o2.rd) wr[o2.rd] = tail;
                 e.ckg = fq[1].g;
-            } else if (o.rd) wr[o.rd] = tail;
+            } else if (MVE && mv[i]) { wr[o.rd] = mv[i] == 1 ? w(o.s1 ? o.s1 : o.s2) : 0; e.issued = true; e.done = now + 1; iqn--; }
+            else if (o.rd) wr[o.rd] = tail;
             u64 last = two ? i + 1 : i;
             if (e.o.cls == ST) { sq.push_back(tail); }
             if (e.o.cls >= BR && e.o.cls <= FDIV) portn[0]++;
@@ -357,7 +375,7 @@ int main(int argc, char** argv) {
                     if (cross) { if (taken) { fstall = now + 2; strad = true; } }
                     fq.push_back({fi, now + (cross ? 1 : 0), grp}); crossed = cross; fparc += len(fi); fi++;
                     bool miss = !PBR && (r.flags & F_MISS), trap = T[fi].flags & F_TRAP;
-                    bool sred = D[fi - 1].cls == SYS && (taken || (T[fi].flags & F_SATP) || (r.inst & 0xfe007fff) == 0x12000073 || r.inst == 0x100f);
+                    bool sred = D[fi - 1].cls == SYS && (taken || (T[fi].flags & F_SATP) || (r.inst & 0xfe007fff) == 0x12000073 || r.inst == 0x100f) && (!SRED || (T[fi].flags & F_SATP));
                     if (trap || sred) { fwait = fwtrap = true; msp++; break; }
                     if (miss) { crossed = false; fwait = true; fwtrap = false; fwaitseq = ~u64(fi - 1); msp++; break; }
                     if (taken || cross) break;
@@ -371,5 +389,6 @@ int main(int argc, char** argv) {
     printf(" | RTL %9llu %.3f  model/RTL %+.1f%%", (unsigned long long)rtl, double(N) / rtl, 100.0 * now / rtl - 100);
     if (P["prof"]) { const char* nm[] = {"used", "system", "redirect", "fetch", "ROB", "IQ", "SQ", "branch"}; printf("\n   slots:"); for (int k = 0; k < 8; k++) printf(" %s %.1f%%", nm[k], 100.0 * pr[k] / (now * DW));
         printf("\n   per 1000: I$ %.1f D$ %.1f L2 %.1f, redirects %.2f, walks I %.2f D %.2f, fused %.1f, prefetches %.1f; two loads in %.1f%% of the cycles, bank conflicts %.2f", 1e3 * imiss / N, 1e3 * dmiss / N, 1e3 * mem.miss / N, 1e3 * msp / N, 1e3 * itw / N, 1e3 * dtw / N, 1e3 * fused / N, 1e3 * dpfn / N, 100.0 * two2 / now, 1e3 * confl / N); }
+    if (P["prof"]) printf("\n   per 1000: CSR %.2f (reads %.2f) FENCE %.2f AMO %.2f system %.2f copies %.1f", 1e3 * cnt[0] / N, 1e3 * cnt[1] / N, 1e3 * cnt[2] / N, 1e3 * cnt[3] / N, 1e3 * cnt[4] / N, 1e3 * cnt[5] / N);
     puts("");
 }
