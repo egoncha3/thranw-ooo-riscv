@@ -810,7 +810,7 @@ func:   li   x8, 42
         li   x9, 0
         .balign 16
 4:      divu x22, x21, x20
-        csrr x23, mscratch
+        csrr x23, menvcfg
         .rept {k}
         c.addi x7, 1
         .endr
@@ -844,7 +844,7 @@ func:   li   x8, 42
         .skip {32 - 8 - 2 * k - 2}
         .option norvc
 4:      divu x22, x21, x20
-        csrr x23, mscratch
+        csrr x23, menvcfg
         .option rvc
         .rept {k}
         c.addi x7, 1
@@ -1545,11 +1545,11 @@ PAGED_DIRECTED = {
     """ + """
         sfence.vma
         ld   x10, 0(x5)
-        csrr x10, sscratch          # (waits for it)
+        csrr x10, senvcfg           # (waits for it)
         li   x10, 3
         ld   x11, 0(x5)             # hits
         ld   x12, 0(x11)
-        csrr x15, sscratch
+        csrr x15, senvcfg
         ld   x13, 8(x5)
         sd   x10, 8(x13)
         ld   x14, 8(x13)
@@ -3369,11 +3369,11 @@ def test_directed_pte_changed_without_sfence():
         sd   x6, 0(x9)
 {evict}
         li   x11, 0x0BBB
-        csrr x5, sscratch                 # (in this order, also out of order)
+        csrr x5, senvcfg                  # (in this order, also out of order)
         sd   x11, 0(x8)                   # not allowed by the old one: the walker has to read the PTE
-        csrr x5, sscratch                 # (in this order, also out of order)
+        csrr x5, senvcfg                  # (in this order, also out of order)
 {evict}
-        csrr x5, sscratch                 # (in this order, also out of order)
+        csrr x5, senvcfg                  # (in this order, also out of order)
         ld   x13, 0(x8)
         xor  x14, x13, x11
 """
@@ -3384,7 +3384,7 @@ def test_directed_page_to_superpage_without_sfence():
     """A table of 4 KiB pages replaced by a 2 MiB page, no SFENCE.VMA: old or new page, both are right, but nothing
     between the two. Two matching entries in a TLB gave the OR of both addresses."""
     va = programs.alias_va("rw") + 0x13_0000
-    csrr = "        csrr x5, sscratch                 # (in this order, also out of order)\n"
+    csrr = "        csrr x5, senvcfg                  # (in this order, also out of order)\n"
     body = f"""
         la   x9, pt_alias + {8 * programs.ALIAS["rw"]}     # the PTE of the whole window: first a table
         ld   x22, 0(x9)                   # (a 2 MiB page at 0x80000000)
