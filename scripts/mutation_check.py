@@ -573,6 +573,10 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         '!m2_v && !pt_busy &&',
         '!m2_v &&'),
+    "ooo_special_as_walk_ends": (
+        'rv64_ooo_lsu.sv',
+        '!m2_v && !pt_busy && !pt_done &&',
+        '!m2_v && !pt_busy &&'),
     "ooo_flush_beside_walk": (
         'rv64_ooo_lsu.sv',
         '!sp_busy && !pt_busy) fl_busy',
