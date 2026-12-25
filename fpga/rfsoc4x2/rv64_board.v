@@ -6,7 +6,7 @@
 module rv64_board #(
   parameter OOO    = 1,
   parameter FPU    = 1,
-  parameter L2_KB  = 256,
+  parameter L2_KB  = 512,
   parameter CLK_HZ = 100000000
 )(
   (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
