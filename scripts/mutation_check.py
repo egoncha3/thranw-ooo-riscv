@@ -466,6 +466,10 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         "assign st_soon = st_line && !st_full && st_late != 3'd7;",
         'assign st_soon = st_line && !st_full;'),
+    "ooo_line_waits_too_early": (
+        'rv64_ooo_lsu.sv',
+        "else if (drained)           st_late",
+        "else if (1'b0)              st_late"),
     "ooo_line_never_waits": (
         'rv64_ooo_lsu.sv',
         "assign st_soon = st_line && !st_full && st_late != 3'd7;",

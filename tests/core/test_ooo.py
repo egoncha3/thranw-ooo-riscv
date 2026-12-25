@@ -321,8 +321,9 @@ WHOLE_LINES["between"] = "".join("""
 """ for _ in range(20))
 
 
-# four stores to one line, but not all of it. (No load of it at once: that would fetch it)
-WHOLE_LINES["order"] = "".join("".join(f"        sd   x{1 + j}, {8 * d}(x20)\n" for j, d in enumerate(o)) + "        addi x20, x20, 160\n"
+# four stores to one line, but not all of it. (No load of it at once: that would fetch it. The divide: were the first
+# committed before the others have addresses, the D$ would ask for the line ahead, as for any committed store)
+WHOLE_LINES["order"] = "        li   x10, -1\n        li   x11, 1\n" + "".join("        divu x12, x10, x11\n" + "".join(f"        sd   x{1 + j}, {8 * d}(x20)\n" for j, d in enumerate(o)) + "        addi x20, x20, 160\n"
                                for o in ((0, 1, 2, 1), (0, 1, 1, 3), (0, 2, 3, 3), (0, 1, 2, 3), (1, 1, 2, 3), (0, 0, 1, 2), (3, 2, 1, 0)) * 5) + """
         mv   x20, x19
         li   x21, 700
@@ -345,7 +346,9 @@ def test_ooo_whole_lines(kind):
             "order": [], "between": ["store has waited long enough for the rest of the line"],
             "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
     for what in want + ["line that isn't read"] * (kind != "between"):
-        assert seen[what] >= (1 if kind == "order" else 3), (what, {k: v for k, v in seen.items() if "line" in k})
+        assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
+    if kind == "order":
+        assert seen["line that isn't read"] == 5, dict(seen)
 
 
 # Something else touches the line (x20) while four stores write it: before, between and behind them. {o}: offset in it
@@ -422,11 +425,12 @@ def test_ooo_whole_line_of_code():
     for k in range(48):
         c = code(k)
         body += "".join(f"        li   x{2 + j}, {c[2 * j + 1] << 32 | c[2 * j]:#x}\n" for j in range(4))
-        body += "        mul  x10, x10, x11\n" * (k // 2 % 6)          # (the first commits when all four have their addresses, or not yet)
+        body += "        divu x13, x10, x11\n"           # (all four have their addresses long before the first commits. The time that it waits for
+                                                         # the others begins when it has committed, not here)
         body += "".join(f"        sd   x{2 + j}, {8 * j}(x20)\n" for j in range(4))
         body += f"        fence.i\n        jalr x1, {16 * (k & 1)}(x20)\n        addi x20, x20, {32 if k % 4 else 1024}\n        li   x6, 0x1357\n"
     seen = check_vs_iss("whole_line_of_code", programs.wrap(body), bp_check=True, mem_minlat=12)["ooo_seen"]
-    assert seen["line that isn't read"] >= 8, {k: v for k, v in seen.items() if "line" in k}
+    assert seen["line that isn't read"] >= 40, {k: v for k, v in seen.items() if "line" in k}
 
 
 def test_ooo_whole_line_and_a_device():
