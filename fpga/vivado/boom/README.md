@@ -4,25 +4,20 @@ BOOM's core with its L1 caches (`BoomTile`), generated from Berkeley's sources: 
 `docs/boom-comparison.md`. Licences are inside the archives. Same steps and settings as `timing.tcl effort=fast`, same chip (ZU7EV).
 Nothing to install or unpack; needs `tar` (part of Windows since 10).
 
-From the repository's folder, one after the other:
+Done so far: medium at 80, 100 (with and without `retiming=1`, no difference) and 115 MHz, each target met (116.2 MHz at best); large after
+synthesis: 206,718 LUTs, 90% of the chip, so it isn't placed. Still useful, from the repository's folder:
 
 ```
-vivado -mode batch -source fpga/vivado/boom.tcl -tclargs size=medium mhz=100 stop=count
-vivado -mode batch -source fpga/vivado/boom.tcl -tclargs size=medium mhz=100 retiming=1 stop=count
-vivado -mode batch -source fpga/vivado/boom.tcl -tclargs size=medium mhz=115 retiming=1
-vivado -mode batch -source fpga/vivado/boom.tcl -tclargs size=large mhz=70 stop=synth
+vivado -mode batch -source fpga/vivado/boom.tcl -tclargs size=medium mhz=130 retiming=1
 vivado -mode batch -source fpga/vivado/boom.tcl -tclargs size=mega mhz=70 stop=synth
 ```
 
-1. **medium** (2 instructions per cycle, 16 KiB caches): the comparison with our clock. At 100 MHz it reached 102.7, exactly the same with
-   and without register retiming. The two `stop=count` runs need no synthesis, only the `synth.dcp` that the runs at 100 MHz left in
-   `fpga/vivado/build/`; they write `registers.txt`: whether registers were moved, and whether the multipliers had slack to begin with.
-   (If the `.dcp` files are gone, skip them: every new run counts too.) Then the harder target, 115 MHz.
-2. **large** (3 per cycle, 32 KiB): size first. If `size_synth.txt` says fewer than about 185,000 CLB LUTs (80% of the
-   chip), run it once more without `stop=synth`.
-3. **mega** (4 per cycle): only its size. It probably doesn't fit a ZU7EV (230,400 LUTs); the ZU48DR needs a licence.
+1. **medium** (2 instructions per cycle, 16 KiB caches): the clock is known once a run misses its target. If it meets 130 MHz, go on with 145.
+   Each run writes `registers.txt`: whether synthesis moved registers, and whether the multipliers had slack to begin with. For
+   an earlier run, `stop=count` with the same options writes it from its `synth.dcp`, without a new synthesis.
+2. **mega** (4 per cycle): only its size. It doesn't fit a ZU7EV if it is larger than large by more than a tenth; the ZU48DR needs a licence.
 
-How long it takes isn't known: medium should be similar to our out-of-order core, large and mega longer. If Vivado runs out of memory, say so
+How long it takes isn't known: medium is similar to our out-of-order core, mega longer. If Vivado runs out of memory, say so
 and go on with the next one.
 
 Please commit these to the branch `vivado-results`, from each `fpga/vivado/build/boom_*` folder: `summary.txt`,

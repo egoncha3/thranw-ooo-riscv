@@ -3,8 +3,7 @@
 import json, math, pathlib, re
 root = pathlib.Path(__file__).resolve().parents[2]
 res = json.loads((root / "build/boom/results.json").read_text()); doc = root / "docs/boom-comparison.md"
-SIMS = [("boom-medium", "BOOM medium"), ("boom-large", "BOOM large"), ("boom-mega", "BOOM mega"), ("ours_two-wide", "Ours, 2 wide"), ("ours_release-all", "Ours, 3 wide"), ("ours_next-port", "*Next, not final*")]
-FINAL = 5                                              # the best of these is bold
+SIMS = [("boom-medium", "BOOM medium"), ("boom-large", "BOOM large"), ("boom-mega", "BOOM mega"), ("ours_two-wide", "Ours, 2 wide"), ("ours_next-port", "Ours, 3 wide")]
 
 
 def head(sims, first=""):
@@ -16,8 +15,8 @@ def kernels(prog, sims=SIMS, tail=""):
     names = list(rows[sims[0][0]])
     for k in names:
         assert len({tuple(rows[s][k][1:]) for s, _ in sims}) == 1, (prog, k)
-        best = min(rows[s][k][0] for s, _ in sims[:FINAL])
-        cell = lambda j, c, i: f"{(b := '**' if c == best and j < FINAL else '')}{c:,}{b} ({i / c:.2f})"
+        best = min(rows[s][k][0] for s, _ in sims)
+        cell = lambda j, c, i: f"{(b := '**' if c == best else '')}{c:,}{b} ({i / c:.2f})"
         out.append(f"| {k} | " + " | ".join(cell(j, *rows[s][k][:2]) for j, (s, _) in enumerate(sims)) + " |")
     return out + ["| *IPC, geometric mean* | " + " | ".join(f"{mean(r):.2f}" for r in rows.values()) + " |"]
 
@@ -29,7 +28,7 @@ def mean(r):
 def summary():
     out = head(SIMS)
     def line(name, f, d=2):
-        v = [f(s) for s, _ in SIMS]; out.append(f"| {name} | " + " | ".join(f"{(b := '**' if x == max(v[:FINAL]) and j < FINAL else '')}{x:.{d}f}{b}" for j, x in enumerate(v)) + " |")
+        v = [f(s) for s, _ in SIMS]; out.append(f"| {name} | " + " | ".join(f"{(b := '**' if x == max(v) else '')}{x:.{d}f}{b}" for j, x in enumerate(v)) + " |")
     line("CoreMark/MHz", lambda s: res[f"{s}|coremark64_gc|0"]["score"])
     line("CoreMark, IPC", lambda s: mean(res[f"{s}|coremark64_gc|0"]))
     line("Dhrystone, DMIPS/MHz", lambda s: res[f"{s}|dhrystone_gc|0"]["score"])
@@ -52,12 +51,15 @@ def options():
 
 
 def speed():                                           # clocks by Vivado (branch vivado-results), MHz
-    mhz = {"boom-medium": 102.7, "ours_two-wide": 132.3, "ours_release-all": 129.9}
-    out = ["| Millions per second | BOOM medium, 102.7 MHz | Ours, 2 wide, 132.3 MHz | Ours, 3 wide, 129.9 MHz | Ours 3 wide / BOOM medium | Large needs | Mega needs |", "|---|" + "---:|" * 6]
-    for p, l, n in (("coremark64", 0, "CoreMark"), ("dhrystone", 0, "Dhrystone"), ("bench", 0, "`bench.c`"), ("branchbench", 0, "`branchbench.c`"), ("mem", 0, "`membench.c`"),
-                    ("membig", 30, "`membench.c`, 512 KiB, slow memory")):
-        i = {s: mean(res[f"{s}|{p}_gc|{l}"]) for s, _ in SIMS}; v = [i[s] * f for s, f in mhz.items()]
-        out.append(f"| {n} | " + " | ".join(f"{x:.0f}" for x in v) + f" | {v[2] / v[0]:.1f} | " + " | ".join(f"{v[2] / i[s]:.0f} MHz" for s in ("boom-large", "boom-mega")) + " |")
+    mhz = {"boom-medium": 116.2, "ours_two-wide": 132.3, "ours_next-port": 131.8}
+    out = ["| | BOOM medium, at least 116.2 MHz | Ours, 2 wide, 132.3 MHz | Ours, 3 wide, 131.8 MHz | Ours 3 wide / BOOM medium |", "|---|" + "---:|" * 4]
+    def line(name, per_mhz):
+        v = [per_mhz(s) * f for s, f in mhz.items()]; out.append(f"| {name} | " + " | ".join(f"{x:.0f}" for x in v) + f" | {v[2] / v[0]:.2f} |")
+    for p, n in (("coremark64", "CoreMark"), ("dhrystone", "Dhrystone, DMIPS")):
+        line(n, lambda s: res[f"{s}|{p}_gc|0"]["score"])
+    for p, l, n in (("bench", 0, "`bench.c`, millions of instructions per second"), ("branchbench", 0, "`branchbench.c`, the same"), ("mem", 0, "`membench.c`, the same"),
+                    ("membig", 30, "`membench.c`, 512 KiB, slow memory, the same")):
+        line(n, lambda s: mean(res[f"{s}|{p}_gc|{l}"]))
     return out
 
 
