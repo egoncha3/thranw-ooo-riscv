@@ -17,7 +17,7 @@ module rv64_board_top #(
   parameter bit OOO    = 1'b1,
   parameter bit FPU    = 1'b1,
   parameter int ROB    = 32,
-  parameter int L2_KB  = 256,                    // (not 0: this path needs the L2)
+  parameter int L2_KB  = 512,                    // (not 0: this path needs the L2)
   parameter int CLK_HZ = 100_000_000,
   parameter int RX_PACE = 12
 )(
