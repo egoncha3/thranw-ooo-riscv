@@ -65,10 +65,6 @@ MUTATIONS = {
         'rv64_dcache.sv',
         "alt_line <= sp_req ? sp_addr[31:5] : hp_go",
         "alt_line <= hp_go"),
-    "ooo_iq_goes_again_after_retry": (
-        'rv64_ooo_iq.sv',
-        " && !(ag_retry_old && ag_ix == EW'(g)) && !(lk_retry_data && lk_ix == EW'(g));",
-        ";"),
     "ooo_dispatched_load_passes_atomic": (
         'rv64_ooo_iq.sv',
         '(d_st[k] || (!at && (!d_wait[k] || !sta)))',
@@ -126,10 +122,6 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         "if ((rp == 1'(g)) ? a_gone : a_sq_k[g]) as_v[g] <= 1'b0;",
         "if ((rp == 1'(g)) ? a_gone : 1'b0) as_v[g] <= 1'b0;"),
-    "ooo_agu_second_operand_loses_bypass": (
-        'rv64_ooo_lsu.sv',
-        "        if (as_2l[g]) as_2[g] <= ld_val;\n",
-        ""),
     "ooo_store_head_registers_swapped": (
         'rv64_ooo_lsu.sv',
         "(SW-1)'(hx[0] && g == 0)",
@@ -167,6 +159,7 @@ MUTATIONS = {
         "assign m1 = mask[{lo[2:1], 1'b1}];",
         "assign m1 = mask[lo];"),
     # ---- fetch: the page is compared before it is known, instructions are expanded before their place is
+    # (the parcels carry the I-TLB's verdict, too: they would still be faults. checks.sv sees it)
     "ooo_itlb_entry_without_permission_hits": (
         'rv64_fetch.sv',
         "it_eh[g] && ok && pn[19]",
@@ -179,10 +172,6 @@ MUTATIONS = {
         'rv64_fetch.sv',
         "assign pg_sel[TE]           = !itrans && pc[63:32] == 32'b0 &&",
         "assign pg_sel[TE]           = !itrans &&"),
-    "ooo_length_bit_of_fault": (
-        'rv64_fetch.sv',
-        "pb_c[i]     <= fpush || pc16[w_o[i]];",
-        "pb_c[i]     <= pc16[w_o[i]];"),
     "ooo_mul_takes_load_too_early": (
         'rv64_ooo_iq.sv',
         ' & (r3 | w3 | t3) & ~(kmul & (t1 | t2));',

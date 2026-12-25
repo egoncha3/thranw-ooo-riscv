@@ -103,7 +103,6 @@ module rv64_ooo_lsu
   input  logic [63:0]   i_op2,
   input  logic [IXW-1:0] i_ix,                   // issue-queue entry
   input  logic          i_op1_ld,                // operand comes from the align stage
-  input  logic          i_op2_ld,
   input  logic [63:0]   i_imm,
   input  logic [2:0]    i_funct3,
   input  logic          i_box,                   // FLW: NaN-box the word
@@ -233,13 +232,13 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_op2_ld, a_we, a_amo, a_old, a_retry, a_box, a_fence;
+  logic          a_v, a_op1_ld, a_we, a_amo, a_old, a_retry, a_box, a_fence;
   logic [1:0]    a_cbo;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
   logic [4:0]    a_amo_op;
   logic [PW-1:0]    a_d;
-  logic [63:0]   a_op1, a_op2, a_imm;
+  logic [63:0]   a_op1, a_imm;
   logic [2:0]    a_f3;
   logic [SW:0]   a_sq;
   logic          a_kill, a_leave;
@@ -249,7 +248,6 @@ module rv64_ooo_lsu
   assign a_old  = old_v && (old_rob == a_rob);
   assign a_kill = a_sq_k[rp];
   assign op1    = a_op1_ld ? ld_val : a_op1;
-  assign op2    = a_op2_ld ? ld_val : a_op2;
   assign va     = op1 + a_imm;
 
   // ---- translation
@@ -343,7 +341,8 @@ module rv64_ooo_lsu
   logic [1:0]         as_v, a_sq_k;              // valid; squashed now
   logic [1:0][AC-1:0] as_c;
   logic [1:0][63:0]   as_1, as_2;
-  logic [1:0]         as_1l, as_2l;              // operand: from the align stage, in this cycle only
+  logic [1:0]         as_1l;                     // operand: from the align stage, in this cycle only. (The
+                                                 // second is an atomic's data: that waits for older loads anyway)
   assign i_ready = !as_v[wp];
   assign a_gone  = a_v && (a_leave || a_kill);
   assign ot_kill = as_v[!rp] && a_sq_k[!rp];
@@ -355,7 +354,7 @@ module rv64_ooo_lsu
     assign a_sq_k[g] = flush || (kill && age > kill_age);
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
-        as_v[g] <= 1'b0;  rob <= '0;  c <= '0;  as_1[g] <= 64'b0;  as_2[g] <= 64'b0;  as_1l[g] <= 1'b0;  as_2l[g] <= 1'b0;
+        as_v[g] <= 1'b0;  rob <= '0;  c <= '0;  as_1[g] <= 64'b0;  as_2[g] <= 64'b0;  as_1l[g] <= 1'b0;
       end else if (!as_v[g] && wp == 1'(g)) begin        // (free: may take anything)
         as_v[g]  <= i_valid;                     // (the issue queue has applied the squash)
         rob      <= i_rob;
@@ -363,13 +362,10 @@ module rv64_ooo_lsu
         as_1[g]  <= i_op1;
         as_2[g]  <= i_op2;
         as_1l[g] <= i_op1_ld;
-        as_2l[g] <= i_op2_ld;
       end else begin
         if ((rp == 1'(g)) ? a_gone : a_sq_k[g]) as_v[g] <= 1'b0;
         if (as_1l[g]) as_1[g] <= ld_val;         // the bypass is there for one cycle
-        if (as_2l[g]) as_2[g] <= ld_val;
         as_1l[g] <= 1'b0;
-        as_2l[g] <= 1'b0;
       end
     end
   end
@@ -385,9 +381,8 @@ module rv64_ooo_lsu
   assign a_v = as_v[rp];
   assign {a_rob, a_d, a_ix, a_imm, a_f3, a_box, a_we, a_amo, a_amo_op, a_cbo, a_fence, a_sq} = as_c[rp];
   assign a_op1    = as_1[rp];
-  assign a_op2    = as_2[rp];
+  assign op2      = as_2[rp];
   assign a_op1_ld = as_1l[rp];
-  assign a_op2_ld = as_2l[rp];
 
   // ---- store formatting
   logic [63:0] st_wdata;

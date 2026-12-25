@@ -227,8 +227,8 @@ module rv64_ooo_iq #(
     assign free   = !amo[g] && !ho[g] && !hd[g] &&
                     (st[g] || (((todo & amo & older[g]) == '0) &&             // no atomic before it
                                (!wt[g] || (todo & st & older[g]) == '0)));      // no store without address
-    // (a retry sets `ho` or `hd` in the same cycle)
-    assign clr_n[g] = (oldest[g] || free) && !(ag_retry_old && ag_ix == EW'(g)) && !(lk_retry_data && lk_ix == EW'(g));
+    // (one that comes back may go once more before `ho` or `hd` holds it, and then comes back again)
+    assign clr_n[g] = oldest[g] || free;
     assign may[g] = todo[g] && !fl[g] && ready[g] && clr[g] && (!st[g] || ga[g]);
     assign sma[g] = todo[g] && !fl[g] && ready[g] && st[g] && !ga[g];
   end

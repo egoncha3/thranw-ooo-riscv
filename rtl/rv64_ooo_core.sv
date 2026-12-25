@@ -1288,7 +1288,6 @@ module rv64_ooo_core
     .i_op2        (pr_rd[5]),
     .i_ix         (i_ix),
     .i_op1_ld     (i_s1_ld[2]),
-    .i_op2_ld     (i_s2_ld[2]),
     .i_imm        ({{32{m_im[31]}}, m_im}),
     .i_funct3     (m_ctl[21:19]),
     .i_box        (pl_box[i_rob[2]]),

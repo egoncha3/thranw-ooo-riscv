@@ -649,8 +649,8 @@ module rv64_fetch
       // this cycle pushes at all (known late) only decides `count`.
       for (int i = 0; i < PB; i++) begin
         if (room && w_k[i] < BW'(NP)) begin   // (in the slots of one group from the tail on)
-          pb_data[i]  <= fpush ? 16'h0000 : p[w_o[i]];
-          pb_c[i]     <= fpush || pc16[w_o[i]];
+          pb_data[i]  <= p[w_o[i]];               // (zeros with a fault: nothing hits then)
+          pb_c[i]     <= pc16[w_o[i]];
           pb_off[i]   <= w_o[i];
           pb_grp[i]   <= grp;
           pb_pt[i]    <= !fpush && taken && (w_o[i] == bp_off);

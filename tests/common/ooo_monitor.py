@@ -164,6 +164,8 @@ async def monitor(dut, seen: Counter) -> None:
         seen["all issue ports busy"] += issued == 0x1F
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
+        if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
+            assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
         early = set()                  # loads that read before the stores that get their addresses now
         # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted

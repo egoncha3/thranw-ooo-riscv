@@ -101,8 +101,10 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `WAITS(w_sp, "a special operation", (state != 3'd0 || sp_req) && state != 3'd7)   // (7: done, and the next can follow at once)
 endmodule
 
-module chk_icache #(parameter int MSHRS = 4, WAYS = 4) (
+module chk_icache #(parameter int MSHRS = 4, WAYS = 4, FB = 8, PAGES = 1) (
   input logic clk, rst_n, bus_rvalid, fetch_req, inv_busy, start, pf_go,
+  input logic [8*FB-1:0] blk,
+  input logic [PAGES-1:0] pg_sel,
   input logic [$clog2(MSHRS)-1:0] bus_rid, free_id,
   input logic [WAYS-1:0] h,
   input logic [MSHRS-1:0] m_v, m_hit
@@ -110,10 +112,17 @@ module chk_icache #(parameter int MSHRS = 4, WAYS = 4) (
   `NEVER("a line is there twice", fetch_req && (!$onehot0(h) || !$onehot0(m_hit)))
   `NEVER("data for a refill that isn't there", bus_rvalid && !m_v[bus_rid])
   `NEVER("a refill replaces another", (start || pf_go) && m_v[free_id])
+  `NEVER("code from a page that may not be fetched from", pg_sel == '0 && blk != '0)       // (rv64_fetch counts on zeros)
   `NEVER("a fetch during an invalidation", inv_busy && fetch_req)
   for (genvar g = 0; g < MSHRS; g++) begin : g_m
     `WAITS(w_m, "a refill", m_v[g])
   end
+endmodule
+
+// The I$'s hit and the I-TLB's verdict on the page come by different ways
+module chk_fetch (input logic clk, rst_n, push, fpush, input logic [1:0] f_fault);
+  `NEVER("instructions from a page that may not be fetched from", push && !fpush && f_fault != 2'd0)
+  `NEVER("a fetch fault without a reason", fpush && f_fault == 2'd0)
 endmodule
 
 // (two matches would OR their addresses. `vpn` is whatever stands there, so only real
@@ -127,6 +136,8 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_commit, sy_v,
   input logic [W-1:0] fire,
   input logic [RW:0] rob_head, rob_tail,
+  input logic [W+1:0] i_v, i_s2_ld,
+  input logic [31:0] m_ctl,
   input logic [RW-1:0] wbm_rob, mu_rob, dv_rob, fp_rob, fd_rob,
   input logic [ROB-1:0] rb_done,
   input logic [NWR-1:0] pr_we,
@@ -145,6 +156,7 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   always @(posedge clk) changed <= rst_n && (sy_commit || flush);
   `NEVER("an interrupt right after something that may forbid it", irq_take && changed)
   `NEVER("whether the ROB is empty", head_valid != (rob_head != rob_tail))
+  `NEVER("an atomic's data still on its way", i_v[2] && m_ctl[23] && !m_ctl[29] && m_ctl[31:30] == 2'b00 && i_s2_ld[2])
   `NEVER("two results for one register", two)
   `NEVER("a load's result for an instruction that isn't waiting", wbm_v && bad(wbm_rob))
   `NEVER("a product for an instruction that isn't waiting", mu_v && bad(mu_rob))
@@ -205,5 +217,6 @@ bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR))
 bind rv64_core chk_core u_chk (.*);
 `endif
 bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
-bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS)) u_chk (.*);
+bind rv64_fetch chk_fetch u_chk (.*);
+bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS), .FB(FB), .PAGES(PAGES)) u_chk (.*);
 bind rv64_tlb chk_tlb #(.ENTRIES(ENTRIES)) u_chk (.*);

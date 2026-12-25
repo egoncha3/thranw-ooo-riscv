@@ -126,7 +126,7 @@
  "ooo_violation_skips_load": "tests/core/test_ooo.py::test_ooo_memory_order[two_stores]",
  "ooo_violation_not_learnt": "tests/core/test_ooo.py::test_ooo_violation_is_repaired_and_learnt",
  "ooo_walk_sees_wrong_path_store": "tests/core/test_core.py::test_paged[pte_store_then_walk]",
- "ooo_walk_uses_stale_queue_position": "tests/core/test_core.py::test_paged[pte_atomic_then_walk]",
+ "ooo_walk_uses_stale_queue_position": "tests/core/test_core.py::test_paged[pte_store_then_fetch_walk]",
  "ooo_walk_result_for_next_access": "tests/core/test_core.py::test_squashed_walk[fault]",
  "ooo_walk_fault_sticks": "tests/core/test_core.py::test_squashed_walk[uncached]",
  "ooo_walk_fill_after_sfence": "tests/core/test_core.py::test_squashed_walk[remap]",
@@ -880,5 +880,7 @@
  "btb_kill_other_half": "tests/unit/test_units.py::test_bpu_sizes[16byte_small]",
  "btb_trains_lower_half": "tests/unit/test_units.py::test_bpu_sizes[16byte_small]",
  "ooo_icache_half_a_block_early": "tests/core/test_ooo.py::test_ooo_groups_of_three",
- "ooo_release_too_early": "tests/core/test_core.py::test_random_order[0]"
+ "ooo_release_too_early": "tests/core/test_core.py::test_random_order[0]",
+ "ooo_itlb_entry_without_permission_hits": "tests/core/test_core.py::test_fetch_permission_after_privilege_change",
+ "ooo_dispatched_atomic_passes_load": "tests/core/test_ooo.py::test_ooo_corner_cases"
 }
