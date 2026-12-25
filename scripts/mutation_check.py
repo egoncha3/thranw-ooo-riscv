@@ -567,8 +567,16 @@ MUTATIONS = {
         'head_valid &&'),
     "ooo_special_passes_stores": (
         'rv64_ooo_lsu.sv',
-        'drained && !m1_v && !m2_v &&',
-        '!m1_v && !m2_v &&'),
+        'drained && !m1_v && !m2_v && !pt_busy &&',
+        '!m1_v && !m2_v && !pt_busy &&'),
+    "ooo_special_beside_walk": (
+        'rv64_ooo_lsu.sv',
+        '!m2_v && !pt_busy &&',
+        '!m2_v &&'),
+    "ooo_flush_beside_walk": (
+        'rv64_ooo_lsu.sv',
+        '!sp_busy && !pt_busy) fl_busy',
+        '!sp_busy) fl_busy'),
     "ooo_agu_loses_bypass": (
         'rv64_ooo_lsu.sv',
         '      a_op1    <= op1;                           // the bypass is there for one cycle\n',
