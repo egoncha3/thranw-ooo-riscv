@@ -326,7 +326,6 @@ module rv64_fetch
 
   // ------------------------------------------------------- IF: push group
   logic [OW-1:0] s, last;
-  logic [OW:0]   npush;
   logic       push, taken, straddle;
   assign s        = pc[OW:1];
   assign taken    = bp_taken && !pend;
@@ -336,7 +335,6 @@ module rv64_fetch
                  taken ? ((bp_c || straddle) ? bp_off : bp_off + 1'b1) : '1;
   logic       fpush;                              // push a fault parcel
   assign fpush = want && (f_fault != 2'd0);
-  assign npush = fpush ? (OW+1)'(1) : {1'b0, last} - {1'b0, s} + 1'b1;
   assign push  = (want && f_fault == 2'd0 && ic_hit) || fpush;
 
   // The group follows the lookup, except the 2nd half of a straddling
@@ -364,10 +362,17 @@ module rv64_fetch
   logic [HW-1:0][1:0]     hfl;
   logic [HW-1:0]          hv, htg, hsd;
   /* verilator lint_on UNUSEDSIGNAL */
+  // (read from copies padded to 4 and 8 bits: an index into elements of 3 or 5 bits becomes a multiplier in Yosys)
+  logic [PB-1:0][3:0] pb_off4;
+  logic [PB-1:0][7:0] pb_grp8;
+  for (genvar i = 0; i < PB; i++) begin : g_pad
+    assign pb_off4[i] = 4'(pb_off[i]);
+    assign pb_grp8[i] = 8'(pb_grp[i]);
+  end
   for (genvar i = 0; i < HW; i++) begin : g_head
     assign hd[i]   = pb_data[head + BW'(i)];
-    assign hoff[i] = pb_off[head + BW'(i)];
-    assign hgr[i]  = pb_grp[head + BW'(i)];
+    assign hoff[i] = OW'(pb_off4[head + BW'(i)]);
+    assign hgr[i]  = BW'(pb_grp8[head + BW'(i)]);
     assign hv[i]   = ((BW+1)'(i) < count);
     assign hpt[i]  = pb_pt[head + BW'(i)];
     assign htg[i]  = pb_tgt[head + BW'(i)];
@@ -521,6 +526,10 @@ module rv64_fetch
   // ---------------------------------------------------------- registers
   logic [BW-1:0] tail;
   assign tail = head + count[BW-1:0];
+  // The parcel count: the prediction (`last`, late) goes through one addition only
+  logic [BW:0]   c_pop, c_push;
+  assign c_pop  = count - (BW+1)'(ppop);
+  assign c_push = c_pop + 1'b1 - (BW+1)'(s);        // + `last`: last - s + 1 parcels more
   logic [PB-1:0][BW-1:0] w_k;                     // its distance from the tail
   logic [PB-1:0][OW-1:0] w_o;                     // place in the block it would get
   for (genvar i = 0; i < PB; i++) begin : g_slot
@@ -564,7 +573,7 @@ module rv64_fetch
       count       <= '0;
     end else begin
       head  <= head + BW'(ppop);
-      count <= count - (BW+1)'(ppop) + (push ? (BW+1)'(npush) : '0);
+      count <= !push ? c_pop : fpush ? c_pop + 1'b1 : c_push + (BW+1)'(last);
       if (push) grp <= grp + 1'b1;
       // Each slot picks its parcel: number w_k of the group, w_o of the block.
       // Slots past the ones pushed are free and may take anything, so whether
