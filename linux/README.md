@@ -64,7 +64,9 @@ RAM_ADDR_WIDTH=26 linux/board_sim.sh ooo          # the board's simulator, with 
 - QEMU first, our core second: whatever works in QEMU and not here is our fault. One known difference: QEMU offers the kernel Sv57, our core Sv39.
 - To the login prompt Ubuntu executes about 2.5 billion instructions (counted by QEMU, `--icount`). It was 5.0 until the kernel stopped making 256
   old-style terminals (`CONFIG_LEGACY_PTYS`), each of which systemd registered. Systemd's system call filters are about 0.3 of it, the network
-  services 0.65.
+  services 0.65. The first login adds 0.2 (2.7 with those terminals): systemd starts a manager for the user.
+- Measured on the out-of-order core (RTL of commit 89e2430, board simulation, 256 KiB L2): 1.87 billion clocks to the login prompt, 19 s at 100 MHz; 3.20 billion
+  before the terminals went.
 - The simulator can save itself with the disk and go on from there (`+save=`, `+load=`, header of `board_sim.cpp`), and type a script (`+talk=`).
 - The processor has no clock that knows the date. `rv64host` puts it on the kernel's command line (`systemd.clock_usec=`).
 
