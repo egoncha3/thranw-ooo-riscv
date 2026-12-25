@@ -41,13 +41,14 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 |---|---:|---:|---:|---:|---|
 | **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
-| **Out-of-order**, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
+| **Out-of-order, three wide** (commit c50cd8d) | **127.8 MHz** | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
+| Two wide, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
 | the same without the registers | 116.1 MHz | 130 | | | |
 | Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
 | before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
 
-**Second-level cache** (`rv64_l2` alone, Yosys, 4 ways). Not in the table above, and not yet through Vivado: `-tclargs l2=512`
-builds with it. The board's default is 512 KiB.
+**Second-level cache** (`rv64_l2` alone, Yosys, 4 ways). Not in the table above, and not yet through Vivado: `-tclargs l2=256`
+builds with it.
 
 | | LUT | FF | 36 Kb block RAMs | of a ZU48DR's 1,080 |
 |---|---:|---:|---:|---:|
@@ -201,7 +202,7 @@ Without F and D, Yosys for the ECP5, no routing; ns are estimates of `paths.py`:
 
 **The rows "LUT" and "Longest path" say little about the L2's size.** The core is the same logic in both builds, and it is
 the core that got 8,000 LUTs smaller and 4.5 ns slower: flattened, a small change makes the synthesis choose differently everywhere. The paths
-that end in the L2 don't grow consistently, so 512 KiB is the board's default. Vivado has to confirm it (`timing.tcl top=board`).
+that end in the L2 don't grow consistently, so 512 KiB should do for the board, but Vivado has to confirm it first (`timing.tcl top=board`).
 
 Of the new modules, out of order and counted alone: `rv64_ptw` with the second-level TLB 1,558 LUTs, 841 flip-flops, 64 LUT-RAM cells;
 `rv64_dpf` 190 LUTs, 206 flip-flops.
@@ -250,6 +251,22 @@ With the predictor of today (TAGE, big BTB) the two registers cost, first one / 
 Estimated depth now: 23 ns, against 25 in the in-order core (same RTL, same method). What is left at
 21 to 23 ns: load data -> address -> D-TLB -> AGU free or store queue; select -> register read;
 fetch PC -> I-TLB -> I$ hit; load data -> ALU -> through the register file.
+
+**Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
+script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide
+core in two hours), so the paths are longer than in the other tables and only good for this comparison:
+
+| | Two wide | Three wide | |
+|---|---:|---:|---:|
+| LUT4 | 147,968 | 171,868 | +16% |
+| Flip-flops | 25,513 | 20,149 | -21%: per-instruction tables are LUT RAM now (`rv64_ooo_table`) |
+| LUT-RAM cells | 9,670 | 13,516 | +40% |
+| Block RAMs | 69 | 75 | |
+| Longest path | 34.6 ns | 35.4 ns | +2% |
+
+Units alone, usual script, longest path: issue queue 14.8 -> 16.4 ns, fetch 20.6 -> 20.2, rename 7.2 -> 8.0, memory pipe 21.5 -> 21.3,
+register file (13 read, 5 write ports) 3.0 -> 4.0 and 18,000 -> 30,000 LUTs. This says nothing about wires, of which a
+wider core has more. **Not through Vivado yet:** the gain counts on losing less than about 10% of the clock (user programs).
 
 **In-order core, longest paths (25 ns; not changed yet).** Seven are within 1 ns, so a faster clock
 needs most of these cuts together (gains are estimates):

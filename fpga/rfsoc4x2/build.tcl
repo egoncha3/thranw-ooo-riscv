@@ -25,7 +25,7 @@
 # boots from the SD card, before this bitstream is loaded, so those settings have no effect.
 
 if {![info exists argv]} { set argv {} }
-set opt [dict create core ooo fpu 1 l2 512 mhz 100 effort fast jobs 4 stop bit out ""]
+set opt [dict create core ooo fpu 1 l2 256 mhz 100 effort fast jobs 4 stop bit out ""]
 # On Windows vivado.bat splits its arguments at "=": core=ooo arrives as two words
 foreach {k v} [split [join $argv =] =] {
     if {![dict exists $opt $k] || ($v eq "" && $k ne "out")} { error "unknown option or no value: $k=$v" }
@@ -34,7 +34,7 @@ foreach {k v} [split [join $argv =] =] {
 dict with opt {}
 if {$core ni {inorder ooo}}   { error "core=inorder or core=ooo" }
 if {$stop ni {bd synth bit}}  { error "stop=bd, synth or bit" }
-if {$l2 < 4}                  { error "this design needs the L2: l2=512" }
+if {$l2 < 4}                  { error "this design needs the L2: l2=256" }
 
 set part xczu48dr-ffvg1517-2-e
 if {![llength [get_parts -quiet $part]]} { error "the chip $part isn't installed: Vivado's installer, Add Design Tools or Devices, Zynq UltraScale+ RFSoCs" }

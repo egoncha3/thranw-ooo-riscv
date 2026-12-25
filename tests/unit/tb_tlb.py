@@ -1,4 +1,5 @@
-"""Unit test: rv64_tlb against a model of its eight places: pages of all sizes, both kinds of flush at any moment."""
+"""Unit test: rv64_tlb against a model, with fills, both kinds of flush and lookups. Pages of all three sizes that
+overlap, as after a PTE changed without an SFENCE.VMA: the newer one replaces the older, never both match."""
 
 import random
 from collections import Counter
@@ -7,63 +8,59 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, Timer
 
+N = 8
 
-def covers(e, vpn):
-    return e is not None and e[0] >> 9 * e[1] == vpn >> 9 * e[1]
+
+def same_page(a: int, b: int, level: int) -> bool:
+    return a >> 9 * level == b >> 9 * level
 
 
 @cocotb.test()
 async def tlb_random(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
-    rng, seen = random.Random(5), Counter()
-    fills = "fill_r fill_w fill_x fill_u fill_d fill_nc".split()
-    for s in ["rst_n", "flush", "flush_pg", "flush_vpn", "vpn", "fill", "fill_vpn", "fill_level", "fill_ppn", *fills]:
+    rng, seen = random.Random(1), Counter()
+    bits = ("r", "w", "x", "u", "d", "nc")
+    for s in ["rst_n", "flush", "flush_pg", "flush_vpn", "vpn", "fill", "fill_vpn", "fill_level", "fill_ppn"] + [f"fill_{b}" for b in bits]:
         getattr(dut, s).value = 0
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
-    places, turn = [None] * 8, 0                  # (page, level, PPN, r w x u d nc)
-
-    def page():                                   # few values in each field: neighbours in one field, not in the others
-        return rng.choice([0, 1, 511]) << 18 | rng.choice([0, 1, 300]) << 9 | rng.choice([0, 1, 7, 511])
-
+    pages = [a << 18 | b << 9 | c for a in (3, 256) for b in (0, 5) for c in (0, 1, 6)]
+    tlb, nxt = [None] * N, 0                        # (vpn, level, ppn, bits)
     for cycle in range(30000):
-        vpn = page()
-        dut.vpn.value = vpn
-        await Timer(1, unit="ns")
-        e = next((e for e in places if covers(e, vpn)), None)
-        assert int(dut.hit.value) == (e is not None), f"cycle {cycle}: page {vpn:#x}, there: {e}"
-        if e:
-            low = (1 << 9 * e[1]) - 1
-            got = (int(dut.ppn.value), *(int(getattr(dut, s).value) for s in "r w x u d nc".split()))
-            assert got == (e[2] & ~low | vpn & low, *e[3]), f"cycle {cycle}: {got}, there: {e}"
-            seen[f"hit, level {e[1]}"] += 1
+        # ---- lookups
+        for vpn in rng.sample(pages, 4):
+            dut.vpn.value = vpn
+            await Timer(1, unit="ns")
+            hits = [e for e in tlb if e and same_page(e[0], vpn, e[1])]
+            assert len(hits) <= 1
+            assert int(dut.hit.value) == len(hits), f"cycle {cycle}: {vpn:#x}, {hits}"
+            if hits:
+                _, level, ppn, b = hits[0]
+                low = (1 << 9 * level) - 1
+                got = (int(dut.ppn.value), tuple(int(getattr(dut, x).value) for x in bits))
+                assert got == (ppn & ~low | vpn & low, b), f"cycle {cycle}: {vpn:#x} gives {got}, not {hits[0]}"
+                seen[f"hit, level {level}"] += 1
         # ---- the edge
-        flush, one, gone = rng.random() < 0.1, rng.random() < 0.85, page()
-        dut.flush.value, dut.flush_pg.value, dut.flush_vpn.value = flush, one, gone
-        new, level = page(), rng.choice([0, 0, 1, 2])
-        # (as a walk does: only for a page that isn't there. A big page beside its small ones would hit twice)
-        size = 9 * level
-        clash = any(o and (covers(o, new) or o[0] >> size == new >> size) for o in places)
-        fill = not clash and rng.random() < 0.6
-        perm = tuple(rng.randrange(2) for _ in fills)
-        dut.fill.value, dut.fill_vpn.value, dut.fill_level.value = fill, new, level
-        ppn = rng.randrange(1 << 20) >> size << size
-        dut.fill_ppn.value = ppn
-        for s, v in zip(fills, perm):
-            getattr(dut, s).value = v
+        flush, pg, fv = rng.random() < 0.05, rng.random() < 0.8, rng.choice(pages)
+        fill, new = rng.random() < 0.3, (rng.choice(pages), rng.choice([0, 0, 1, 2]), rng.randrange(1 << 20),
+                                         tuple(rng.randrange(2) for _ in bits))
+        dut.flush.value, dut.flush_pg.value, dut.flush_vpn.value, dut.fill.value = flush, pg, fv, fill
+        dut.fill_vpn.value, dut.fill_level.value, dut.fill_ppn.value = new[:3]
+        for x, v in zip(bits, new[3]):
+            getattr(dut, f"fill_{x}").value = v
         if flush:
-            seen["fill beside a flush"] += fill
-            for k, o in enumerate(places):
-                if o and (not one or covers(o, gone)):
-                    seen["everything dropped" if not one else f"dropped, level {o[1]}"] += 1
-                    places[k] = None
-                elif o:
-                    seen["stays"] += 1
+            tlb = [e if e and pg and not same_page(e[0], fv, e[1]) else None for e in tlb]
         elif fill:
-            places[turn], turn = (new, level, ppn, perm), (turn + 1) % 8
+            for i, e in enumerate(tlb):
+                if e and same_page(e[0], new[0], max(e[1], new[1])):
+                    if i != nxt:
+                        seen[f"level {new[1]} replaces level {e[1]}"] += 1
+                    tlb[i] = None
+            tlb[nxt] = new
+            nxt = (nxt + 1) % N
         await FallingEdge(dut.clk)
+        dut.flush.value, dut.fill.value = 0, 0
     dut._log.info(f"{dict(seen)}")
-    for k in ("hit, level 0", "hit, level 1", "hit, level 2", "dropped, level 0", "dropped, level 1", "dropped, level 2", "stays",
-              "everything dropped", "fill beside a flush"):
-        assert seen[k] > 50, (k, seen)
+    want = [f"level {a} replaces level {b}" for a in range(3) for b in range(3)] + [f"hit, level {a}" for a in range(3)]
+    assert all(seen[k] > 50 for k in want), seen

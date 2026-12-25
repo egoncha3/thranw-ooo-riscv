@@ -13,6 +13,8 @@ module rv64_ooo_rename #(
   parameter int ROB = 32,                        // reorder buffer entries (power of two)
   parameter int NA  = 32,                        // architectural registers: 32 or 64
   parameter int RCK = 8,                         // branch checkpoints
+  parameter int W   = 3,                         // instructions per cycle: 2 or 3
+  parameter int WW  = $clog2(W),                 // (derived)
   parameter int KW  = $clog2(RCK),               // (derived)
   parameter int RW  = $clog2(ROB),               // (derived)
   parameter int AW  = $clog2(NA),                // (derived)
@@ -21,24 +23,23 @@ module rv64_ooo_rename #(
   input  logic          clk,
   input  logic          rst_n,
 
-  // Up to two instructions per cycle, slot 0 older
-  input  logic [1:0]      fire,                  // dispatched this cycle
-  input  logic [1:0]      rd_we,                 // writes rd (rd != x0)
-  input  logic [1:0][AW-1:0] rd,
-  input  logic [1:0][AW-1:0] rs1,
-  input  logic [1:0][AW-1:0] rs2,
-  input  logic [1:0][AW-1:0] rs3,                // (fused multiply-add only)
-  output logic [1:0][PW-1:0] rs1_p,
-  output logic [1:0][PW-1:0] rs2_p,
-  output logic [1:0][PW-1:0] rs3_p,
-  output logic [1:0][PW-1:0] rd_p,                  // new register
-  output logic [1:0][PW-1:0] old_p,                 // the one it replaces
-  output logic [2:0]      src1_dep,              // slot 1 reads slot 0's result {rs3, rs2, rs1}
-  output logic [RW:0]      free_cnt,
+  // Up to W instructions per cycle, slot 0 older
+  input  logic [W-1:0]      fire,                  // dispatched this cycle
+  input  logic [W-1:0]      rd_we,                 // writes rd (rd != x0)
+  input  logic [W-1:0][AW-1:0] rd,
+  input  logic [W-1:0][AW-1:0] rs1,
+  input  logic [W-1:0][AW-1:0] rs2,
+  input  logic [W-1:0][AW-1:0] rs3,                // (fused multiply-add only)
+  output logic [W-1:0][PW-1:0] rs1_p,
+  output logic [W-1:0][PW-1:0] rs2_p,
+  output logic [W-1:0][PW-1:0] rs3_p,
+  output logic [W-1:0][PW-1:0] rd_p,                  // new register
+  output logic [W-1:0][PW-1:0] old_p,                 // the one it replaces
+  output logic [W-1:0][2:0]  src_dep,            // {rs3, rs2, rs1} is the result of an earlier slot
 
   // Save a checkpoint after slot ck_slot's rename
   input  logic          ck_save,
-  input  logic          ck_slot,
+  input  logic [WW-1:0] ck_slot,
   input  logic [KW-1:0] ck_id,
 
   // Recovery
@@ -47,20 +48,21 @@ module rv64_ooo_rename #(
   input  logic          flush,                   // to the committed state
 
   // Commit, slot 0 older
-  input  logic [1:0]      c_we,
-  input  logic [1:0][AW-1:0] c_rd,
-  input  logic [1:0][PW-1:0] c_new,
-  input  logic [1:0][PW-1:0] c_old
+  input  logic [W-1:0]      c_we,
+  input  logic [W-1:0][AW-1:0] c_rd,
+  input  logic [W-1:0][PW-1:0] c_new,
+  input  logic [W-1:0][PW-1:0] c_old
 );
 
-  logic [NA-1:0][PW-1:0] rat, arat, rat1, rat2, arat_n;
+  logic [NA-1:0][PW-1:0] rat, arat, arat_n;
+  logic [W-1:0][NA*PW-1:0] rat_n;                // the map after each slot
+  logic [W-1:0][RW:0]      head_n;               // ... and the free ring's head
   logic [ROB-1:0][PW-1:0] ring;
-  logic [RW:0]       head, chead, head1, head2;   // wrap bit + index
+  logic [RW:0]       head, chead;                 // wrap bit + index
 
   logic [NA*PW-1:0] ck_rat  [RCK];
   logic [RW:0]       ck_head [RCK];
 
-  assign free_cnt = (RW+1)'(ROB) - (head - chead);
 
   // ---------------------------------------------------------------- lookup
   // For reading, entries padded to a power of two: an index into 6- or 7-bit ones would be
@@ -71,47 +73,72 @@ module rv64_ooo_rename #(
   for (genvar i = 0; i < NA; i++)  begin : g_rat  assign rat_r[i]  = EW'(rat[i]);  end
   for (genvar i = 0; i < ROB; i++) begin : g_ring assign ring_r[i] = EW'(ring[i]); end
 
-  logic [PW-1:0] new0, new1, next1;
-  logic [RW-1:0] hx, hx1;
-  assign hx    = head[RW-1:0];
-  assign hx1   = hx + 1'b1;
-  assign new0  = PW'(ring_r[hx]);
-  assign next1 = PW'(ring_r[hx1]);
-  assign new1  = rd_we[0] ? next1 : new0;
-  assign rd_p  = {rd_we[1] ? new1 : PW'(0), rd_we[0] ? new0 : PW'(0)};
+  // New registers: slot i takes the one behind those of the slots before it
+  logic [W-1:0][PW-1:0] nw;                      // the next ones in the ring
+  logic [W-1:0][PW-1:0] got;                     // each slot's
+  for (genvar i = 0; i < W; i++) begin : g_new
+    logic [RW-1:0] hx;
+    assign hx    = head[RW-1:0] + RW'(i);
+    assign nw[i] = PW'(ring_r[hx]);
+    if (i == 0)      begin : g_0 assign got[i] = nw[0]; end
+    else if (i == 1) begin : g_1 assign got[i] = rd_we[0] ? nw[1] : nw[0]; end
+    else             begin : g_2
+      assign got[i] = (rd_we[0] && rd_we[1]) ? nw[2] : (rd_we[0] || rd_we[1]) ? nw[1] : nw[0];
+    end
+    assign rd_p[i] = rd_we[i] ? got[i] : PW'(0);
+  end
 
-  logic dep1, dep2, dep3, depd;
-  assign dep1 = rd_we[0] && (rs1[1] == rd[0]);
-  assign dep2 = rd_we[0] && (rs2[1] == rd[0]);
-  assign depd = rd_we[0] && (rd[1] == rd[0]);
-  assign dep3 = rd_we[0] && (rs3[1] == rd[0]);
-  assign src1_dep = {dep3, dep2, dep1};
-
-  assign rs1_p[0] = PW'(rat_r[rs1[0]]);
-  assign rs2_p[0] = PW'(rat_r[rs2[0]]);
-  assign rs3_p[0] = PW'(rat_r[rs3[0]]);
-  assign rs3_p[1] = dep3 ? new0 : PW'(rat_r[rs3[1]]);
-  assign old_p[0] = PW'(rat_r[rd[0]]);
-  assign rs1_p[1] = dep1 ? new0 : PW'(rat_r[rs1[1]]);
-  assign rs2_p[1] = dep2 ? new0 : PW'(rat_r[rs2[1]]);
-  assign old_p[1] = depd ? new0 : PW'(rat_r[rd[1]]);
+  // Sources and the replaced register: from the map, unless a slot before writes them. The
+  // last one of those counts
+  for (genvar i = 0; i < W; i++) begin : g_src
+    logic [AW-1:0] a1, a2, a3, ad;
+    logic [PW-1:0] m1, m2, m3, md;
+    logic          d1, d2, d3;
+    assign a1 = rs1[i];
+    assign a2 = rs2[i];
+    assign a3 = rs3[i];
+    assign ad = rd[i];
+    assign m1 = PW'(rat_r[a1]);
+    assign m2 = PW'(rat_r[a2]);
+    assign m3 = PW'(rat_r[a3]);
+    assign md = PW'(rat_r[ad]);
+    always_comb begin
+      rs1_p[i] = m1;  rs2_p[i] = m2;  rs3_p[i] = m3;  old_p[i] = md;
+      d1 = 1'b0;      d2 = 1'b0;      d3 = 1'b0;
+      for (int j = 0; j < i; j++) begin
+        if (rd_we[j] && rd[j] == a1) begin rs1_p[i] = got[j]; d1 = 1'b1; end
+        if (rd_we[j] && rd[j] == a2) begin rs2_p[i] = got[j]; d2 = 1'b1; end
+        if (rd_we[j] && rd[j] == a3) begin rs3_p[i] = got[j]; d3 = 1'b1; end
+        if (rd_we[j] && rd[j] == ad) old_p[i] = got[j];
+      end
+    end
+    assign src_dep[i] = {d3, d2, d1};
+  end
 
   // ------------------------------------------------------------ next state
-  logic [RW-1:0] cx1;                            // ring slot for c_old[1]
-  assign cx1 = chead[RW-1:0] + RW'(c_we[0]);
-  always_comb begin
-    rat1 = rat;
-    for (int i = 0; i < NA; i++) if (fire[0] && rd_we[0] && rd[0] == AW'(i)) rat1[i] = new0;
-    rat2 = rat1;
-    for (int i = 0; i < NA; i++) if (fire[1] && rd_we[1] && rd[1] == AW'(i)) rat2[i] = new1;
-    arat_n = arat;
-    for (int i = 0; i < NA; i++) begin
-      if (c_we[0] && c_rd[0] == AW'(i)) arat_n[i] = c_new[0];
-      if (c_we[1] && c_rd[1] == AW'(i)) arat_n[i] = c_new[1];
+  for (genvar i = 0; i < W; i++) begin : g_next
+    for (genvar r = 0; r < NA; r++) begin : g_r
+      logic [PW-1:0] was;
+      if (i == 0) begin : g_f assign was = rat[r]; end
+      else        begin : g_l assign was = rat_n[i-1][PW*r +: PW]; end
+      assign rat_n[i][PW*r +: PW] = (fire[i] && rd_we[i] && rd[i] == AW'(r)) ? got[i] : was;
     end
+    if (i == 0) begin : g_h0 assign head_n[i] = head        + (RW+1)'(fire[i] && rd_we[i]); end
+    else        begin : g_h1 assign head_n[i] = head_n[i-1] + (RW+1)'(fire[i] && rd_we[i]); end
   end
-  assign head1 = head  + (RW+1)'(fire[0] && rd_we[0]);
-  assign head2 = head1 + (RW+1)'(fire[1] && rd_we[1]);
+  // Commit: ring slots for the replaced registers
+  logic [W:0][RW:0] cx;
+  logic [W-1:0][RW-1:0] cx_ix;                   // (without the wrap bit)
+  assign cx[0] = chead;
+  for (genvar i = 0; i < W; i++) begin : g_cx
+    assign cx[i+1]  = cx[i] + (RW+1)'(c_we[i]);
+    assign cx_ix[i] = cx[i][RW-1:0];
+  end
+  always_comb begin
+    arat_n = arat;
+    for (int k = 0; k < W; k++)
+      for (int i = 0; i < NA; i++) if (c_we[k] && c_rd[k] == AW'(i)) arat_n[i] = c_new[k];
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -124,11 +151,9 @@ module rv64_ooo_rename #(
       chead <= '0;
     end else begin
       arat <= arat_n;
-      for (int i = 0; i < ROB; i++) begin
-        if (c_we[0] && chead[RW-1:0] == RW'(i)) ring[i] <= c_old[0];
-        if (c_we[1] && cx1 == RW'(i))           ring[i] <= c_old[1];
-      end
-      chead <= chead + (RW+1)'(c_we[0]) + (RW+1)'(c_we[1]);
+      for (int k = 0; k < W; k++)
+        for (int i = 0; i < ROB; i++) if (c_we[k] && cx_ix[k] == RW'(i)) ring[i] <= c_old[k];
+      chead <= cx[W];
 
       if (flush) begin                           // (no commit in the same cycle)
         rat  <= arat;
@@ -137,16 +162,24 @@ module rv64_ooo_rename #(
         rat  <= ck_rat[rs_id];
         head <= ck_head[rs_id];
       end else begin
-        rat  <= rat2;
-        head <= head2;
+        rat  <= rat_n[W-1];
+        head <= head_n[W-1];
       end
     end
   end
 
+  logic [NA*PW-1:0] ck_rat_n;
+  logic [RW:0]      ck_head_n;
+  always_comb begin
+    ck_rat_n  = rat_n[0];
+    ck_head_n = head_n[0];
+    for (int i = 1; i < W; i++)
+      if (ck_slot == WW'(i)) begin ck_rat_n = rat_n[i]; ck_head_n = head_n[i]; end
+  end
   always_ff @(posedge clk) begin                 // guarded by the user's valid bits
     if (ck_save) begin
-      ck_rat[ck_id]  <= ck_slot ? rat2  : rat1;
-      ck_head[ck_id] <= ck_slot ? head2 : head1;
+      ck_rat[ck_id]  <= ck_rat_n;
+      ck_head[ck_id] <= ck_head_n;
     end
   end
 

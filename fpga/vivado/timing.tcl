@@ -12,7 +12,7 @@
 #                      ZU7EV, which has the same kind of logic at the same speed grade and
 #                      is free)
 #   top=soc|board      soc: the core with 64 KiB of block RAM (rv64_fpga_top); board: everything of ours that goes
-#                      onto the RFSoC 4x2 (rv64_board_top, docs/board.md), then with l2=512 if none given
+#                      onto the RFSoC 4x2 (rv64_board_top, docs/board.md), then with l2=256 if none given
 #   effort=fast|high   high: more optimisation, 2 to 3 times as long (default fast)
 #
 # Synthesises, places and routes rv64_fpga_top (core, caches, 64 KiB of block RAM, CLINT), without
@@ -33,7 +33,7 @@ dict with opt {}
 if {$core ni {inorder ooo}} { error "core=inorder or core=ooo" }
 
 if {$top ni {soc board}} { error "top=soc or top=board" }
-if {$top eq "board" && !$l2} { set l2 512 }
+if {$top eq "board" && !$l2} { set l2 256 }
 
 if {$part eq ""} {
     foreach p {xczu48dr-ffvg1517-2-e xczu7ev-ffvc1156-2-e} {

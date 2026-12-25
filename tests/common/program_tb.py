@@ -122,11 +122,15 @@ async def run_program(dut):
     fp_wait: dict[int, int] = {}       # FP result number -> index in commits
     fp_early: dict[int, tuple[int, int]] = {}      # ... -> (value, flags), if it came first
 
+    def lane(n: int, name: str):
+        """Trace port `name` of lane 1 or 2."""
+        return getattr(dut, f"retire_{name}{n}")
+
     def log_commits() -> None:
         """Commit trace, oldest first: [pc, inst, rd (-1: none), wdata,
         store dword address (-1: none), byte enables, data] and, with F and
-        D, the flags raised. Lane 1 holds ALU instructions only (inst 0: not
-        traced)."""
+        D, the flags raised. The in-order core's lane 1 holds ALU instructions
+        only (inst 0: not traced); only the out-of-order core has a lane 2."""
         if not want_log:
             return
         first = len(commits)
@@ -139,16 +143,19 @@ async def run_program(dut):
                             int(dut.retire_st_be.value), int(dut.retire_st_data.value)])
             if int(dut.retire_late.value):     # a missed load: its data comes later
                 late[int(dut.retire_lid.value)] = len(commits) - 1
-        if int(dut.retire_valid1.value):
-            st = int(dut.retire_st1.value)
-            commits.append([int(dut.retire_pc1.value), int(dut.retire_inst1.value),
-                            int(dut.retire_rd1.value) if int(dut.retire_we1.value) else -1,
-                            int(dut.retire_wdata1.value),
-                            int(dut.retire_st_addr1.value) if st else -1,
-                            int(dut.retire_st_be1.value), int(dut.retire_st_data1.value)])
+        for n in (1, 2):
+            if not int(lane(n, "valid").value):
+                break
+            st = int(lane(n, "st").value)
+            commits.append([int(lane(n, "pc").value), int(lane(n, "inst").value),
+                            int(lane(n, "rd").value) if int(lane(n, "we").value) else -1,
+                            int(lane(n, "wdata").value),
+                            int(lane(n, "st_addr").value) if st else -1,
+                            int(lane(n, "st_be").value), int(lane(n, "st_data").value)])
         if log_fp:
             lanes = [dut.retire_fflags] * int(dut.retire_valid.value) + \
-                [dut.retire_fflags1] * int(dut.retire_valid1.value)
+                [dut.retire_fflags1] * int(dut.retire_valid1.value) + \
+                [dut.retire_fflags2] * int(dut.retire_valid2.value)
             for entry, flags in zip(commits[first:], lanes):
                 entry.append(int(flags.value))      # (the in-order core's come later)
             if int(dut.retire_valid.value) and int(dut.retire_fp.value):
@@ -166,7 +173,7 @@ async def run_program(dut):
         await RisingEdge(dut.clk)
         await ReadOnly()
         cycles += 1
-        instret += int(dut.retire_valid.value) + int(dut.retire_valid1.value)
+        instret += int(dut.retire_valid.value) + int(dut.retire_valid1.value) + int(dut.retire_valid2.value)
         if int(dut.retire_valid.value) or int(dut.trap_valid.value):
             last_commit = cycles
         elif cycles - last_commit > HANG_CYCLES:
@@ -178,7 +185,7 @@ async def run_program(dut):
         if trace and trace_n > 0:
             if int(dut.retire_valid.value):
                 trace.write(f"{cycles} R {int(dut.retire_pc.value):08x} "
-                            f"{int(dut.retire_inst.value):08x} +{int(dut.retire_valid1.value)}\n")
+                            f"{int(dut.retire_inst.value):08x} +{int(dut.retire_valid1.value) + int(dut.retire_valid2.value)}\n")
                 trace_n -= 1
             if int(dut.trap_valid.value):
                 trace.write(f"{cycles} T cause={int(dut.trap_cause.value)} "

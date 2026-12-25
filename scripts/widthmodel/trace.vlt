@@ -1,0 +1,5 @@
+`verilator_config
+public_flat_rd -module "rv64_ooo_core" -var "kill"
+public_flat_rd -module "rv64_ooo_core" -var "kill_rob"
+public_flat_rd -module "rv64_ooo_core" -var "rob_head"
+public_flat_rd -module "rv64_ooo_core" -var "redirect"

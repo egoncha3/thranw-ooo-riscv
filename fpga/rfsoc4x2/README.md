@@ -78,7 +78,7 @@ sudo bash -c 'source /etc/profile.d/pynq_venv.sh; python3 load.py rv64.bit'
 **7. A register [board].** `sudo ./rv64host status`
 - Expected:
   ```
-  processor: out-of-order, F and D, L2 512 KiB, built for 100.0 MHz, measured 100.0 MHz
+  processor: out-of-order, F and D, L2 256 KiB, built for 100.0 MHz, measured 100.0 MHz
   memory: calibrated
     running no, ...
   ```

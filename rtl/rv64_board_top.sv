@@ -17,7 +17,7 @@ module rv64_board_top #(
   parameter bit OOO    = 1'b1,
   parameter bit FPU    = 1'b1,
   parameter int ROB    = 32,
-  parameter int L2_KB  = 512,                    // (not 0: this path needs the L2)
+  parameter int L2_KB  = 256,                    // (not 0: this path needs the L2)
   parameter int CLK_HZ = 100_000_000,
   parameter int RX_PACE = 12
 )(
@@ -136,7 +136,7 @@ module rv64_board_top #(
   /* verilator lint_on UNUSEDSIGNAL */
   logic [63:0] mtime;
   logic        msip, mtip, plic_m, plic_s;
-  logic [1:0]  retire;
+  logic [2:0]  retire;
   logic [63:0] retire_pc;
 
   // In-order (rv64_core) or out-of-order (rv64_ooo_core). Of the retire_*
@@ -161,10 +161,14 @@ module rv64_board_top #(
       .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_inst1 (), .retire_we1 (),
       .retire_rd1 (), .retire_wdata1 (), .retire_st1 (), .retire_st_addr1 (),
       .retire_st_be1 (), .retire_st_data1 (),
+      .retire_valid2 (retire[2]), .retire_pc2 (), .retire_inst2 (), .retire_we2 (),
+      .retire_rd2 (), .retire_fflags2 (), .retire_wdata2 (), .retire_st2 (),
+      .retire_st_addr2 (), .retire_st_be2 (), .retire_st_data2 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
       .irq_software (msip), .irq_timer (mtip), .irq_external (plic_m), .irq_external_s (plic_s), .mtime (mtime)
     );
   end else begin : g_ino
+    assign retire[2] = 1'b0;
     rv64_core #(.FPU(FPU), .IC_PF(1)) u_core (
       .clk (clk), .rst_n (core_rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),

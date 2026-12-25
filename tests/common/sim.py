@@ -14,6 +14,7 @@ BP_CKPTS=16 (default; 32 for the out-of-order core), or a smaller power of two >
 branch predictor checkpoints (4 makes fetch stall on them often).
 BP_SMALL=1 builds the cores with tiny predictor tables, where everything collides.
 BP_CHECK=1 runs the predictor checkpoint monitor on every program.
+With Verilator, the invariants of tests/stress/checks.sv watch every program (CHECKS=0: not).
 WAVES=1 dumps waveforms.
 """
 
@@ -43,13 +44,16 @@ BP_CKPTS = int(os.environ.get("BP_CKPTS", BP_CKPTS_DEFAULT))
 BP_SMALL = os.environ.get("BP_SMALL") == "1"
 assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be inorder or ooo"
 ROB = int(os.environ.get("ROB", "32"))
+WIDTH = int(os.environ.get("WIDTH", "3")) if OOO else 2      # instructions per cycle
 FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and D
 _CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 1 if int(os.environ.get("L2_KB", "0")) else 2, "IC_MSHRS": 4, "DPF": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 4}
 CACHES = {k: int(os.environ.get(k, v)) for k, v in _CACHES.items()}
 CACHES_TAG = "".join(f"_{k.lower()}{v}" for k, v in CACHES.items() if v != _CACHES[k])
 L2 = CACHES["L2_KB"] != 0
-SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
+SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("_2wide" if OOO and WIDTH == 2 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
            + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}") + ("_bpsmall" if BP_SMALL else "") + CACHES_TAG)
+
+CHECKS = SIM == "verilator" and os.environ.get("CHECKS", "1") == "1"
 
 RTL_FILES = [RTL / f for f in (
     "rv64_pkg.sv",
@@ -84,6 +88,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_fpipe.sv",
     "rv64_core.sv",
     "rv64_ooo_rename.sv",
+    "rv64_ooo_table.sv",
     "rv64_ooo_prf.sv",
     "rv64_ooo_iq.sv",
     "rv64_ooo_lsu.sv",
@@ -128,18 +133,19 @@ def _name(toplevel: str, params: tuple[tuple[str, int], ...]) -> str:
 def build(toplevel: str, params: tuple[tuple[str, int], ...] = ()):
     """Compile the RTL for `toplevel` (with these parameters) once per Python process."""
     runner = get_runner(SIM)
+    checks = CHECKS and toplevel == "rv64_soc"
     build_dir = BUILD / SIM_TAG / _name(toplevel, params)
     build_dir.mkdir(parents=True, exist_ok=True)
     # Lock so parallel pytest-xdist workers don't compile into the same dir
     with open(build_dir.parent / f".{build_dir.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         runner.build(
-            sources=RTL_FILES,
+            sources=RTL_FILES + ([ROOT / "tests" / "stress" / "checks.sv"] if checks else []),
             hdl_toplevel=toplevel,
             build_dir=build_dir,
-            build_args=_build_args() + (["-DBP_SMALL"] if BP_SMALL else []),
+            build_args=_build_args() + (["-DBP_SMALL"] if BP_SMALL else []) + (["-DNO_OOO"] if checks and not OOO else []),
             parameters={"MUL_LATENCY": MUL_LATENCY, "BP_CKPTS": BP_CKPTS,
-                        "OOO": int(OOO), "ROB": ROB, "FPU": FPU, **CACHES} if toplevel == "rv64_soc" else dict(params),
+                        "OOO": int(OOO), "ROB": ROB, "WIDTH": WIDTH, "FPU": FPU, **CACHES} if toplevel == "rv64_soc" else dict(params),
             timescale=("1ns", "1ps"),
             waves=WAVES,
             always=False,

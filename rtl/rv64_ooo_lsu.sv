@@ -50,6 +50,7 @@ module rv64_ooo_lsu
   parameter int DC_WAYS = 4,
   parameter int DPF   = 4,                       // rv64_dpf: how far ahead (0: none)
   parameter int NA    = 32,                      // architectural registers
+  parameter int W     = 3,                       // dispatched, committed per cycle
   parameter int RW    = $clog2(ROB),             // (derived)
   parameter int PW    = $clog2(NA + ROB),
   parameter int SW    = $clog2(SQ),
@@ -87,8 +88,8 @@ module rv64_ooo_lsu
 
   // Dispatch: stores entering this cycle
   input  logic [1:0]    sq_alloc,
-  input  logic [1:0]    d_fire,                  // anything entering, and where
-  input  logic [1:0][RW-1:0] d_rob,
+  input  logic [W-1:0]  d_fire,                  // anything entering, and where
+  input  logic [W-1:0][RW-1:0] d_rob,
   output logic [SW:0]   sq_tail,
   output logic [SW:0]   sq_free,
 
@@ -159,9 +160,9 @@ module rv64_ooo_lsu
   input  logic [1:0]    c_store,                 // stores committed this cycle
   input  logic          c_any,
   output logic          sp_lock,
-  output logic [1:0][31:0] tr_addr,              // the next two stores to commit (trace)
-  output logic [1:0][7:0]  tr_be,
-  output logic [1:0][63:0] tr_data,
+  output logic [W-1:0][31:0] tr_addr,            // the next W stores to commit (trace)
+  output logic [W-1:0][7:0]  tr_be,
+  output logic [W-1:0][63:0] tr_data,
   output logic          tr_amo_wrote,            // last atomic
   output logic [31:0]   tr_amo_addr,
   output logic [7:0]    tr_amo_be,
@@ -478,13 +479,9 @@ module rv64_ooo_lsu
   logic [SQ-1:0]       sq_nop;                   // written already (uncached)
   logic [SQ-1:0]       sq_av, sq_dv;             // address, data valid
   logic                sq_pop, st_req, st_ack;
-  logic [SW-1:0]       hx, cx0, cx1, ax, tx0, tx1;
+  logic [SW-1:0]       hx, ax;
   assign hx      = sq_head[SW-1:0];
-  assign cx0     = sq_cmt[SW-1:0];
-  assign cx1     = cx0 + 1'b1;
   assign ax      = a_sq[SW-1:0];
-  assign tx0     = sq_tail[SW-1:0];
-  assign tx1     = tx0 + 1'b1;
   assign sq_free = (SW+1)'(SQ) - (sq_tail - sq_head);
   assign st_req  = (sq_head != sq_cmt) && !sq_nop[hx];
   assign sq_pop  = (sq_head != sq_cmt) && (sq_nop[hx] || st_ack);
@@ -508,6 +505,12 @@ module rv64_ooo_lsu
     else if (sq_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;
   end
 
+  logic [SQ-1:0] sq_new;                         // entries being allocated: less than sq_alloc behind the tail
+  for (genvar g = 0; g < SQ; g++) begin : g_new
+    logic [SW-1:0] behind;
+    assign behind    = SW'(g) - sq_tail[SW-1:0];
+    assign sq_new[g] = {1'b0, behind} < (SW+1)'(sq_alloc);
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       sq_addr <= '0;  sq_data <= '0;  sq_be <= '0;  sq_nop <= '0;  sq_av <= '0;  sq_dv <= '0;
@@ -525,8 +528,7 @@ module rv64_ooo_lsu
         sq_data[sd_ix] <= sd_data;
         sq_dv[sd_ix]   <= 1'b1;
       end
-      if (sq_alloc != 2'd0) begin sq_av[tx0] <= 1'b0; sq_dv[tx0] <= 1'b0; end
-      if (sq_alloc == 2'd2) begin sq_av[tx1] <= 1'b0; sq_dv[tx1] <= 1'b0; end
+      for (int i = 0; i < SQ; i++) if (sq_new[i]) begin sq_av[i] <= 1'b0; sq_dv[i] <= 1'b0; end
       if (sq_pop) sq_head <= sq_head + 1'b1;
       sq_cmt <= sq_cmt + (SW+1)'(c_store);
       if (flush)     sq_tail <= sq_cmt;          // (nothing commits in the same cycle)
@@ -643,7 +645,7 @@ module rv64_ooo_lsu
           lt_addr[i] <= m1_addr[31:3];
           lt_be[i]   <= m1_be;
         end
-      for (int k = 0; k < 2; k++) if (d_fire[k]) lt_v[d_rob[k]] <= 1'b0;
+      for (int k = 0; k < W; k++) if (d_fire[k]) lt_v[d_rob[k]] <= 1'b0;
     end
   end
 
@@ -829,15 +831,18 @@ module rv64_ooo_lsu
   logic [31:0] hd_addr;                          // address of the entry at the head
   always_comb begin
     hd_addr = '0;
-    tr_addr = '0;
-    for (int i = 0; i < SQ; i++) begin
-      if (hx  == SW'(i)) hd_addr    = {sq_addr[i], 3'b000};
-      if (cx0 == SW'(i)) tr_addr[0] = {sq_addr[i], 3'b000};
-      if (cx1 == SW'(i)) tr_addr[1] = {sq_addr[i], 3'b000};
+    for (int i = 0; i < SQ; i++) if (hx == SW'(i)) hd_addr = {sq_addr[i], 3'b000};
+  end
+  for (genvar g = 0; g < W; g++) begin : g_tr
+    logic [SW-1:0] cx;
+    assign cx         = sq_cmt[SW-1:0] + SW'(g);
+    assign tr_be[g]   = sq_be[cx];
+    assign tr_data[g] = sq_data[cx];
+    always_comb begin
+      tr_addr[g] = '0;
+      for (int i = 0; i < SQ; i++) if (cx == SW'(i)) tr_addr[g] = {sq_addr[i], 3'b000};
     end
   end
-  assign tr_be   = {sq_be[cx1],   sq_be[cx0]};
-  assign tr_data = {sq_data[cx1], sq_data[cx0]};
 
   // =================================================================== D$
   // Lines to prefetch. Loads come from wrong paths too, and in any order
