@@ -17,22 +17,27 @@ using namespace std;
 typedef uint64_t u64; typedef uint32_t u32;
 
 static map<string, int> P = {
-    {"fb", 8},        // bytes per fetch, an aligned block
-    {"pb", 16},       // parcel buffer
-    {"dw", 2}, {"cw", 2}, {"alu", 2}, {"br", 1},        // dispatch, commit, ALU ports, ports that take branches
+    {"fb", 16},       // bytes per fetch, an aligned block
+    {"pb", 24},       // parcel buffer
+    {"dw", 3}, {"cw", 3}, {"alu", 3}, {"br", 1},        // dispatch, commit, ALU ports, ports that take branches
     {"cfd", 1},       // branches and jumps dispatched per cycle
-    {"ld", 1},        // memory ports (AGU + lookup)
+    {"ld", 1},        // memory ports (AGU + lookup); the first alone takes atomics, devices and walks
+    {"ld2", 0},       // what the second one takes: 0 everything, 1 store addresses only, 2 loads only
+    {"bank", 0},      // banks of the D$ (0: two full read ports), by address bit 3 up; two loads of one bank: the younger waits
     {"sd", 1},        // store-data ports
     {"steer", 0},     // 1: every ALU operation gets its port at dispatch, the one with the fewest waiting
-    {"rob", 32}, {"iq", 16}, {"sq", 8}, {"rck", 8}, {"lmq", 8}, {"mshr", 4}, {"ck", 32},
+    {"rob", 32}, {"iq", 16}, {"sq", 16}, {"rck", 8}, {"lmq", 8}, {"mshr", 4}, {"ck", 32},
     {"redir", 2},     // cycles from a branch's EX to the first fetch of the right path
     {"fe", 2},        // cycles from fetch to dispatch
     {"ldlat", 2},     // load hit: select to select
     {"rr", 0},        // extra cycles between select and EX (register-read stage)
     {"fuse", 0},      // 1: lui/auipc + addi / load, shift + shift / add, compare + branch;  2: pairs of loads and stores too
     {"l2", 0},        // second-level cache, KiB
-    {"l2lat", 7}, {"mem", 3}, {"pf", 2}, {"perfd", 0}, {"perfi", 0}, {"perfb", 0},
-    {"skip", 0}, {"n", 0}, {"prof", 0}, {"tlb", 1}};
+    {"l2lat", 7}, {"mem", 3}, {"pf", 4}, {"perfd", 0}, {"perfi", 0}, {"perfb", 0},
+    {"skip", 0}, {"n", 0}, {"prof", 0}, {"tlb", 1},
+    {"tlb2", 128},    // second-level TLB, entries (0: none)
+    {"dpf", 4}, {"ijp", 1}};    // stride prefetcher, steps ahead; I$ prefetches jump targets
+
 
 enum { ALU, BR, MUL, DIV, FP, FDIV, LD, ST, AMO, SYS };
 struct Op { uint8_t cls = ALU, rd = 0, s1 = 0, s2 = 0, s3 = 0, size = 0, f = 0; int32_t imm = 0; };   // f: for fusion
@@ -110,6 +115,14 @@ struct Tlb { u64 v[8]; u32 u[8]; u32 n = 0; Tlb() { clear(); }
     bool look(u64 p) { for (int i = 0; i < 8; i++) if (v[i] == p) { u[i] = ++n; return true; } return false; }
     void fill(u64 p) { int k = 0; for (int i = 1; i < 8; i++) if (u[i] < u[k]) k = i; v[k] = p; u[k] = ++n; } };
 
+struct Tlb2 { vector<u64> v; vector<u32> u; u32 n = 0; int sets; Tlb2(int e) : v(max(e, 4), ~0ull), u(max(e, 4)), sets(max(e, 4) / 4) {}
+    bool look(u64 p) { int s = (p ^ p >> 7) % sets * 4; for (int i = s; i < s + 4; i++) if (v[i] == p) { u[i] = ++n; return true; } return false; }
+    void fill(u64 p) { int s = (p ^ p >> 7) % sets * 4, k = s; for (int i = s; i < s + 4; i++) if (u[i] < u[k]) k = i; v[k] = p; u[k] = ++n; } };
+// Loads that walk in equal steps, by PC (rtl/rv64_dpf.sv)
+struct Stride { struct S { u64 pc = 0, last = 0; int64_t step = 0; int n = 0; } t[64];
+    int64_t see(u64 pc, u64 a) { S& s = t[(pc >> 1 ^ pc >> 7) & 63]; if (s.pc != pc) { s = S(); s.pc = pc; s.last = a; return 0; }
+        int64_t d = a - s.last; s.last = a; if (d && d == s.step) s.n = min(s.n + 1, 3); else { s.step = d; s.n = 0; } return s.n >= 2 ? s.step : 0; } };
+
 // Memory below the first-level caches: when does a line's first doubleword come?
 struct Mem {
     Cache l2; bool has; int lat, mem, pf; u64 bus = 0, dram = 0, nx = 0; map<u64, u64> flight; u64 miss = 0, acc = 0;
@@ -168,6 +181,8 @@ int main(int argc, char** argv) {
     auto len = [&](size_t i) { return (T[i].inst & 3) == 3 ? 2 : 1; };
     struct SW { u64 line; u64 at; };
     vector<u64> stq_data(RING, 0);
+    Tlb2 tlb2(P["tlb2"]); const bool T2 = P["tlb2"]; const int LD2 = P["ld2"], BANK = P["bank"], DPF = P["dpf"], IJP = P["ijp"]; Stride str; vector<u64> pcs(RING, 0);
+    map<u64, u64> jt; vector<u64> hold(RING, 0); u64 lastl = 0; u64 confl = 0, two2 = 0, dpfn = 0; deque<u64> dq;
 
     while (committed + 4 < N) {          // (the last one may straddle into a block that never comes)
         now++;
@@ -203,6 +218,9 @@ int main(int argc, char** argv) {
             else for (u64 k = 1; k < sqcom; k++) { u64 l = line(R[sq[k] % RING].ea); bool have = dc.find(l) >= 0; if (!have) { if ((int)dm.size() < MSHR) dget(l, false, at); break; } }
         }
         // ---- issue
+        // (one prefetch per cycle, if a refill is free)
+        if (!dq.empty() && (int)dm.size() < MSHR - 1) { u64 l = dq.front(); dq.pop_front(); bool have = dc.find(l) >= 0; u64 at; if (!have) { u64 k = dmiss; dget(l, false, at); dpfn += dmiss - k; dmiss = k; } }
+        u32 banks = 0; int nl = 0;
         int alu = 0, own = 0, usedp = 0, sdn = 0, ldn = 0, a0 = 0; bool seen_amo = false;
         for (int pass = 0; pass < 2; pass++)            // branches, MUL, FP choose first; ALU operations take the ports left
         for (u64 s = head; s < tail; s++) {
@@ -238,22 +256,28 @@ int main(int argc, char** argv) {
             case LD: case ST: case AMO: {
                 if (e.o.cls == AMO) { if (s == head && r && !sqcom && ldn < NLD && now >= agbusy[0]) { ldn++; u64 at = now + 3; if (e.ea) { int h; while ((h = dget(line(e.ea), false, at)) == 0) { dm.clear(); } if (h == 1) at = now + 3; }
                         at = max(at, now + 3) + 1; e.issued = true; e.stage = true; e.leave = at; e.done = at + 1; rdy[s % RING] = at; agbusy[0] = at; } seen_amo = true; break; }
-                if (!r || seen_amo || ldn >= NLD || now < agbusy[0]) break;
+                if (!r || seen_amo || ldn >= NLD || now < agbusy[0] || now < hold[s % RING]) break;
                 if (e.o.cls == ST && e.addr_at) break;
+                if (LD2 && ldn == 1 && nl == (e.o.cls == LD) && LD2 == 1) break;             // one load, one store address
+                if (LD2 == 2 && e.o.cls == ST && ldn > nl) break;                          // (stores: the first port only)
                 u64 extra = 0;
                 if (TLBW && !dtlb.look(page(e.ea))) {                       // walk: when oldest, older stores committed
+                    if (T2 && tlb2.look(page(e.ea))) { dtlb.fill(page(e.ea)); ldn++; e.issued = false; e.s1 = 0; rdy[s % RING] = ~0ull; e.done = 0; hold[s % RING] = now + 4; break; }
                     if (s != head) break;
-                    dtlb.fill(page(e.ea)); dtw++; extra = 11; agbusy[0] = now + extra; }
+                    dtlb.fill(page(e.ea)); tlb2.fill(page(e.ea)); dtw++; extra = T2 ? 7 : 11; agbusy[0] = now + extra; }
                 if (e.o.cls == ST) { ldn++; e.addr_at = now + extra + 2 + RR; if (e.sdone) { e.issued = true; e.done = max(e.addr_at, e.data_at) - 1; e.stage = true; e.leave = now + extra + 2; } break; }
                 // a load: older stores to the same bytes?
                 bool wait = false, fwd = false;
                 for (size_t k = sq.size(); k-- > 0;) { if (sq[k] >= s) continue; E& t = R[sq[k] % RING];
                     if (t.ea < e.ea + e.o.size && e.ea < t.ea + t.o.size) { if (!t.addr_at || !t.sdone || t.data_at > now + 2 || t.addr_at > now + 2) wait = true; fwd = t.ea <= e.ea && t.ea + t.o.size >= e.ea + e.o.size; break; } }
                 if (wait) break;
+                if (BANK && !fwd) { u32 b = 1u << (e.ea >> 3 & (BANK - 1)); if (banks & b) { confl++; break; } banks |= b; }
+                nl++; if (nl == 2) two2++;
                 ldn++; u64 at = 0; int h = 1;
                 if (e.ea >= 0xE0000000ull && e.ea < 0x100000000ull) { if (s != head || sqcom) { ldn--; break; } extra += 8; }
                 else if (e.ea < 0x80000000ull && !salt && e.ea < 0x20000000) { if (s != head || sqcom) { ldn--; break; } extra += 8; }
                 else if (!fwd) { h = dget(line(e.ea), false, at); if (h == 2 && (int)lm_free.size() >= LMQ) h = 0; }
+                if (h && DPF) if (int64_t d = str.see(pcs[s % RING], e.ea)) { u64 a = e.ea + d * DPF; if (a >> 12 == e.ea >> 12 && dq.size() < 4 && line(a) != line(e.ea)) dq.push_back(line(a)); }
                 if (h == 0) { agbusy[0] = now + 1; if (s != head) {} break; }
                 u64 v = now + extra + LDL;
                 if (h == 2) { v = max(v, at + (e.ea >> 3 & 3) + 1); lm_free.push_back(v); }
@@ -283,7 +307,7 @@ int main(int argc, char** argv) {
                 if (FUSE > 1 && o.cls == LD && o2.cls == LD && o.size == 8 && o2.size == 8 && o.s1 == o2.s1 && o.rd != o.s1 && (T[i + 1].ea == T[i].ea + 8) && (T[i].ea >> 4 == T[i + 1].ea >> 4)) two = true;
             }
             if (FUSE > 1 && o.cls == ST && fq.size() > 1 && fq[1].at + FE <= now && o2.cls == ST && o.size == 8 && o2.size == 8 && o.s1 == o2.s1 && T[i + 1].ea == T[i].ea + 8 && (T[i].ea >> 4 == T[i + 1].ea >> 4)) two = true;
-            E& e = R[tail % RING]; e = E(); e.seq = tail; e.o = o; e.ea = T[i].ea; e.nin = 1; e.ckg = fq.front().g;
+            E& e = R[tail % RING]; e = E(); e.seq = tail; e.o = o; e.ea = T[i].ea; e.nin = 1; pcs[tail % RING] = T[i].pc; hold[tail % RING] = 0; e.ckg = fq.front().g;
             auto w = [&](int r) -> u64 { return r ? wr[r] : 0; };
             e.s1 = w(o.s1); e.s2 = w(o.s2); e.s3 = w(o.s3); rdy[tail % RING] = ~0ull;
             if (two) {                                                           // one entry does both
@@ -313,14 +337,15 @@ int main(int argc, char** argv) {
             u64 pc = T[fi].pc, l = line(pc);
             if ((T[fi].flags & F_SATP) && half != 1) { salt = T[fi - 1].ea * 0x9E3779B97F4A7C15ull >> 20 << 12; dtlb.clear(); itlb.clear(); l = line(pc); }
             half = 0; bool ok = true;
-            if (TLBW && !itlb.look(page(pc))) { fwait = fwtrap = true; itlb.fill(page(pc)); itw++; if (fq.empty() && head == tail) { fwait = false; } fstall = now + 14; ok = false; half = 1; }
+            if (TLBW && !itlb.look(page(pc))) { fwait = fwtrap = true; itlb.fill(page(pc)); if (T2 && tlb2.look(page(pc))) { fwait = fwtrap = false; fstall = now + 4; ok = false; half = 1; } else { tlb2.fill(page(pc)); itw++; if (fq.empty() && head == tail) { fwait = false; } fstall = now + (T2 ? 10 : 14); ok = false; half = 1; } }
             if (ok && !PI) {
                 int h = ic.find(l); u64 at = 0; bool fl = false;
                 for (auto& m : im) if (m.line == l) { fl = true; at = m.at + (pc >> 3 & 3) + 1; }
                 if (h >= 0 && (!fl || at <= now)) ic.touch(h);
                 else { ok = false; if (!fl && (int)im.size() < 4) { bool d; ic.fill(l, d); im.push_back({l, mem.read(l, now + 1) + 1, false}); imiss++; } if (!fl && im.size() >= 4) {} }
+                if (IJP && l != lastl) { if (l != lastl + 1) jt[lastl] = l; lastl = l; auto j = jt.find(l); if (j != jt.end() && ic.find(j->second) < 0 && im.size() < 4) { u64 q = j->second; bool d; ic.fill(q, d); im.push_back({q, mem.read(q, now + 1) + 1, false}); } }
                 if (l != pfline) { pfline = l; pfn = 1; }
-                else if (pfn <= 2) { u64 q = l + pfn; if ((q & 127) && im.size() < 4) { bool have = ic.find(q) >= 0; if (!have) { bool d; ic.fill(q, d); im.push_back({q, mem.read(q, now + 1) + 1, false}); } pfn++; } else if (!(q & 127)) pfn = 9; }
+                else if (pfn <= (IJP ? 1 : 2)) { u64 q = l + pfn; if ((q & 127) && im.size() < 4) { bool have = ic.find(q) >= 0; if (!have) { bool d; ic.fill(q, d); im.push_back({q, mem.read(q, now + 1) + 1, false}); } pfn++; } else if (!(q & 127)) pfn = 9; }
             }
             if (ok) {
                 pushed = true; grp++; u64 blk = pc & ~u64(FB - 1);
@@ -345,6 +370,6 @@ int main(int argc, char** argv) {
     printf("%-28s insts %9zu cycles %9llu IPC %.3f", strrchr(argv[1], '/') ? strrchr(argv[1], '/') + 1 : argv[1], N, (unsigned long long)now, double(N) / now);
     printf(" | RTL %9llu %.3f  model/RTL %+.1f%%", (unsigned long long)rtl, double(N) / rtl, 100.0 * now / rtl - 100);
     if (P["prof"]) { const char* nm[] = {"used", "system", "redirect", "fetch", "ROB", "IQ", "SQ", "branch"}; printf("\n   slots:"); for (int k = 0; k < 8; k++) printf(" %s %.1f%%", nm[k], 100.0 * pr[k] / (now * DW));
-        printf("\n   per 1000: I$ %.1f D$ %.1f L2 %.1f, redirects %.2f, walks I %.2f D %.2f, fused %.1f", 1e3 * imiss / N, 1e3 * dmiss / N, 1e3 * mem.miss / N, 1e3 * msp / N, 1e3 * itw / N, 1e3 * dtw / N, 1e3 * fused / N); }
+        printf("\n   per 1000: I$ %.1f D$ %.1f L2 %.1f, redirects %.2f, walks I %.2f D %.2f, fused %.1f, prefetches %.1f; two loads in %.1f%% of the cycles, bank conflicts %.2f", 1e3 * imiss / N, 1e3 * dmiss / N, 1e3 * mem.miss / N, 1e3 * msp / N, 1e3 * itw / N, 1e3 * dtw / N, 1e3 * fused / N, 1e3 * dpfn / N, 100.0 * two2 / now, 1e3 * confl / N); }
     puts("");
 }
