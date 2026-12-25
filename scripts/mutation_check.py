@@ -3325,11 +3325,11 @@ MUTATIONS = {
         ';'),
     "tlb2_permission_ignored": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok)',
-        'if (l2_hit)'),
+        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && !stale)'),
     "tlb2_never_hits": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok)',
+        'if (l2_hit && l2_ok && !stale)',
         "if (1'b0)"),
     "tlb2_one_way": (
         'rv64_ptw.sv',
@@ -3380,9 +3380,10 @@ MUTATIONS = {
         'assign tlb_flush_vpn = ex0_rs1_val[38:12];',
         'assign tlb_flush_vpn = ex0_rs2_val[38:12];'),
     "sfence_address_not_awaited": (
-        'rv64_decoder.sv',
-        "            uses_rs1 = 1'b1;                        // (the address;",
-        "            uses_rs1 = 1'b0;                        // (the address;"),
+        "rv64_decoder.sv",
+        "            uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)\n"
+        "            uses_rs1 = 1'b1;\n",
+        "            uses_rs1 = 1'b0;\n"),
     "ooo_sfence_one_page_for_all": (
         'rv64_ooo_core.sv',
         "assign tlb_flush_pg  = sy_sfence && sy_inst[19:15] != 5'd0;",
