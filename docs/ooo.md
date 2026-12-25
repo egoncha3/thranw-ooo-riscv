@@ -159,7 +159,7 @@ go somewhere else, and is run again if that was wrong.
   and a doubleword each (copying or clearing a page), a miss doesn't fetch the line: it gets its way at once, valid
   and dirty, without an MSHR, and the stores hit. Until the last of them is written, two of its doublewords
   at a time may be old, but those are still in the store queue, and every load looks there. Which entries follow each other is found a cycle
-  after their addresses (`sq_next`). If the four are there but not all committed, the first waits for them, 7 cycles at
+  after their addresses (`sq_next`), and comes with the copy of the store at the head (`hs_line`). If the four are there but not all committed, the first waits for them, 7 cycles at
   most: something between them may itself be waiting for an empty store queue. For two cores: the line must be owned first (no data
   needed), and not given away before the fourth store.
 - **`FENCE`** (before loads) sits in the issue queue like an atomic, so younger loads wait for it,
@@ -179,7 +179,8 @@ go somewhere else, and is run again if that was wrong.
   younger one.
 - Interrupts are taken between instructions, on the oldest one, in a cycle
   that commits nothing. Not while an atomic / uncached access or a serialising
-  instruction is executing. They act a cycle after they are there; `time` is a cycle old, too.
+  instruction is executing. They act a cycle after they are there (`time` is a cycle old, too), so nothing commits in the
+  cycle after a CSR write that others run behind: what was allowed before it must not count any more.
 - **Serialising ("system") instructions:** CSR accesses, ECALL, EBREAK, xRET,
   WFI, FENCE.I, SFENCE.VMA, illegal instructions and every fetch fault marker.
   There is one at a time, and it executes when it is the oldest instruction, with the in-order core's rules. So the CSR

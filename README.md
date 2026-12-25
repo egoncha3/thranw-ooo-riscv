@@ -265,7 +265,8 @@ The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 3
 **All of it together with the three-wide core**, out of order, the same measurement: 49.93 (three wide alone) -> **42.96** million cycles, IPC 1.05.
 With a second memory port for store addresses: **41.83**, IPC 1.08.
 With 512 KiB: 39.33. There, letting instructions run behind CSR instructions, atomics pass stores, and not reading
-lines that are about to be overwritten (page copies) bring it to **35.48**, IPC 1.27 (`docs/ooo.md`, "Lost commit slots on Ubuntu").
+lines that are about to be overwritten (page copies) bring it to 35.48, IPC 1.27 (`docs/ooo.md`, "Lost commit slots on Ubuntu").
+The cuts for the clock (`fpga/README.md`) cost 0.4% of that: **35.63** (37.99 with 256 KiB).
 
 There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
 first-level caches and run without translation: within 0.4% of the cycles they took before.
@@ -824,7 +825,7 @@ cycle that the rename table is the architectural one plus the instructions
 in flight, that each of the 64 physical registers is in exactly one place,
 that queue and checkpoint counts match, and that every redirect restores the
 right predictor state. A finished store must have its address and data, and a store that gets its address must
-report exactly the younger loads that read its bytes too early. It also counts 93 corner cases that the tests must
+report exactly the younger loads that read its bytes too early. It also counts 115 corner cases that the tests must
 reach. A hung program is stopped after 20000 cycles without a commit and the
 core's state is printed (`ooo_debug.py`).
 

@@ -57,6 +57,7 @@ EVENTS = [
     "early read found by the first port", "early read in lookup found by the first port", "store address through the first port",
     "first port: store address finds its data there", "first port: store address before its data",
     "first port: store address and data in one cycle", "first port: store address while a load stays in lookup",
+    "load covered just as it could wait for its line",
     "first port: ... for the same doubleword", "first port: an older load has read the same bytes",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
@@ -175,6 +176,9 @@ async def monitor(dut, seen: Counter) -> None:
         seen["all issue ports busy"] += issued == 0x1F
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
+        if i(c.wbm_v):                 # (the slot may have a new owner that waits for something else)
+            e = rob[idx[i(c.wbm_rob)]] if i(c.wbm_rob) in idx else None
+            assert e and e[3 if e[1] else 1] == i(c.wbm_d), "a load's result for another instruction"
         if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
             assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
@@ -275,6 +279,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["load covered by store queue"] += i(lsu.covered)
             seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)
             seen["missed load keeps forwarded bytes"] += bool(mask & need) and i(lsu.dc_wait)
+            seen["load covered just as it could wait for its line"] += i(lsu.covered) and i(lsu.dc_wait0)
             seen["load retries"] += not i(lsu.m1_acc) and not i(lsu.fw_block)
             seen["load waits for store data"] += i(lsu.fw_block)
             if i(lsu.iq_lk_done):

@@ -922,5 +922,6 @@
  "ooo_icache_half_a_block_early": "tests/core/test_ooo.py::test_ooo_groups_of_three",
  "ooo_release_too_early": "tests/core/test_core.py::test_random_order[0]",
  "ooo_itlb_entry_without_permission_hits": "tests/core/test_core.py::test_fetch_permission_after_privilege_change",
- "ooo_dispatched_atomic_passes_load": "tests/core/test_ooo.py::test_ooo_corner_cases"
+ "ooo_dispatched_atomic_passes_load": "tests/core/test_ooo.py::test_ooo_corner_cases",
+ "ooo_covered_load_waits_for_line_too": "tests/core/test_ooo.py::test_ooo_load_covered_as_its_line_comes"
 }
