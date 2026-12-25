@@ -1,0 +1,2 @@
+branch release-all, commit 89e243099ac54377e2bedd43b18c06fc031b643b
+Everything of ours on the RFSoC 4x2 (top=board, rv64_board_top), with a 512 KiB second-level cache; built for the ZU7EV.
