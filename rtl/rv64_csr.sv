@@ -63,7 +63,7 @@ module rv64_csr
   output logic [63:0] mepc_o,
   output logic [63:0] sepc_o,
 
-  // Instructions committed this cycle (0..2, dual issue)
+  // Instructions committed this cycle (0..3)
   input  logic [1:0]  instret_inc,
   // Events for mhpmcounter3..5
   input  logic        mispredict_inc,
@@ -139,9 +139,10 @@ module rv64_csr
 
   // How many instructions commit is known late: the sums are ready by then.
   // (keep: else Yosys turns this back into one adder behind the choice)
-  (* keep *) logic [63:0] minstret_p1, minstret_p2, wdata_p1;
+  (* keep *) logic [63:0] minstret_p1, minstret_p2, minstret_p3, wdata_p1;
   assign minstret_p1 = minstret + 64'd1;
   assign minstret_p2 = minstret + 64'd2;
+  assign minstret_p3 = minstret + 64'd3;         // (three only on the out-of-order core)
   assign wdata_p1    = wdata + 64'd1;
   assign priv_o      = priv;
   assign mpp_o       = st_mpp;
@@ -312,8 +313,13 @@ module rv64_csr
     end else begin
       // Free-running counters; an explicit CSR write below takes priority
       if (!inhibit_cy) mcycle   <= mcycle + 64'd1;
-      if (!inhibit_ir)                    minstret <= instret_inc[1] ? minstret_p2 :
-                                                      instret_inc[0] ? minstret_p1 : minstret;
+      if (!inhibit_ir)
+        case (instret_inc)
+          2'd3:    minstret <= minstret_p3;
+          2'd2:    minstret <= minstret_p2;
+          2'd1:    minstret <= minstret_p1;
+          default: minstret <= minstret;
+        endcase
       if (!inhibit_h3 && mispredict_inc)  mhpm3    <= mhpm3 + 64'd1;
       if (!inhibit_h4 && icache_miss_inc) mhpm4    <= mhpm4 + 64'd1;
       if (!inhibit_h5 && dcache_miss_inc) mhpm5    <= mhpm5 + 64'd1;

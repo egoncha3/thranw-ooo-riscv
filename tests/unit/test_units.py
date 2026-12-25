@@ -39,11 +39,24 @@ def test_unit(toplevel, module, flt):
     sim.run_test(toplevel, module, sim.BUILD / "unit" / toplevel, test_filter=flt)
 
 
-def test_bpu_small_tables():
-    """The same comparison with the predictor's smallest tables: nearly everything collides."""
-    sim.run_test("rv64_bpu", "tb_bpu", sim.BUILD / "unit" / "rv64_bpu_small",
-                 params=(("BTB_SETS", 16), ("STAMP_UNIT", 3), ("BIM_ENTRIES", 16), ("TAGE_ENTRIES", 16),
-                         ("ITT_ENTRIES", 8), ("RAS_DEPTH", 4), ("CKPTS", 8)))
+BPU_SMALL = (("BTB_SETS", 16), ("STAMP_UNIT", 3), ("BIM_ENTRIES", 16), ("TAGE_ENTRIES", 16),
+             ("ITT_ENTRIES", 8), ("RAS_DEPTH", 4), ("CKPTS", 8))
+
+
+@pytest.mark.parametrize("params", [BPU_SMALL, (("HB", 2),), (*BPU_SMALL, ("HB", 2))], ids=["small", "16byte", "16byte_small"])
+def test_bpu_sizes(params):
+    """The same comparison with the predictor's smallest tables, where nearly everything collides, and for
+    fetch blocks of 16 bytes (the out-of-order core)."""
+    sim.run_test("rv64_bpu", "tb_bpu", sim.BUILD / "unit" / ("rv64_bpu_" + "_".join(str(v) for _, v in params)), params=params)
+
+
+OOO_TABLES = [dict(W=3, ROB=32, DW=13, NR=5), dict(W=3, ROB=16, DW=70, NR=1), dict(W=2, ROB=8, DW=5, NR=3)]
+
+
+@pytest.mark.parametrize("params", OOO_TABLES, ids=lambda p: f"{p['W']}x{p['ROB']}")
+def test_ooo_table(params):
+    sim.run_test("rv64_ooo_table", "tb_ooo_table", sim.BUILD / "unit" / f"rv64_ooo_table_{params['W']}_{params['ROB']}",
+                 params=tuple(params.items()))
 
 
 def test_rvc_expand_with_fp():

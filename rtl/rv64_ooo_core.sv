@@ -1,10 +1,10 @@
 // rv64_ooo_core.sv - out-of-order RV64IMAC_Zba_Zbb_Zbs_Zicsr_Zifencei core
 //                     with M/S/U modes and Sv39: a drop-in for rv64_core
 //
-//   IF -> [parcel buffer] -> dispatch (decode, rename, ROB, queues), 2/cycle
-//      -> issue (oldest ready first, register read), 3/cycle + store data
-//      -> EX: port 0 ALU + branch + MUL + DIV, port 1 ALU, port 2 memory
-//      -> commit from the reorder buffer (ROB), in order, 2/cycle
+//   IF -> [parcel buffer] -> dispatch (decode, rename, ROB, queues), 3/cycle (W)
+//      -> issue (oldest ready first, register read), 4/cycle + store data
+//      -> EX: port 0 ALU + branch + MUL + DIV, ports 1 and 4 ALU, port 2 memory
+//      -> commit from the reorder buffer (ROB), in order, 3/cycle
 //
 // See docs/ooo.md for the design. In short:
 // * Physical registers with a write-through register file; results are
@@ -37,8 +37,10 @@ module rv64_ooo_core
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
   parameter int          DPF         = 4,         // rv64_dpf: loads in equal steps fetched so many ahead (0: none)
+  parameter int          W           = 3,         // decoded, dispatched, committed per cycle; ALUs: 2 or 3
+  parameter int          FB          = 16,        // bytes per fetch: 8 or 16
   parameter int          IQ          = 16,        // issue queue entries
-  parameter int          SQ          = 8,         // store queue (power of two)
+  parameter int          SQ          = 16,        // store queue (power of two)
   parameter int          LMQ         = 8,         // load-miss queue
   parameter int          MSHRS       = 4,         // D$ misses in flight
   parameter int          RCK         = 8,         // rename checkpoints
@@ -82,7 +84,7 @@ module rv64_ooo_core
   input  logic        m_axi_rvalid,
   output logic        m_axi_rready,
 
-  // Status / debug: up to two commits per cycle, lane 0 older
+  // Status / debug: up to three commits per cycle, lane 0 oldest
   output logic        retire_valid,
   output logic        retire_valid1,
   output logic [63:0] retire_pc,
@@ -105,6 +107,17 @@ module rv64_ooo_core
   output logic [31:0] retire_st_addr1,
   output logic [7:0]  retire_st_be1,
   output logic [63:0] retire_st_data1,
+  output logic        retire_valid2,
+  output logic [63:0] retire_pc2,
+  output logic [31:0] retire_inst2,
+  output logic        retire_we2,
+  output logic [5:0]  retire_rd2,
+  output logic [4:0]  retire_fflags2,
+  output logic [63:0] retire_wdata2,
+  output logic        retire_st2,
+  output logic [31:0] retire_st_addr2,
+  output logic [7:0]  retire_st_be2,
+  output logic [63:0] retire_st_data2,
   output logic        trap_valid,
   output logic [63:0] trap_cause,
   output logic [63:0] trap_pc,
@@ -127,7 +140,8 @@ module rv64_ooo_core
   localparam int AW    = $clog2(NA);
   localparam int PW    = $clog2(NA + ROB);       // physical register number
   localparam int IXW   = $clog2(IQ);             // issue-queue entry
-  localparam int NWK   = 7;                      // wakeup tags
+  localparam int NWK   = 5 + W;                  // wakeup tags
+  localparam int NIP   = 2 + W;                  // issue ports
 
   // ===========================================================================
   // Global control
@@ -138,12 +152,19 @@ module rv64_ooo_core
   logic        redirect;                         // fetch restarts at ...
   logic [63:0] redirect_pc;
   logic [RW:0]  rob_head, rob_tail;               // wrap bit + index
-  logic [RW-1:0]  h0, h1;
-  logic        head_valid, head1_valid;
+  logic [RW-1:0]  h0;
+  logic [W-1:0][RW-1:0] hw;                      // the W oldest: number, is there one
+  logic [W-1:0]   hw_v;
+  logic           head_valid;
   assign h0          = rob_head[RW-1:0];
-  assign h1          = h0 + 1'b1;
-  assign head_valid  = (rob_head != rob_tail);
-  assign head1_valid = head_valid && (rob_head + 1'b1 != rob_tail);
+  assign head_valid  = hw_v[0];
+  for (genvar g = 0; g < W; g++) begin : g_hw
+    logic [RW:0] at;
+    assign at      = rob_head + (RW+1)'(g);
+    assign hw[g]   = at[RW-1:0];
+    if (g == 0) begin : g_0 assign hw_v[g] = (at != rob_tail); end
+    else        begin : g_1 assign hw_v[g] = hw_v[g-1] && (at != rob_tail); end
+  end
 
   logic [1:0]  priv, mpp, d_priv;
   logic        mprv, sum, mxr, tvm, tw, tsr, sv39, itrans, dtrans, tlb_flush;
@@ -160,16 +181,20 @@ module rv64_ooo_core
   // Fetch
   // ===========================================================================
   // (n_*: what fetch offers. Decoded and registered it is q_* and d_*)
-  logic [1:0]        n_valid, n_c, n_pt, n_pthi, n_after, n_refetch, pop;
-  logic [1:0][1:0]   n_fault;
-  logic [1:0][63:0]  n_pc, n_ptgt;
-  logic [1:0][31:0]  n_inst;
-  logic [1:0][15:0]  n_raw;
-  logic [1:0][CK_IW-1:0] n_ck;
+  logic [1:0]        pop;
+  /* verilator lint_off UNUSEDSIGNAL */          // (the third slot, with W = 2)
+  logic [2:0]        n_valid, n_c, n_pt, n_pthi, n_after, n_refetch;
+  logic [2:0][1:0]   n_fault;
+  logic [2:0][63:0]  n_pc, n_ptgt;
+  logic [2:0][31:0]  n_inst;
+  logic [2:0][15:0]  n_raw;
+  logic [2:0][CK_IW-1:0] n_ck;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [63:0]       n_ftval, n_ptgt0;
-  // Slot 1 never holds a marker
-  assign n_refetch[1] = 1'b0;
-  assign n_fault[1]   = 2'd0;
+  // Only slot 0 holds a marker
+  assign n_refetch[2:1] = 2'b00;
+  assign n_fault[2:1]   = '0;
+  assign n_after[2]     = 1'b0;
   assign n_ptgt[0]    = (n_fault[0] != 2'd0) ? n_ftval : n_ptgt0;     // (a fault marker has no target)
 
   logic              bp_upd_valid, bp_kill_valid, bp_rec_after, bp_rec_apply, bp_rel_valid;
@@ -209,7 +234,8 @@ module rv64_ooo_core
   logic [KW-1:0]     y0_rck;
 
   rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
-               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_fetch (
+               .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF),
+               .FB(FB), .SLOTS(W)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect),
@@ -249,6 +275,15 @@ module rv64_ooo_core
     .q_ptgt1           (n_ptgt[1]),
     .q_ck1             (n_ck[1]),
     .q_after1          (n_after[1]),
+    .q_valid2          (n_valid[2]),
+    .q_pc2             (n_pc[2]),
+    .q_inst2           (n_inst[2]),
+    .q_c2              (n_c[2]),
+    .q_raw2            (n_raw[2]),
+    .q_pt2             (n_pt[2]),
+    .q_pthi2           (n_pthi[2]),
+    .q_ptgt2           (n_ptgt[2]),
+    .q_ck2             (n_ck[2]),
     .rec_ck            (bp_rec_ck),
     .rec_after         (bp_rec_after),
     .rec_apply         (bp_rec_apply),
@@ -280,36 +315,35 @@ module rv64_ooo_core
   );
 
   // ===========================================================================
-  // Decode, up to a register with two slots. Dispatch takes from there
+  // Decode, up to a register with W slots. Dispatch takes from there
   // ===========================================================================
-  logic [1:0][7:0]  n_aluop, d_aluop;
-  logic [1:0][1:0]  n_src_a, d_src_a;
-  logic [1:0]       n_src_b, n_reg_we, n_mem_re, n_mem_we, n_branch, n_jal, n_jalr, n_muldiv;
-  logic [1:0]       d_src_b, d_reg_we, d_mem_re, d_mem_we, d_branch, d_jal, d_jalr, d_muldiv;
-  logic [1:0]       n_word, n_csr, n_ecall, n_ebreak, n_mret, n_sret, n_wfi, n_sfence, n_fencei;
-  logic [1:0]       d_word, d_csr, d_ecall, d_ebreak, d_mret, d_sret, d_wfi, d_sfence, d_fencei;
-  logic [1:0]       n_amo, n_cbo, n_fence, n_u1, n_u2, n_ill, n_link;
-  logic [1:0]       d_amo, d_cbo, d_fence, d_illegal, d_ill, d_link;
-  logic [1:0]       n_fp, n_fdiv, n_fsqrt, n_fdbl, n_fwe, n_frm, n_fst;
-  logic [1:0]       d_fp, d_fdiv, d_fsqrt, d_fdbl, d_fwe, d_frm, d_fst;
-  logic [1:0][4:0]  n_fop, d_fop;
-  logic [1:0][2:0]  n_fuse;
-  logic [1:0][31:0] n_imm32, d_imm32;
-  logic [1:0][AW-1:0] n_ard, n_rs1, n_rs2, n_rs3, d_ard, d_rs1, d_rs2, d_rs3;      // x and f registers
+  logic [W-1:0][7:0]  n_aluop, d_aluop;
+  logic [W-1:0][1:0]  n_src_a, d_src_a;
+  logic [W-1:0]       n_src_b, n_reg_we, n_mem_re, n_mem_we, n_branch, n_jal, n_jalr, n_muldiv;
+  logic [W-1:0]       d_src_b, d_reg_we, d_mem_re, d_mem_we, d_branch, d_jal, d_jalr, d_muldiv;
+  logic [W-1:0]       n_word, n_csr, n_ecall, n_ebreak, n_mret, n_sret, n_wfi, n_sfence, n_fencei;
+  logic [W-1:0]       d_word, d_csr, d_ecall, d_ebreak, d_mret, d_sret, d_wfi, d_sfence, d_fencei;
+  logic [W-1:0]       n_amo, n_cbo, n_fence, n_u1, n_u2, n_ill, n_link;
+  logic [W-1:0]       d_amo, d_cbo, d_fence, d_illegal, d_ill, d_link;
+  logic [W-1:0]       n_fp, n_fdiv, n_fsqrt, n_fdbl, n_fwe, n_frm, n_fst;
+  logic [W-1:0]       d_fp, d_fdiv, d_fsqrt, d_fdbl, d_fwe, d_frm, d_fst;
+  logic [W-1:0][4:0]  n_fop, d_fop;
+  logic [W-1:0][2:0]  n_fuse;
+  logic [W-1:0][31:0] n_imm32, d_imm32;
+  logic [W-1:0][AW-1:0] n_ard, n_rs1, n_rs2, n_rs3, d_ard, d_rs1, d_rs2, d_rs3;      // x and f registers
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [1:0][63:0] n_imm;                       // (sign-extended again on use)
+  logic [W-1:0][63:0] n_imm;                       // (sign-extended again on use)
   /* verilator lint_on UNUSEDSIGNAL */
 
   localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 24 + 5 + 5 + 32 + 4 * AW;
-  logic [1:0]         q_valid, q_c, q_pt, q_pthi, q_after, q_refetch, fire, room;
-  logic [1:0][1:0]    q_fault;
-  logic [1:0][63:0]   q_pc, q_ptgt;
-  logic [1:0][31:0]   q_inst;
-  logic [1:0][15:0]   q_raw;
-  logic [1:0][CK_IW-1:0] q_ck;
-  logic [1:0][DW-1:0] n_all, q_all;
-  logic               q_free0, q_free1;          // empty, or leaves in this cycle
-  for (genvar g = 0; g < 2; g++) begin : g_dec
+  logic [W-1:0]         q_valid, q_c, q_pt, q_pthi, q_after, q_refetch, fire, room;
+  logic [W-1:0][1:0]    q_fault;
+  logic [W-1:0][63:0]   q_pc, q_ptgt;
+  logic [W-1:0][31:0]   q_inst;
+  logic [W-1:0][15:0]   q_raw;
+  logic [W-1:0][CK_IW-1:0] q_ck;
+  logic [W-1:0][DW-1:0] n_all, q_all;
+  for (genvar g = 0; g < W; g++) begin : g_dec
     logic [2:0] fmt;
     logic [1:0] wb_sel;
     /* verilator lint_off UNUSEDSIGNAL */
@@ -359,31 +393,48 @@ module rv64_ooo_core
   end
 
   // What stays moves up to slot 0, what fetch offers fills the rest
-  assign q_free0 = !q_valid[0] || room[0];
-  assign q_free1 = !q_valid[1] || room[1];
-  assign pop     = (q_free0 && q_free1) ? {n_valid[1], n_valid[0] && !n_valid[1]} :
-                   (q_free0 || q_free1) ? {1'b0, n_valid[0]} : 2'd0;
+  logic [W-1:0]         st_v;                    // stays: slot i after moving up
+  logic [W-1:0][DW-1:0] st_all, q_nx;
+  logic [W-1:0]         q_nv;
+  logic [1:0]           n_go, n_stay, n_off;     // how many leave, stay, are offered
+  always_comb begin
+    n_go  = 2'd0;
+    n_off = 2'd0;
+    for (int i = 0; i < W; i++) begin
+      if (room[i])    n_go  = 2'(i + 1);         // (always the first ones)
+      if (n_valid[i]) n_off = 2'(i + 1);
+    end
+    st_v   = '0;
+    st_all = q_all;
+    for (int i = 0; i < W; i++)
+      for (int k = 0; k < W - i; k++)
+        if (n_go == 2'(k)) begin st_v[i] = q_valid[i+k]; st_all[i] = q_all[i+k]; end
+    n_stay = 2'd0;
+    for (int i = 0; i < W; i++) if (st_v[i]) n_stay = 2'(i + 1);
+    q_nv = st_v;
+    q_nx = st_all;
+    for (int i = 0; i < W; i++)
+      for (int k = 0; k <= i; k++)
+        if (n_stay == 2'(k)) begin q_nv[i] = n_valid[i-k]; q_nx[i] = n_all[i-k]; end
+  end
+  assign pop = (n_off > 2'(W) - n_stay) ? 2'(W) - n_stay : n_off;
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n)        q_valid <= 2'b00;
-    else if (redirect) q_valid <= 2'b00;
-    else if (q_free0)  q_valid <= q_free1 ? n_valid : {n_valid[0], 1'b1};
-    else if (q_free1)  q_valid <= {n_valid[0], 1'b1};
+    if (!rst_n)        q_valid <= '0;
+    else if (redirect) q_valid <= '0;
+    else               q_valid <= q_nv;
   end
-  always_ff @(posedge clk) begin                 // no reset: guarded by q_valid
-    if (q_free0) q_all[0] <= q_free1 ? n_all[0] : q_all[1];
-    if (q_free1 || q_free0) q_all[1] <= (q_free0 && q_free1) ? n_all[1] : n_all[0];
-  end
+  always_ff @(posedge clk) q_all <= q_nx;        // no reset: guarded by q_valid
 
   // ===========================================================================
   // Dispatch: legality, and what each instruction needs
   // ===========================================================================
   logic             pbmte, cbo_inval_ok, cbo_cf_ok, cbo_inval_flush;
-  logic [1:0]       d_cf, d_st, d_sys, d_rdwe, d_fbad, d_box;
-  logic [1:0][1:0]  d_cls;
-  logic [1:0][4:0]  d_rd;
+  logic [W-1:0]       d_cf, d_st, d_sys, d_rdwe, d_fbad, d_box;
+  logic [W-1:0][1:0]  d_cls;
+  logic [W-1:0][4:0]  d_rd;
   logic             fs_off;
   logic [2:0]       frm;
-  for (genvar g = 0; g < 2; g++) begin : g_need
+  for (genvar g = 0; g < W; g++) begin : g_need
     assign d_rd[g]   = q_inst[g][11:7];
     // FS and frm only change by CSR instructions, which go alone: what they are
     // at dispatch is what they are when this instruction commits
@@ -405,7 +456,7 @@ module rv64_ooo_core
   // Dispatch: what goes this cycle
   // ===========================================================================
   logic [1:0]  iq_space;
-  logic [RW:0]  rob_free, preg_free;
+  logic [RW:0]  rob_free;
   logic [SW:0] sq_free, sq_tail;
   logic        sy_v;                             // a system instruction is in flight
   logic        ck_free_v;
@@ -422,32 +473,46 @@ module rv64_ooo_core
   end
 
   // (a redirect comes late, and the decode register needn't know: it is emptied anyway)
-  assign fire    = room & {2{!redirect}};
-  assign room[0] = q_valid[0] && !sy_v && (rob_free != '0) &&
-                   (d_sys[0] || iq_space != 2'd0) &&
-                   (!d_rdwe[0] || preg_free != '0) &&
-                   (!d_st[0]   || sq_free != '0) &&
-                   (!d_cf[0]   || ck_free_v);
-  // The second one only together with the first, and never next to a system
-  // instruction. One checkpoint per cycle.
-  assign room[1] = room[0] && !d_sys[0] && q_valid[1] && !d_sys[1] && (rob_free >= (RW+1)'(2)) &&
-                   (iq_space == 2'd2) &&
-                   (preg_free >= (RW+1)'(d_rdwe[0]) + (RW+1)'(d_rdwe[1])) &&
-                   (sq_free >= (SW+1)'(d_st[0]) + (SW+1)'(d_st[1])) &&
-                   !(d_cf[0] && d_cf[1]) && (!d_cf[1] || ck_free_v);
+  assign fire = room & {W{!redirect}};
+  // Each only together with those before it, a system instruction alone. One checkpoint
+  // per cycle. `u_*`: what it and those before it take
+  // (physical registers can't run out before the ROB does: `rv64_ooo_rename`)
+  logic [W-1:0][1:0] u_st;
+  logic [W-1:0]      u_cf2;                      // a second branch or jump
+  for (genvar g = 0; g < W; g++) begin : g_room
+    logic ok;
+    assign ok = (rob_free > (RW+1)'(g)) && (d_sys[g] || iq_space > 2'(g)) &&
+                (!d_st[g]   || sq_free >= (SW+1)'(u_st[g])) &&
+                (!d_cf[g]   || (ck_free_v && !u_cf2[g]));
+    if (g == 0) begin : g_first
+      assign u_st[g]  = {1'b0, d_st[g]};
+      assign u_cf2[g] = 1'b0;
+      assign room[g]  = q_valid[g] && !sy_v && ok;
+    end else begin : g_next
+      assign u_st[g]  = u_st[g-1] + {1'b0, d_st[g]};
+      assign u_cf2[g] = d_cf[g] && (d_cf[g-1:0] != '0);
+      assign room[g]  = room[g-1] && q_valid[g] && !d_sys[0] && !d_sys[g] && ok;
+    end
+  end
 
-  logic [1:0][RW-1:0] d_rob;
-  assign d_rob[0] = rob_tail[RW-1:0];
-  assign d_rob[1] = rob_tail[RW-1:0] + 1'b1;
+  logic [W-1:0][RW-1:0] d_rob;
+  for (genvar g = 0; g < W; g++) begin : g_drob
+    assign d_rob[g] = rob_tail[RW-1:0] + RW'(g);
+  end
+  // Of the instructions dispatched, how many ...
+  function automatic logic [1:0] ones(input logic [W-1:0] x);
+    ones = 2'd0;
+    for (int i = 0; i < W; i++) ones = ones + {1'b0, x[i]};
+  endfunction
 
   // Load-wait predictor: loads that once read ahead of an older store to the
   // same address, by PC. All forgotten every 32768 cycles.
   logic [2**DPW-1:0] lw_tab;
   logic [14:0]       lw_cnt;
-  logic [1:0]        d_wait;
+  logic [W-1:0]      d_wait;
   logic [DPW-1:0]    lw_set;
   logic              rp_take;                    // the oldest instruction is such a load
-  for (genvar g = 0; g < 2; g++) begin : g_wait
+  for (genvar g = 0; g < W; g++) begin : g_wait
     logic [DPW-1:0] ix;
     assign ix        = q_pc[g][DPW:1];
     assign d_wait[g] = lw_tab[ix];
@@ -466,17 +531,22 @@ module rv64_ooo_core
   // ===========================================================================
   // Rename
   // ===========================================================================
-  logic [1:0][PW-1:0] d_s1, d_s2, d_s3, d_new, d_old;
-  logic [2:0]      dep;
-  logic            ck_save, ck_slot;
-  logic [1:0]      c_we, commit;
-  logic [1:0][AW-1:0] c_rd;
-  logic [1:0][PW-1:0] c_new, c_old;
+  localparam int WW = $clog2(W);
+  logic [W-1:0][PW-1:0] d_s1, d_s2, d_s3, d_new, d_old;
+  logic [W-1:0][2:0] dep;
+  logic            ck_save;
+  logic [WW-1:0]   ck_slot;                      // the branch or jump
+  logic [W-1:0]    c_we, commit;
+  logic [W-1:0][AW-1:0] c_rd;
+  logic [W-1:0][PW-1:0] c_new, c_old;
   logic [KW-1:0]   x0_rck;
-  assign ck_slot = !d_cf[0];
-  assign ck_save = (fire[0] && d_cf[0]) || (fire[1] && d_cf[1]);
+  assign ck_save = ((fire & d_cf) != '0);
+  always_comb begin
+    ck_slot = '0;
+    for (int i = W - 1; i >= 0; i--) if (d_cf[i]) ck_slot = WW'(i);
+  end
 
-  rv64_ooo_rename #(.ROB(ROB), .NA(NA), .RCK(RCK)) u_rename (
+  rv64_ooo_rename #(.ROB(ROB), .NA(NA), .RCK(RCK), .W(W)) u_rename (
     .clk      (clk),
     .rst_n    (rst_n),
     .fire     (fire),
@@ -490,8 +560,7 @@ module rv64_ooo_core
     .rs3_p    (d_s3),
     .rd_p     (d_new),
     .old_p    (d_old),
-    .src1_dep (dep),
-    .free_cnt (preg_free),
+    .src_dep  (dep),
     .ck_save  (ck_save),
     .ck_slot  (ck_slot),
     .ck_id    (ck_free),
@@ -509,18 +578,20 @@ module rv64_ooo_core
   logic [NA+ROB-1:0]          prdy;
   logic [NWK-1:0]       wk_v, wq_v;
   logic [NWK-1:0][PW-1:0]  wk_tag, wq_tag;
-  logic [1:0]           d_r1, d_r2, d_r3;
-  for (genvar g = 0; g < 2; g++) begin : g_rdy
+  logic [W-1:0]         d_r1, d_r2, d_r3;
+  for (genvar g = 0; g < W; g++) begin : g_rdy
     logic [NWK-1:0] m1, m2, m3;
+    logic [2:0]     dp;
+    assign dp = dep[g];
     for (genvar w = 0; w < NWK; w++) begin : g_w
       assign m1[w] = (wk_v[w] && wk_tag[w] == d_s1[g]) || (wq_v[w] && wq_tag[w] == d_s1[g]);
       assign m2[w] = (wk_v[w] && wk_tag[w] == d_s2[g]) || (wq_v[w] && wq_tag[w] == d_s2[g]);
       assign m3[w] = (wk_v[w] && wk_tag[w] == d_s3[g]) || (wq_v[w] && wq_tag[w] == d_s3[g]);
     end
-    // slot 1's sources may be slot 0's result, just allocated
-    assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) && !(g == 1 && dep[0]);
-    assign d_r2[g] = (prdy[d_s2[g]] || m2 != '0) && !(g == 1 && dep[1]);
-    assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !(g == 1 && dep[2]);
+    // a source may be an earlier slot's result, just allocated
+    assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) && !dp[0];
+    assign d_r2[g] = (prdy[d_s2[g]] || m2 != '0) && !dp[1];
+    assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !dp[2];
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -529,7 +600,7 @@ module rv64_ooo_core
       wq_v   <= wk_v;
       wq_tag <= wk_tag;
       for (int w = 0; w < NWK; w++) if (wq_v[w]) prdy[wq_tag[w]] <= 1'b1;
-      for (int s = 0; s < 2; s++)   if (fire[s] && d_rdwe[s]) prdy[d_new[s]] <= 1'b0;
+      for (int s = 0; s < W; s++)   if (fire[s] && d_rdwe[s]) prdy[d_new[s]] <= 1'b0;
     end
   end
 
@@ -555,7 +626,7 @@ module rv64_ooo_core
       for (int i = 0; i < RCK; i++)              // (an index into 5-bit elements would be a multiplication)
         if (ck_save && ck_free == KW'(i)) begin
           ck_v[i]   <= 1'b1;
-          ck_rob[i] <= ck_slot ? d_rob[1] : d_rob[0];
+          ck_rob[i] <= d_rob[0] + RW'(ck_slot);
         end
     end
   end
@@ -565,36 +636,27 @@ module rv64_ooo_core
   // ===========================================================================
   // Commit side
   logic [RW-1:0]    lk_rob;                      // the load in the D$ lookup
-  logic [63:0]      rb_pc   [ROB];
-  logic [31:0]      rb_raw  [ROB];
-  logic [2*PW+AW-1:0]   rb_reg  [ROB];                // {rd, new, old}
   logic [4:0]           rb_fl   [ROB];                // FP flags raised
-  logic [CK_IW:0]   rb_ck   [ROB];                // {after, predictor checkpoint}
   logic [ROB-1:0]      rb_done, rb_we, rb_st, rb_amo, rb_sys;
   logic [ROB-1:0]      rb_fa;                       // flush after commit: wrongly predicted taken
   logic [ROB-1:0]      rb_c, rb_pthi;
   logic [ROB-1:0]      rb_fp;                       // FP arithmetic: rb_fl counts
   logic [ROB-1:0]      rb_rp, viol;                 // load that read too early: run again
-  // Issue side
-  logic [31:0]      pl_imm  [ROB];                // sign-extended on use
-  logic [63:0]      pl_ptgt [ROB];
-  logic [31:0]      pl_ctl  [ROB];
-  logic [SW+KW:0]   pl_pos  [ROB];                // {store-queue tail, rename checkpoint}
-  logic [9:0]       pl_arch [ROB];                // {rs1, rd}: branch training hints
   logic [ROB-1:0]      pl_box;                      // FLW
-  logic [8:0]       pl_fp   [ROB];                // {fp, fdiv, fsqrt, double, op}
+  // The rest is in tables (rv64_ooo_table, u_t_* below), read for commit by the W oldest and
+  // for issue by the port's instruction
 
-  logic [1:0][31:0] d_ctl;
-  logic [1:0][1:0]  d_cbop;                       // CBO: {write back, invalidate}
-  logic [1:0][SW:0] d_sqpos;
-  assign d_sqpos[0] = sq_tail;
-  assign d_sqpos[1] = sq_tail + (SW+1)'(d_st[0]);
-  logic [1:0][31:0] d_raw;
-  logic [1:0][9:0]  d_arch;
-  logic [1:0][2:0]  d_kind;                       // port 0 may have to wait: {FP divide, MUL, DIV}
-  logic [1:0]       d_fast;                       // result one cycle after issue
-  logic [1:0][8:0]  d_fpc;
-  for (genvar g = 0; g < 2; g++) begin : g_ctl
+  logic [W-1:0][31:0] d_ctl;
+  logic [W-1:0][1:0]  d_cbop;                       // CBO: {write back, invalidate}
+  logic [W-1:0][SW:0] d_sqpos;
+  logic [W-1:0][31:0] d_raw;
+  logic [W-1:0][9:0]  d_arch;
+  logic [W-1:0][2:0]  d_kind;                       // port 0 may have to wait: {FP divide, MUL, DIV}
+  logic [W-1:0]     d_fast;                       // result one cycle after issue
+  logic [W-1:0][8:0]  d_fpc;
+  for (genvar g = 0; g < W; g++) begin : g_ctl
+    if (g == 0) begin : g_0 assign d_sqpos[g] = sq_tail; end
+    else        begin : g_1 assign d_sqpos[g] = d_sqpos[g-1] + (SW+1)'(d_st[g-1]); end
     assign d_raw[g]   = q_c[g] ? {16'b0, q_raw[g]} : q_inst[g];
     assign d_arch[g]  = {q_inst[g][19:15], d_rd[g]};
     assign d_kind[g]  = {d_fdiv[g], d_muldiv[g] && !q_inst[g][14], d_muldiv[g] && q_inst[g][14]};
@@ -607,27 +669,66 @@ module rv64_ooo_core
                        d_jalr[g], d_jal[g], d_branch[g], q_pt[g], d_src_b[g], d_src_a[g], d_aluop[g]};
   end
 
-  always_ff @(posedge clk) begin                  // no reset: guarded by the pointers
-    for (int s = 0; s < 2; s++) begin
-      if (fire[s]) begin
-        rb_pc[d_rob[s]]   <= q_pc[s];
-        rb_raw[d_rob[s]]  <= d_raw[s];
-        rb_reg[d_rob[s]]  <= {d_ard[s], d_new[s], d_old[s]};
-        pl_fp[d_rob[s]]   <= d_fpc[s];
-        rb_ck[d_rob[s]]   <= {q_after[s], q_ck[s]};
-        pl_imm[d_rob[s]]  <= d_imm32[s];
-        pl_ptgt[d_rob[s]] <= q_ptgt[s];
-        pl_ctl[d_rob[s]]  <= d_ctl[s];
-        pl_pos[d_rob[s]]  <= {d_sqpos[s], ck_free};
-        pl_arch[d_rob[s]] <= d_arch[s];
-      end
-    end
+  // Read numbers: the issue ports with an ALU (0, 1, 4) and the W oldest
+  logic [W-1:0][RW-1:0]  ra_alu;
+  assign ra_alu[1:0] = i_rob[1:0];
+  if (W == 3) begin : g_ra4
+    assign ra_alu[2] = i_rob[4];
   end
+  localparam int RGW = 2 * PW + AW;              // {rd, new, old}
+  localparam int PSW = SW + 1 + KW;              // {store-queue tail, rename checkpoint}
+  logic [W-1:0][63:0]        h_pc, a_pc;         // h_*: the W oldest, a_*: ALU ports
+  logic [W-1:0][31:0]        h_raw;
+  logic [W-1:0][RGW-1:0]     d_reg, h_reg;
+  logic [W-1:0][CK_IW:0]     d_ckk, h_ck;        // {after, predictor checkpoint}
+  logic [CK_IW:0]            i0_ck;
+  logic [NIP-1:0][31:0]      i_ctl;
+  logic [W:0][31:0]          i_im;               // ALU ports, memory port
+  logic [63:0]               i0_ptgt;
+  logic [W-1:0][PSW-1:0]     d_pos;
+  logic [2:0][PSW-1:0]       i_posx;             // ports 0, 2, 3
+  logic [9:0]                i0_arch;            // {rs1, rd}: branch training hints
+  logic [8:0]                i0_fp;              // {fp, fdiv, fsqrt, double, op}
+  for (genvar g = 0; g < W; g++) begin : g_dpl
+    assign d_reg[g] = {d_ard[g], d_new[g], d_old[g]};
+    assign d_ckk[g] = {q_after[g], q_ck[g]};
+    assign d_pos[g] = {d_sqpos[g], ck_free};
+  end
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(2*W)) u_t_pc (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (q_pc), .ra ({ra_alu, hw}), .rd ({a_pc, h_pc}));
+  // (PC[16:1] once more, for rv64_dpf: less than another read port of 64 bits)
+  logic [W-1:0][15:0]        d_lpc;
+  logic [15:0]               lk_pc;
+  for (genvar g = 0; g < W; g++) begin : g_lpc
+    assign d_lpc[g] = q_pc[g][16:1];
+  end
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(16), .NR(1)) u_t_lpc (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_lpc), .ra (lk_rob), .rd (lk_pc));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(W)) u_t_raw (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_raw), .ra (hw), .rd (h_raw));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(RGW), .NR(W)) u_t_reg (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_reg), .ra (hw), .rd (h_reg));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(CK_IW+1), .NR(W+1)) u_t_ck (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_ckk), .ra ({i_rob[0], hw}), .rd ({i0_ck, h_ck}));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(W+1)) u_t_imm (                   // sign-extended on use
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_imm32), .ra ({i_rob[2], ra_alu}), .rd (i_im));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(32), .NR(NIP)) u_t_ctl (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_ctl), .ra (i_rob), .rd (i_ctl));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(1)) u_t_ptgt (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (q_ptgt), .ra (i_rob[0]), .rd (i0_ptgt));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(PSW), .NR(3)) u_t_pos (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_pos), .ra ({i_rob[3], i_rob[2], i_rob[0]}), .rd (i_posx));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(10), .NR(1)) u_t_arch (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_arch), .ra (i_rob[0]), .rd (i0_arch));
+  rv64_ooo_table #(.ROB(ROB), .W(W), .DW(9), .NR(1)) u_t_fp (
+    .clk (clk), .we (fire), .wa (d_rob[0]), .wd (d_fpc), .ra (i_rob[0]), .rd (i0_fp));
 
   // Completions
-  logic        x1_v, mu_v, dv_fin, wbm_v, ag_done, sd_done, fp_v, fd_fin, x0_wr;
+  logic [W-2:0]   x1_v;                          // ALU ports 1 and 4
+  logic [W-2:0][RW-1:0] x1_rob;
+  logic        mu_v, dv_fin, wbm_v, ag_done, sd_done, fp_v, fd_fin, x0_wr;
   logic [RW-1:0]  fp_rob, fd_rob;
-  logic [RW-1:0]  x0_rob, x1_rob, mu_rob, dv_rob, wbm_rob, ag_rob, sd_rob;
+  logic [RW-1:0]  x0_rob, mu_rob, dv_rob, wbm_rob, ag_rob, sd_rob;
   logic        x0_mul, x0_div;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -642,13 +743,13 @@ module rv64_ooo_core
       if (y0_v)                       rb_done[y0_rob]  <= 1'b1;    // (nothing behind it commits earlier)
       if (fp_v)                       rb_done[fp_rob]  <= 1'b1;
       if (fd_fin)                     rb_done[fd_rob]  <= 1'b1;
-      if (x1_v)                       rb_done[x1_rob]  <= 1'b1;
+      for (int k = 0; k < W - 1; k++) if (x1_v[k]) rb_done[x1_rob[k]] <= 1'b1;
       if (mu_v)                       rb_done[mu_rob]  <= 1'b1;
       if (dv_fin)                     rb_done[dv_rob]  <= 1'b1;
       if (wbm_v)                      rb_done[wbm_rob] <= 1'b1;
       if (ag_done)                    rb_done[ag_rob]  <= 1'b1;
       if (sd_done)                    rb_done[sd_rob]  <= 1'b1;
-      for (int s = 0; s < 2; s++) begin
+      for (int s = 0; s < W; s++) begin
         if (fire[s]) begin
           rb_done[d_rob[s]] <= 1'b0;
           rb_rp[d_rob[s]]   <= 1'b0;
@@ -663,10 +764,10 @@ module rv64_ooo_core
           rb_fp[d_rob[s]]   <= d_fp[s];
         end
       end
-      rob_head <= rob_head + (RW+1)'(commit[0]) + (RW+1)'(commit[1]);
+      rob_head <= rob_head + (RW+1)'(ones(commit));
       if (flush)     rob_tail <= rob_head;       // (nothing commits in the same cycle)
       else if (kill) rob_tail <= rob_head + {1'b0, kill_age} + 1'b1;
-      else           rob_tail <= rob_tail + (RW+1)'(fire[0]) + (RW+1)'(fire[1]);
+      else           rob_tail <= rob_tail + (RW+1)'(ones(fire));
     end
   end
 
@@ -674,9 +775,9 @@ module rv64_ooo_core
   // Issue
   // ===========================================================================
   /* verilator lint_off UNUSEDSIGNAL */          // (port 3 has one source, no result)
-  logic [3:0]      i_v, i_s1_ld, i_s2_ld;
-  logic [3:0][RW-1:0] i_rob;
-  logic [3:0][PW-1:0] i_s1, i_s2, i_d;
+  logic [NIP-1:0]      i_v, i_s1_ld, i_s2_ld;
+  logic [NIP-1:0][RW-1:0] i_rob;
+  logic [NIP-1:0][PW-1:0] i_s1, i_s2, i_d;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [IXW-1:0]  i_ix, ag_ix, lk_ix;
   logic            iq_ag_done, iq_ag_retry, iq_lk_done, iq_lk_retry, iq_st_data, old_v;
@@ -685,15 +786,15 @@ module rv64_ooo_core
   logic [PW-1:0]   i_s3;
   logic            ln_go, ln_hold;
   logic [PW-1:0]   ln_tag;
-  logic [1:0]      i_wk;
+  logic [W-1:0]    i_wk;
   logic [PW-1:0]      lk_tag;
   logic [63:0]     ld_val;                       // load align stage: EX bypass
 
-  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1)) u_iq (
+  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1), .W(W)) u_iq (
     .clk       (clk),
     .rst_n     (rst_n),
     .rob_head  (h0),
-    .d_valid   ({fire[1], fire[0] && !d_sys[0]}),
+    .d_valid   (fire & ~d_sys),
     .d_rob     (d_rob),
     .d_cls     (d_cls),
     .d_kind    (d_kind),
@@ -743,30 +844,18 @@ module rv64_ooo_core
     .flush     (flush)
   );
 
-  logic [2:0][31:0] i_ctl;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [2:0][63:0] i_imm, i_pc;
-  /* verilator lint_on UNUSEDSIGNAL */
-  for (genvar g = 0; g < 3; g++) begin : g_pay
-    logic [RW-1:0]  ix;
-    logic [31:0] im;
-    assign ix       = i_rob[g];
-    assign im       = pl_imm[ix];
-    assign i_ctl[g] = pl_ctl[ix];
-    assign i_imm[g] = {{32{im[31]}}, im};
-    assign i_pc[g]  = rb_pc[ix];
-  end
-
-  // Register file. Reads: port 0, port 1, memory (2 each), commit trace (2),
-  // store data, port 0's third operand.
-  // Writes: port 0, port 1, loads, MUL / DIV / FP / system.
-  localparam int NRD = FPU ? 10 : 9;
+  // Register file. Reads: port 0, port 1, memory (2 each), store data, port 4 (2), commit trace (W),
+  // port 0's third operand.
+  // Writes: port 0, port 1, loads, MUL / DIV / FP / system, port 4.
+  localparam int NRC = 3 + 2 * W;                // where the commit trace begins
+  localparam int NRD = NRC + W + (FPU ? 1 : 0);
+  localparam int NWR = 2 + W;
   logic [NRD-1:0][PW-1:0]  pr_ra;
   logic [NRD-1:0][63:0] pr_rd;
   logic [63:0]          rd_s3;
-  logic [3:0]       pr_we;
-  logic [3:0][PW-1:0]  pr_wa;
-  logic [3:0][63:0] pr_wd;
+  logic [NWR-1:0]         pr_we;
+  logic [NWR-1:0][PW-1:0] pr_wa;
+  logic [NWR-1:0][63:0]   pr_wd;
   logic             sy_read;
   logic [PW-1:0]       sy_s1;
   if (FPU) begin : g_rd3
@@ -775,9 +864,12 @@ module rv64_ooo_core
   end else begin : g_no_rd3
     assign rd_s3        = 64'b0;
   end
-  assign pr_ra[8:0] = {i_s2[3], c_new[1], c_new[0], i_s2[2], i_s1[2], i_s2[1], i_s1[1], i_s2[0],
-                  sy_read ? sy_s1 : i_s1[0]};
-  rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .NW(4)) u_prf (
+  assign pr_ra[6:0] = {i_s2[3], i_s2[2], i_s1[2], i_s2[1], i_s1[1], i_s2[0], sy_read ? sy_s1 : i_s1[0]};
+  if (W == 3) begin : g_rd4
+    assign pr_ra[8:7] = {i_s2[4], i_s1[4]};
+  end
+  assign pr_ra[NRC +: W] = c_new;
+  rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .NW(NWR)) u_prf (
     .clk (clk), .rst_n (rst_n), .ra (pr_ra), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd)
   );
 
@@ -799,6 +891,8 @@ module rv64_ooo_core
   logic [31:0] c0;
   /* verilator lint_on UNUSEDSIGNAL */
   assign c0 = i_ctl[0];
+  logic [31:0] i0_im;
+  assign i0_im = i_im[0];
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -819,16 +913,16 @@ module rv64_ooo_core
       x0_s2_ld <= i_s2_ld[0];
       x0_r3    <= rd_s3;
       x0_s3_ld <= i_s3_ld;
-      {x0_fp, x0_fdiv, x0_fsqrt, x0_fdbl, x0_fop} <= pl_fp[i_rob[0]];
-      x0_imm   <= i_imm[0];
-      x0_pc    <= i_pc[0];
-      x0_ptgt  <= pl_ptgt[i_rob[0]];
+      {x0_fp, x0_fdiv, x0_fsqrt, x0_fdbl, x0_fop} <= i0_fp;
+      x0_imm   <= {{32{i0_im[31]}}, i0_im};
+      x0_pc    <= a_pc[0];
+      x0_ptgt  <= i0_ptgt;
       {x0_f3, x0_word, x0_div, x0_mul, x0_link, x0_jalr, x0_jal, x0_branch, x0_pt, x0_src_b,
        x0_src_a, x0_aluop} <= c0[21:0];
       x0_c              <= rb_c[i_rob[0]];
-      {x0_after, x0_ck} <= rb_ck[i_rob[0]];
-      {x0_sq, x0_rck}   <= pl_pos[i_rob[0]];
-      {x0_rs1, x0_rd}   <= pl_arch[i_rob[0]];
+      {x0_after, x0_ck} <= i0_ck;
+      {x0_sq, x0_rck}   <= i_posx[0];
+      {x0_rs1, x0_rd}   <= i0_arch;
     end
   end
 
@@ -998,36 +1092,47 @@ module rv64_ooo_core
   end
 
   // ===========================================================================
-  // EX, port 1: ALU
+  // EX, ports 1 and 4: ALU
   // ===========================================================================
-  logic        x1_s1_ld, x1_s2_ld, x1_src_b;
-  logic [PW-1:0]  x1_d;
-  logic [63:0] x1_r1, x1_r2, x1_op1, x1_op2, x1_imm, x1_pc, x1_a, x1_b, x1_y;
-  logic [7:0]  x1_aluop;
-  logic [1:0]  x1_src_a;
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-      x1_v <= 1'b0;  x1_rob <= '0;  x1_d <= '0;  x1_r1 <= 64'b0;  x1_r2 <= 64'b0;
-      x1_s1_ld <= 1'b0;  x1_s2_ld <= 1'b0;  x1_imm <= 64'b0;  x1_pc <= 64'b0;
-      x1_aluop <= 8'd0;  x1_src_a <= 2'd0;  x1_src_b <= 1'b0;
-    end else begin
-      x1_v     <= i_v[1];
-      x1_rob   <= i_rob[1];
-      x1_d     <= i_d[1];
-      x1_r1    <= pr_rd[2];
-      x1_r2    <= pr_rd[3];
-      x1_s1_ld <= i_s1_ld[1];
-      x1_s2_ld <= i_s2_ld[1];
-      x1_imm   <= i_imm[1];
-      x1_pc    <= i_pc[1];
-      {x1_src_b, x1_src_a, x1_aluop} <= i_ctl[1][10:0];
+  logic [W-2:0][PW-1:0]  x1_d;
+  logic [W-2:0][63:0]    x1_y;
+  for (genvar k = 0; k < W - 1; k++) begin : g_x1
+    localparam int P  = (k == 0) ? 1 : 4;        // issue port
+    localparam int RD = (k == 0) ? 2 : 7;        // its first register-file read port
+    logic        s1_ld, s2_ld, src_b;
+    logic [63:0] r1, r2, op1, op2, imm, pc, a, b;
+    logic [7:0]  aluop;
+    logic [1:0]  src_a;
+    logic [31:0] im;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [31:0] ctl;
+    /* verilator lint_on UNUSEDSIGNAL */
+    assign im  = i_im[k+1];
+    assign ctl = i_ctl[P];
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        x1_v[k] <= 1'b0;  x1_rob[k] <= '0;  x1_d[k] <= '0;  r1 <= 64'b0;  r2 <= 64'b0;
+        s1_ld <= 1'b0;  s2_ld <= 1'b0;  imm <= 64'b0;  pc <= 64'b0;
+        aluop <= 8'd0;  src_a <= 2'd0;  src_b <= 1'b0;
+      end else begin
+        x1_v[k]   <= i_v[P];
+        x1_rob[k] <= i_rob[P];
+        x1_d[k]   <= i_d[P];
+        r1        <= pr_rd[RD];
+        r2        <= pr_rd[RD+1];
+        s1_ld     <= i_s1_ld[P];
+        s2_ld     <= i_s2_ld[P];
+        imm       <= {{32{im[31]}}, im};
+        pc        <= a_pc[k+1];
+        {src_b, src_a, aluop} <= ctl[10:0];
+      end
     end
+    assign op1 = s1_ld ? ld_val : r1;
+    assign op2 = s2_ld ? ld_val : r2;
+    assign a   = (src_a == SRC_A_PC) ? pc : (src_a == SRC_A_ZERO) ? 64'b0 : op1;
+    assign b   = (src_b == SRC_B_IMM) ? imm : op2;
+    rv64_alu u_alu (.op (aluop), .a (a), .b (b), .y (x1_y[k]));
   end
-  assign x1_op1 = x1_s1_ld ? ld_val : x1_r1;
-  assign x1_op2 = x1_s2_ld ? ld_val : x1_r2;
-  assign x1_a   = (x1_src_a == SRC_A_PC) ? x1_pc : (x1_src_a == SRC_A_ZERO) ? 64'b0 : x1_op1;
-  assign x1_b   = (x1_src_b == SRC_B_IMM) ? x1_imm : x1_op2;
-  rv64_alu u_alu1 (.op (x1_aluop), .a (x1_a), .b (x1_b), .y (x1_y));
 
   // ===========================================================================
   // Memory
@@ -1040,9 +1145,9 @@ module rv64_ooo_core
   logic [63:0]       wbm_data, lsu_tval;
   logic              lsu_exc;
   logic [4:0]        lsu_code;
-  logic [1:0][31:0]  tr_addr;
-  logic [1:0][7:0]   tr_be;
-  logic [1:0][63:0]  tr_data;
+  logic [W-1:0][31:0] tr_addr;
+  logic [W-1:0][7:0]  tr_be;
+  logic [W-1:0][63:0] tr_data;
   logic              tr_amo_wrote;
   logic [31:0]       tr_amo_addr;
   logic [7:0]        tr_amo_be;
@@ -1060,16 +1165,18 @@ module rv64_ooo_core
   logic [63:0]            dw_data;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [SW+KW:0]         i_pos, s_pos;
-  logic [31:0]            s_ctl;
+  logic [31:0]            s_ctl, m_ctl, m_im;
   /* verilator lint_on UNUSEDSIGNAL */
-  assign i_pos = pl_pos[i_rob[2]];
-  assign s_pos = pl_pos[i_rob[3]];
-  assign s_ctl = pl_ctl[i_rob[3]];
+  assign i_pos = i_posx[1];
+  assign s_pos = i_posx[2];
+  assign s_ctl = i_ctl[3];
+  assign m_ctl = i_ctl[2];
+  assign m_im  = i_im[W];
 
   rv64_ooo_lsu #(.ROB(ROB), .NA(NA), .IQ(IQ), .SQ(SQ), .LMQ(LMQ), .MSHRS(MSHRS),
-                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF)) u_lsu (
+                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF), .W(W)) u_lsu (
     .lk_rob       (lk_rob),
-    .lk_pc        (rb_pc[lk_rob][16:1]),
+    .lk_pc        (lk_pc),
     .clk          (clk),
     .rst_n        (rst_n),
     .rob_head     (h0),
@@ -1087,7 +1194,7 @@ module rv64_ooo_core
     .tlb_flush    (tlb_flush),
     .tlb_flush_pg (tlb_flush_pg),
     .tlb_flush_vpn (tlb_flush_vpn),
-    .sq_alloc     ({1'b0, fire[0] && d_st[0]} + {1'b0, fire[1] && d_st[1]}),
+    .sq_alloc     (ones(fire & d_st)),
     .d_fire       (fire),
     .d_rob        (d_rob),
     .sq_tail      (sq_tail),
@@ -1101,14 +1208,14 @@ module rv64_ooo_core
     .i_ix         (i_ix),
     .i_op1_ld     (i_s1_ld[2]),
     .i_op2_ld     (i_s2_ld[2]),
-    .i_imm        (i_imm[2]),
-    .i_funct3     (i_ctl[2][21:19]),
+    .i_imm        ({{32{m_im[31]}}, m_im}),
+    .i_funct3     (m_ctl[21:19]),
     .i_box        (pl_box[i_rob[2]]),
-    .i_we         (i_ctl[2][22]),
-    .i_amo        (i_ctl[2][23]),
-    .i_amo_op     (i_ctl[2][28:24]),
-    .i_cbo        (i_ctl[2][31:30]),
-    .i_fence      (i_ctl[2][29]),
+    .i_we         (m_ctl[22]),
+    .i_amo        (m_ctl[23]),
+    .i_amo_op     (m_ctl[28:24]),
+    .i_cbo        (m_ctl[31:30]),
+    .i_fence      (m_ctl[29]),
     .i_sq         (i_pos[SW+KW:KW]),
     .old_v        (old_v),
     .old_rob      (old_rob),
@@ -1123,7 +1230,7 @@ module rv64_ooo_core
     .s_rob        (i_rob[3]),
     .s_sq         (s_pos[SW+KW-1:KW]),
     .s_size       (s_ctl[20:19]),
-    .s_op         (pr_rd[8]),
+    .s_op         (pr_rd[6]),
     .s_op_ld      (i_s2_ld[3]),
     .lk_tag       (lk_tag),
     .lk_hit       (lk_hit),
@@ -1357,34 +1464,57 @@ module rv64_ooo_core
   // ===========================================================================
   // Commit
   // ===========================================================================
-  logic        exc_take, c0_ok, c1_ok, trap;
+  logic        exc_take, trap;
+  logic [W-1:0] c_ok;
   logic [63:0] irq_cause, cause, tval;
   assign irq_take = irq_pending && head_valid && !sp_lock && !fa_pend &&
                     (!sy_v || sy_st == Y_WAIT);
   assign exc_take = head_valid && ex_v && (ex_rob == h0) && rb_done[h0] && !irq_take && !fa_pend;
   assign rp_take  = head_valid && rb_rp[h0] && !irq_take && !fa_pend;
   assign lw_set   = hpc[DPW:1];
-  assign c0_ok    = head_valid && rb_done[h0] && !rb_sys[h0] && !(ex_v && ex_rob == h0) && !rb_rp[h0] &&
-                    !irq_take && !fa_pend;
-  assign c1_ok    = c0_ok && head1_valid && rb_done[h1] && !rb_sys[h1] && !(ex_v && ex_rob == h1) && !rb_rp[h1] &&
-                    !rb_fa[h0] && !rb_fa[h1];
-  assign commit   = {c1_ok, c0_ok || sy_commit};
+  // Together with the oldest go those behind it, unless one of them has to be alone
+  for (genvar g = 0; g < W; g++) begin : g_cok
+    logic          ok;
+    logic [RW-1:0] n;
+    assign n  = hw[g];
+    assign ok = hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];   // (system instructions are never `rb_done`)
+    if (g == 0) begin : g_0
+      assign c_ok[g]   = ok && !irq_take && !fa_pend;
+      assign commit[g] = c_ok[g] || sy_commit;
+    end else begin : g_1
+      assign c_ok[g]   = c_ok[g-1] && ok && !rb_fa[h0] && !rb_fa[n];
+      assign commit[g] = c_ok[g];
+    end
+  end
   assign c_any    = commit[0];
-  assign c_store  = {1'b0, commit[0] && rb_st[h0]} + {1'b0, commit[1] && rb_st[h1]};
+  logic [W-1:0]    c_st;                         // stores
+  assign c_store  = ones(commit & c_st);
 
-  logic [2*PW+AW-1:0] rr0, rr1;
-  assign rr0   = rb_reg[h0];
-  assign rr1   = rb_reg[h1];
-  assign c_rd  = {rr1[2*PW +: AW], rr0[2*PW +: AW]};
-  assign c_new = {rr1[PW +: PW],  rr0[PW +: PW]};
-  assign c_old = {rr1[0 +: PW],   rr0[0 +: PW]};
-  assign c_we  = {commit[1] && rb_we[h1], commit[0] && rb_we[h0]};
+  logic [W-1:0][4:0] c_fl;
+  logic [W-1:0]      c_fpr;                      // an f register is written
+  logic [4:0]        c_flags;
+  logic              c_fwe;
+  for (genvar g = 0; g < W; g++) begin : g_cw
+    logic [RW-1:0]  n;
+    logic [RGW-1:0] rr;
+    logic [4:0]     fl;
+    assign n        = hw[g];
+    assign rr       = h_reg[g];
+    assign fl       = rb_fl[n];
+    assign c_st[g]  = rb_st[n];
+    assign c_rd[g]  = rr[2*PW +: AW];
+    assign c_new[g] = rr[PW +: PW];
+    assign c_old[g] = rr[0 +: PW];
+    assign c_we[g]  = commit[g] && rb_we[n];
+    assign c_fl[g]  = (commit[g] && rb_fp[n]) ? fl : 5'b0;
+    assign c_fpr[g] = c_we[g] && rr[2*PW+AW-1];
+  end
   // FP flags and FS change here, not when the instruction executes
-  logic [1:0][4:0] c_fl;
-  logic            c_fwe;                        // an f register is written
-  assign c_fl[0] = (commit[0] && rb_fp[h0]) ? rb_fl[h0] : 5'b0;
-  assign c_fl[1] = (commit[1] && rb_fp[h1]) ? rb_fl[h1] : 5'b0;
-  assign c_fwe   = FPU && ((c_we[0] && c_rd[0][AW-1]) || (c_we[1] && c_rd[1][AW-1]));
+  assign c_fwe = FPU && (c_fpr != '0);
+  always_comb begin
+    c_flags = 5'b0;
+    for (int i = 0; i < W; i++) c_flags = c_flags | c_fl[i];
+  end
 
   assign trap  = irq_take || exc_take || sy_trap;
   assign cause = irq_take ? irq_cause : exc_take ? {59'b0, ex_code} : {59'b0, sy_code};
@@ -1397,16 +1527,19 @@ module rv64_ooo_core
   logic [CK_IW-1:0] fa_ck;
   logic [63:0]      hpc;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [CK_IW:0]   hck, hck1;
+  logic [CK_IW:0]   hck, hckn;                   // of the oldest; of the last one that commits
   /* verilator lint_on UNUSEDSIGNAL */
-  assign hpc  = rb_pc[h0];
-  assign hck  = rb_ck[h0];
-  assign hck1 = rb_ck[h1];
+  assign hpc  = h_pc[0];
+  assign hck  = h_ck[0];
+  always_comb begin
+    hckn = h_ck[0];
+    for (int i = 1; i < W; i++) if (commit[i]) hckn = h_ck[i];
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       fa_pend <= 1'b0;  fa_pc <= 64'b0;  fa_kpc <= 64'b0;  fa_after <= 1'b0;  fa_ck <= '0;
     end else begin
-      fa_pend           <= c0_ok && rb_fa[h0];
+      fa_pend           <= c_ok[0] && rb_fa[h0];
       fa_pc             <= hpc + (rb_c[h0] ? 64'd2 : 64'd4);
       fa_kpc            <= hpc + (rb_pthi[h0] ? 64'd2 : 64'd0);
       {fa_after, fa_ck} <= hck;
@@ -1439,7 +1572,7 @@ module rv64_ooo_core
   end
   // Checkpoints older than the last committed instruction's are free
   assign bp_rel_valid = commit[0] || flush;
-  assign bp_rel_ck    = commit[1] ? hck1[CK_IW-1:0] : fa_pend ? fa_ck : hck[CK_IW-1:0];
+  assign bp_rel_ck    = fa_pend ? fa_ck : hckn[CK_IW-1:0];
   // Stale BTB entries
   assign bp_kill_valid = fa_pend || (sy_again && sy_refetch) || (sy_commit && sy_pt);
   assign bp_kill_pc    = fa_pend ? fa_kpc : sy_pc + (sy_pthi ? 64'd2 : 64'd0);
@@ -1450,11 +1583,18 @@ module rv64_ooo_core
   // ===========================================================================
   // (x0_wr: port 0 produces a result now)
   assign x0_wr = x0_v && !x0_mul && !x0_div && !x0_fp;
-  assign pr_we = {(mu_v && mu_d != '0) || (fp_v && fp_d != '0) || (dv_fin && dv_d != '0) ||
+  assign pr_we[3:0] = {(mu_v && mu_d != '0) || (fp_v && fp_d != '0) || (dv_fin && dv_d != '0) ||
                   (fd_fin && fd_d != '0) || (sy_commit && sy_rdwe),
-                  wbm_v && wbm_d != '0, x1_v && x1_d != '0, x0_wr && x0_d != '0};
-  assign pr_wa = {mu_v ? mu_d : fp_v ? fp_d : dv_fin ? dv_d : fd_fin ? fd_d : sy_d, wbm_d, x1_d, x0_d};
-  assign pr_wd = {mu_v ? mu_q : fp_v ? fp_y : dv_fin ? dv_y : fd_fin ? fd_y : csr_rdata, wbm_data, x1_y, x0_link ? x0_seq : x0_y};
+                  wbm_v && wbm_d != '0, x1_v[0] && x1_d[0] != '0, x0_wr && x0_d != '0};
+  assign pr_wa[3:0] = {mu_v ? mu_d : fp_v ? fp_d : dv_fin ? dv_d : fd_fin ? fd_d : sy_d, wbm_d, x1_d[0], x0_d};
+  assign pr_wd[3:0] = {mu_v ? mu_q : fp_v ? fp_y : dv_fin ? dv_y : fd_fin ? fd_y : csr_rdata, wbm_data, x1_y[0], x0_link ? x0_seq : x0_y};
+  if (W == 3) begin : g_w4
+    assign pr_we[4] = x1_v[1] && x1_d[1] != '0;
+    assign pr_wa[4] = x1_d[1];
+    assign pr_wd[4] = x1_y[1];
+    assign wk_v[6]   = i_wk[2];
+    assign wk_tag[6] = i_d[4];
+  end
 
   assign wk_v[0]   = i_wk[0];                    // ALU operations and links: next cycle
   assign wk_tag[0] = i_d[0];
@@ -1468,8 +1608,8 @@ module rv64_ooo_core
   assign wk_tag[4] = lw_tag[1];
   assign wk_v[5]   = lw_v[2];
   assign wk_tag[5] = lw_tag[2];
-  assign wk_v[6]   = lw_v[0];
-  assign wk_tag[6] = lw_tag[0];
+  assign wk_v[NWK-1]   = lw_v[0];                // (the last one: the issue queue leaves it out)
+  assign wk_tag[NWK-1] = lw_tag[0];
 
   // ===========================================================================
   // CSR file
@@ -1493,7 +1633,7 @@ module rv64_ooo_core
     .sret            (sy_commit && sy_sret),
     .mepc_o          (mepc),
     .sepc_o          (sepc),
-    .instret_inc     ({1'b0, commit[0]} + {1'b0, commit[1]}),
+    .instret_inc     (ones(commit)),
     .mispredict_inc  (bp_mispredict),
     .icache_miss_inc (icache_miss),
     .dcache_miss_inc (dcache_miss),
@@ -1501,7 +1641,7 @@ module rv64_ooo_core
     .irq_timer       (irq_timer),
     .irq_external    (irq_external),
     .irq_external_s  (irq_external_s),
-    .fp_flags        (c_fl[0] | c_fl[1]),
+    .fp_flags        (c_flags),
     .fp_dirty        (c_fwe),
     .frm_o           (frm),
     .fs_off          (fs_off),
@@ -1532,30 +1672,68 @@ module rv64_ooo_core
   // ===========================================================================
   // Commit trace
   // ===========================================================================
-  logic st1_ix;                                  // lane 1's store is the second one
-  assign st1_ix          = rb_st[h0];
-  assign retire_valid    = commit[0];
-  assign retire_pc       = hpc;
-  assign retire_inst     = rb_raw[h0];
-  assign retire_we       = c_we[0];
-  assign retire_rd       = 6'(c_rd[0]);
-  assign retire_fflags   = c_fl[0];
-  assign retire_fflags1  = c_fl[1];
-  assign retire_wdata    = pr_rd[6];
-  assign retire_st       = commit[0] && (rb_st[h0] || (rb_amo[h0] && tr_amo_wrote));
-  assign retire_st_addr  = rb_amo[h0] ? tr_amo_addr : tr_addr[0];
-  assign retire_st_be    = rb_amo[h0] ? tr_amo_be   : tr_be[0];
-  assign retire_st_data  = rb_amo[h0] ? tr_amo_data : tr_data[0];
-  assign retire_valid1   = commit[1];
-  assign retire_pc1      = rb_pc[h1];
-  assign retire_inst1    = rb_raw[h1];
-  assign retire_we1      = c_we[1];
-  assign retire_rd1      = 6'(c_rd[1]);
-  assign retire_wdata1   = pr_rd[7];
-  assign retire_st1      = commit[1] && rb_st[h1];
-  assign retire_st_addr1 = tr_addr[st1_ix];
-  assign retire_st_be1   = tr_be[st1_ix];
-  assign retire_st_data1 = tr_data[st1_ix];
+  // Three lanes; a lane's store is the next one behind those of the lanes before
+  logic [2:0]       t_v, t_we, t_st;
+  logic [2:0][63:0] t_pc, t_wd, t_sd;
+  logic [2:0][31:0] t_inst, t_sa;
+  logic [2:0][5:0]  t_rd;
+  logic [2:0][4:0]  t_fl;
+  logic [2:0][7:0]  t_be;
+  for (genvar g = 0; g < 3; g++) begin : g_lane
+    if (g < W) begin : g_there
+      logic [1:0] nst;                           // stores before it
+      if (g == 0) begin : g_n0 assign nst = 2'd0; end
+      else        begin : g_n1 assign nst = ones(c_st & W'((1 << g) - 1)); end
+      assign t_v[g]    = commit[g];
+      assign t_pc[g]   = h_pc[g];
+      assign t_inst[g] = h_raw[g];
+      assign t_we[g]   = c_we[g];
+      assign t_rd[g]   = 6'(c_rd[g]);
+      assign t_fl[g]   = c_fl[g];
+      assign t_wd[g]   = pr_rd[NRC + g];
+      assign t_st[g]   = commit[g] && c_st[g];
+      always_comb begin
+        t_sa[g] = '0;  t_be[g] = '0;  t_sd[g] = '0;
+        for (int i = 0; i <= g; i++)
+          if (nst == 2'(i)) begin t_sa[g] = tr_addr[i]; t_be[g] = tr_be[i]; t_sd[g] = tr_data[i]; end
+      end
+    end else begin : g_none
+      assign {t_v[g], t_pc[g], t_inst[g], t_we[g], t_rd[g], t_fl[g], t_wd[g], t_st[g], t_sa[g], t_be[g], t_sd[g]} = '0;
+    end
+  end
+  assign retire_valid    = t_v[0];
+  assign retire_pc       = t_pc[0];
+  assign retire_inst     = t_inst[0];
+  assign retire_we       = t_we[0];
+  assign retire_rd       = t_rd[0];
+  assign retire_fflags   = t_fl[0];
+  assign retire_wdata    = t_wd[0];
+  assign retire_st       = t_st[0] || (commit[0] && rb_amo[h0] && tr_amo_wrote);
+  assign retire_st_addr  = rb_amo[h0] ? tr_amo_addr : t_sa[0];
+  assign retire_st_be    = rb_amo[h0] ? tr_amo_be   : t_be[0];
+  assign retire_st_data  = rb_amo[h0] ? tr_amo_data : t_sd[0];
+  assign retire_valid1   = t_v[1];
+  assign retire_pc1      = t_pc[1];
+  assign retire_inst1    = t_inst[1];
+  assign retire_we1      = t_we[1];
+  assign retire_rd1      = t_rd[1];
+  assign retire_fflags1  = t_fl[1];
+  assign retire_wdata1   = t_wd[1];
+  assign retire_st1      = t_st[1];
+  assign retire_st_addr1 = t_sa[1];
+  assign retire_st_be1   = t_be[1];
+  assign retire_st_data1 = t_sd[1];
+  assign retire_valid2   = t_v[2];
+  assign retire_pc2      = t_pc[2];
+  assign retire_inst2    = t_inst[2];
+  assign retire_we2      = t_we[2];
+  assign retire_rd2      = t_rd[2];
+  assign retire_fflags2  = t_fl[2];
+  assign retire_wdata2   = t_wd[2];
+  assign retire_st2      = t_st[2];
+  assign retire_st_addr2 = t_sa[2];
+  assign retire_st_be2   = t_be[2];
+  assign retire_st_data2 = t_sd[2];
 
   // ===========================================================================
   // Bus interface unit

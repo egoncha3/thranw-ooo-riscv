@@ -95,6 +95,8 @@ no_l2 = pytest.mark.skipif(sim.L2, reason="for a slow memory right behind the fi
 # ---------------------------------------------------------------------------
 # 1. Directed programs
 # ---------------------------------------------------------------------------
+# (parcels of the block in front of the loop, instructions in front of the jump)
+_STRAYS = [(0, k) for k in range(8)] + [(6, 0), (6, 1), (5, 2), (2, 5), (5, 1), (4, 2)]
 DIRECTED = {
     # ---------------------------------------------------------------- RV32I
     "fwd_alu": """
@@ -801,6 +803,34 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # The same with the patched instruction as the first, second or third taken at once. The divide and the
+    # CSR read hold up the ones behind them until the target is in the buffer, too
+    "fence_i_selfmod_refetch_slots": "    .option push\n    .option rvc\n    li x21, -1\n    li x20, 1\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        .balign 16
+4:      divu x22, x21, x20
+        csrr x23, mscratch
+        .rept {k}
+        c.addi x7, 1
+        .endr
+5:      c.j  6f
+        c.nop
+        c.addi x6, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        li   x10, 0x00168693    # addi x13, x13, 1
+        sh   x10, 0(x8)
+        srli x10, x10, 16
+        sh   x10, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+7:      c.nop
+""" for k in range(8)) + "    .option pop\n",
     # A trained 32-bit jump is patched into c.j (same target) + c.addi: the
     # stale BTB length bit makes fetch push the c.addi as a stray parcel
     # with the jump, which must be dropped, not executed
@@ -832,6 +862,74 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # The same with 0 to 7 instructions in front of the jump: it is the first, second or third taken at once,
+    # and at the end of a block (here also of a cache line) the stray parcel comes later, by itself
+    "fence_i_selfmod_stray_slots": "    .option push\n    .option rvc\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        j    4f
+        .balign 32
+        .skip {16 + 2 * o}
+4:      .rept {k}
+        c.addi x7, 1
+        .endr
+5:      .option norvc
+        jal  x0, 6f
+        .option rvc
+        c.addi x12, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x10, 8f
+        lhu  x11, 0(x10)
+        sh   x11, 0(x8)
+        lhu  x11, 2(x10)
+        sh   x11, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+8:      c.j  .+6
+        c.addi x13, 1           # must never execute
+7:      c.nop
+""" for o, k in _STRAYS) + "    .option pop\n",
+    # ... and with a 32-bit jump instead, that ends where the trained one began
+    "fence_i_selfmod_stray_slots_wide": "    .option push\n    .option rvc\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        j    4f
+        .balign 32
+        .skip {16 + 2 * o}
+4:      .rept {k}
+        c.addi x7, 1
+        .endr
+        c.addi x6, 1
+5:      .option norvc
+        jal  x0, 6f
+        .option rvc
+        c.addi x12, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x10, 8f
+        lhu  x11, 0(x10)
+        sh   x11, -2(x8)
+        lhu  x11, 2(x10)
+        sh   x11, 0(x8)
+        lhu  x11, 4(x10)
+        sh   x11, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+8:      .option norvc
+        jal  x0, .+8
+        .option rvc
+        c.addi x13, 1           # must never execute
+7:      c.nop
+""" for o, k in _STRAYS) + "    .option pop\n",
     # Jumps to jumps: once trained, every fetch group is a single parcel. Behind
     # an instruction that holds up ID the buffer fills with 13 of them, the
     # most there can be (in-order: a divide in EX; out-of-order: a CSR read
@@ -2165,11 +2263,12 @@ def slope(name: str, unit: str) -> float:
 
 
 def test_timing_dual_issue_ipc():
-    # Independent ALU ops pair up: 2 per cycle. A dependent chain can't.
-    assert slope("ipc_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == 1.0
+    # Independent ALU ops pair up: 2 per cycle (out of order 3: `per`). A dependent chain can't.
+    per = lambda n: pytest.approx(n / sim.WIDTH, abs=0.05)  # noqa: E731
+    assert slope("ipc_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == per(2)
     assert slope("ipc_dep", "    add x1, x1, x2\n    add x1, x1, x2\n") == 2.0
     # LUI/AUIPC/OP-IMM are lane-1 capable too
-    assert slope("ipc_mix", "    addi x1, x11, 1\n    lui x2, 5\n    auipc x3, 0\n    xori x4, x12, 3\n") == 2.0
+    assert slope("ipc_mix", "    addi x1, x11, 1\n    lui x2, 5\n    auipc x3, 0\n    xori x4, x12, 3\n") == per(4)
     # Only lane 0 does loads and multiplies: they pair with an ALU op, not each other
     assert slope("ipc_ld_alu", "    lw x1, 0(x31)\n    add x2, x3, x3\n") == 1.0
     assert slope("ipc_ld_ld", "    lw x1, 0(x31)\n    lw x2, 4(x31)\n") == 2.0
@@ -2208,14 +2307,14 @@ def test_timing_cold_branches():
 
 
 def test_timing_rvc_fetch():
-    # The parcel buffer keeps two instructions per cycle flowing for 16-bit
+    # The parcel buffer keeps two instructions per cycle (out of order three) flowing for 16-bit
     # and mixed 16/32-bit code, including 32-bit instructions that straddle
     # 8-byte fetch blocks
     rvc = ".option rvc\n"
     assert slope("rvc16", rvc + "    c.addi x1, 1\n    c.addi x2, 1\n") == 1.0
     assert slope("rvc_mix", rvc + "    addi x1, x1, 1\n    c.addi x2, 1\n") == 1.0
     assert slope("rvc_mix2", rvc + "    c.addi x1, 1\n    addi x2, x2, 1\n"
-                 "    addi x3, x3, 1\n    c.addi x4, 1\n") == 2.0
+                 "    addi x3, x3, 1\n    c.addi x4, 1\n") == pytest.approx(4 / sim.WIDTH, abs=0.05)
 
 
 @in_order_only
@@ -2355,6 +2454,7 @@ def test_timing_predictor_history_recovery():
         nop
 3:      nop
         nop
+""" + "        nop\n" * (4 * sim.OOO) + f"""       # (the first block after a redirect isn't looked up by history: 16 bytes out of order)
         {second}
         addi x3, x3, 1
         nop

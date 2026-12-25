@@ -28,7 +28,8 @@ module rv64_ooo_prf #(
   // ---- banks: q has what each bank holds for each read port (flat for Icarus) ----
   logic [64*NW*NR-1:0] q;
   for (genvar w = 0; w < NW; w++) begin : g_bank
-    logic [63:0] bank [NA+ROB];
+    // (without the attribute Yosys takes flip-flops from 13 read ports on: ten times the LUTs)
+    (* ram_style = "distributed" *) logic [63:0] bank [NA+ROB];
     initial for (int i = 0; i < NA + ROB; i++) bank[i] = 64'b0;
     always_ff @(posedge clk) if (we[w] && wa[w] != '0) bank[wa[w]] <= wd[w];
     // Continuous assignments: Icarus does not re-evaluate always_* blocks when

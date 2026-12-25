@@ -70,7 +70,7 @@ module rv64_board_ctl #(
   input  logic        exit_we,
   input  logic [31:0] exit_data,
   output logic [31:0] from_host,
-  input  logic [1:0]  retire,
+  input  logic [2:0]  retire,
   input  logic [63:0] retire_pc,
 
   // rv64_virtio_regs
@@ -173,7 +173,7 @@ module rv64_board_ctl #(
   logic        exit_v;
   logic [31:0] exit_q, scratch, cycles, insts, pc_hi;
   logic [63:0] pc;
-  logic [1:0]  ret_q;
+  logic [2:0]  ret_q;
   logic [15:0] ev, ev_en;
   always_comb begin
     ev    = '0;
@@ -205,7 +205,7 @@ module rv64_board_ctl #(
       if (reg_w && wa[7:2] == 6'h10) scratch   <= s_wdata;
       cycles <= cycles + 32'd1;
       ret_q  <= retire;                          // (registers first: these come late in the clock)
-      insts  <= insts + {30'd0, {1'b0, ret_q[0]} + {1'b0, ret_q[1]}};
+      insts  <= insts + {30'd0, {1'b0, ret_q[0]} + {1'b0, ret_q[1]} + {1'b0, ret_q[2]}};
       if (retire[0]) pc <= retire_pc;
       if (reg_r && ra[7:2] == 6'h0D) pc_hi <= pc[63:32];
       irq_host <= (ev & ev_en) != '0;

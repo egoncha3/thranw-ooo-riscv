@@ -4,10 +4,10 @@ One RISC-V machine with two interchangeable cores:
 
 | | `rv64_core` (default) | `rv64_ooo_core` (`OOO=1`) |
 |---|---|---|
-| Issue | dual, in order; lane 1 is ALU only | 2 dispatched, up to 3 issued, 2 committed per cycle |
+| Issue | dual, in order; lane 1 is ALU only | 3 dispatched, up to 4 issued and store data, 3 committed per cycle (`WIDTH=2`: two) |
 | Window | - | 32-entry reorder buffer (`ROB`), 32 + ROB physical registers, 16-entry issue queue |
 | Branches | 1 unresolved | 8 unresolved, recovery in one cycle from any |
-| Memory | store buffer, hits under 4 misses | store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
+| Memory | store buffer, hits under 4 misses | 16-entry store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
 
 Both have:
 - RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
@@ -42,6 +42,7 @@ CORE=ooo make          # same on the out-of-order core
 make SIM=icarus        # same on Icarus Verilog
 MUL_LATENCY=1 make     # in-order core with the single-cycle multiplier
 ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 32, 64, ...)
+WIDTH=2 CORE=ooo make  # out-of-order core with two instructions per cycle instead of three
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
@@ -144,38 +145,40 @@ Skipped riscv-tests:
 C kernels (`bench/`, `-O2`, `rv64imac_zba_zbb_zbs`), warm second run,
 zero-wait memory. Cycles:
 
-| Kernel | In-order | IPC | Out-of-order | IPC | Speedup |
-|---|---:|---:|---:|---:|---:|
-| matmul 16×16 | 30921 | 1.04 | 16181 | 1.99 | 1.91x |
-| quicksort 512 | 50938 | 1.15 | 42102 | 1.39 | 1.21x |
-| CRC32 2 KiB | 98341 | 1.54 | 90141 | 1.68 | 1.09x |
-| sieve 4096 | 56733 | 1.20 | 37982 | 1.80 | 1.49x |
+| Kernel | In-order | IPC | Out-of-order | IPC | Speedup | OOO, two wide |
+|---|---:|---:|---:|---:|---:|---:|
+| matmul 16×16 | 30921 | 1.04 | 11111 | 2.90 | 2.78x | 16181 |
+| quicksort 512 | 50938 | 1.15 | 40941 | 1.43 | 1.24x | 42102 |
+| CRC32 2 KiB | 98341 | 1.54 | 88102 | 1.72 | 1.12x | 90141 |
+| sieve 4096 | 56733 | 1.20 | 34802 | 1.96 | 1.63x | 37982 |
+
+"Two wide", here and below: the out-of-order core before it took three instructions per cycle, with one or two
+pipeline registers fewer (those cost it 0.4% on CoreMark and 3.9% on small kernels).
 
 CoreMark per MHz (`bench/coremark/run.sh`, GCC 13.2, everything in the caches):
 
 | | rv64gc | with Zba, Zbb, Zbs | IPC |
 |---|---:|---:|---:|
 | In-order | 3.75 | 4.16 | 1.28, 1.25 |
-| Out-of-order | 5.27 | 6.04 | 1.80, 1.81 |
+| **Out-of-order** | **6.49** | **7.30** | 2.22, 2.19 |
+| the same, two wide | 5.25 | 6.02 | 1.80, 1.81 |
 
-With the gshare predictor before it was 3.63 / 4.02 and 4.96 / 5.60.
+With the gshare predictor before it was 3.63 / 4.02 and (two wide) 4.96 / 5.60.
 
-A 64-entry reorder buffer changes nothing here (the same cycles): the two instructions per cycle are the limit.
-
-Branch-heavy kernels (`bench/branchbench.c`). "Before": bimodal and gshare counters with a chooser, a
+Branch-heavy kernels (`bench/branchbench.c`). "Before", in order: bimodal and gshare counters with a chooser, a
 256-entry BTB:
 
-| Kernel | In-order | before | Out-of-order | before |
+| Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| lexer | 15059 | 17576 | 11223 | 14745 |
-| interpreter | 29091 | 29074 | 22499 | 22484 |
-| binary search | 42676 | 43762 | 35220 | 37430 |
-| binary tree | 19393 | 19513 | 14215 | 14506 |
-| recursion | 11143 | 11450 | 8392 | 8707 |
-| string match | 29358 | 29361 | 19838 | 19818 |
-| LZ decoder | 44188 | 44655 | 30771 | 31464 |
-| small calls | 7537 | 8522 | 6159 | 7218 |
-| mispredicts, whole program | 8655 | 10207 | 8846 | 10631 |
+| lexer | 15059 | 17576 | 8525 | 11223 |
+| interpreter | 29091 | 29074 | 15538 | 22499 |
+| binary search | 42676 | 43762 | 34886 | 35220 |
+| binary tree | 19393 | 19513 | 13994 | 14215 |
+| recursion | 11143 | 11450 | 5822 | 8392 |
+| string match | 29358 | 29361 | 13814 | 19838 |
+| LZ decoder | 44188 | 44655 | 27273 | 30771 |
+| small calls | 7537 | 8522 | 4805 | 6159 |
+| mispredicts, whole program | 8655 | 10207 | 8934 | 8846 |
 
 Linux starting: the first 45 million instructions of an Ubuntu 24.04 session. All of them are the
 kernel's (earlier versions of this file wrongly called them `ls`, `perl` and `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
@@ -189,7 +192,9 @@ kernel's (earlier versions of this file wrongly called them `ls`, `perl` and `dp
 | + four write-backs in flight | 67.3 | 55.1 |
 | + refills started early for waiting stores | 65.1 | 50.9 |
 | + store buffer of 8 entries instead of 4 (in-order core) | 61.6 | |
-| + TAGE predictor with an 8192-entry BTB | **56.9** | **46.4** |
+| + TAGE predictor with an 8192-entry BTB | **56.9** | 46.4 |
+| + two pipeline registers for the clock | | 46.6 |
+| + three instructions per cycle, store queue of 16 | | **38.9** |
 
 Mispredicts there, in thousands (out of 45 million instructions):
 
@@ -207,7 +212,14 @@ The I$ made most of the difference: 64 misses per 1000 instructions with 4 KiB, 
 What is left, in order: 18% of the cycles nothing is fetched, 16% wait for a missed load, 8% the
 memory pipe stalls.
 
-With the **second-level cache** (`L2_KB`, fetching 2 lines ahead), and with a memory twice as slow:
+Three wide with 256 KiB of second-level cache, million cycles:
+
+| 45 million instructions | Out-of-order | IPC | two wide |
+|---|---:|---:|---:|
+| Linux starting | 28.7 | 1.57 | 34.5 |
+| from the first user program on (`FROM=user`; 15% of the committing cycles are in user mode) | 49.9 | 0.90 | 56.0 |
+
+With the **second-level cache** (`L2_KB`), and with a memory twice as slow (L2 fetching 2 lines ahead, two wide, predictor before TAGE):
 
 | | In-order | Out-of-order |
 |---|---:|---:|
@@ -224,7 +236,7 @@ With the **second-level cache** (`L2_KB`, fetching 2 lines ahead), and with a me
 That is 26 to 27% fewer cycles at 30 cycles of latency and 43 to 44% at 60. A hit that took one cycle more would cost 1.0% (out of order) and 1.3% (in order).
 CoreMark and the C kernels above, which fit into the first-level caches, take the same cycles with and without it.
 
-**Programs instead of the start of Linux:** 45 million instructions from the first one in user mode on
+**Programs instead of the start of Linux** (out of order: two wide)**:** 45 million instructions from the first one in user mode on
 (`FROM=user scripts/measure_ubuntu.sh`). This is what decides now: the kernel's start has few page walks and few D$
 misses. 256 KiB of L2, million cycles, each row on top of the one before:
 
@@ -240,7 +252,8 @@ L2 size there (4 lines ahead, before the last two rows, out of order, 30 cycles)
 
 The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 36% of the misses are the first touch of a line, about
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
-**Ubuntu's programs** behave differently from the kernel starting. 45 million instructions from the first one in user mode
+
+**Fetch on Ubuntu's programs** (two wide). They behave differently from the kernel starting. 45 million instructions from the first one in user mode
 on (`FROM=user scripts/measure_ubuntu.sh`; `ls` and `perl` in bash, with the kernel's part), `L2_KB=256`, million cycles:
 
 | | In-order | Out-of-order |
@@ -255,18 +268,18 @@ There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. 
 the branch and memory benchmarks take the same cycles as before: they fit into the I$ and run without translation.
 
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
-30 cycles before each read reaches the bus). "Before": 16 KiB caches, but one write-back at a time
+30 cycles before each read reaches the bus). "Before", in order: 16 KiB caches, but one write-back at a time
 and a refill for a store only when it is its turn:
 
-| Kernel | In-order | before | Out-of-order | before |
+| Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| triad | 33419 | 38557 | 24160 | 23139 |
-| copy | 25764 | 25766 | 16265 | 21068 |
-| stride | 42572 | 43623 | 19071 | 19071 |
-| chase | 35231 | 35231 | 36125 | 36125 |
-| update | 42197 | 42234 | 14391 | 19709 |
-| histogram | 35082 | 35082 | 23833 | 23833 |
-| scatter | 31992 | 90814 | 26958 | 90428 |
+| triad | 33419 | 38557 | 24207 | 24160 |
+| copy | 25764 | 25766 | 11401 | 16265 |
+| stride | 42572 | 43623 | 19074 | 19071 |
+| chase | 35231 | 35231 | 36127 | 36125 |
+| update | 42197 | 42234 | 14332 | 14391 |
+| histogram | 35082 | 35082 | 23815 | 23833 |
+| scatter | 31992 | 90814 | 26947 | 26958 |
 
 With 256 KiB of second-level cache, which holds all their data (so this shows what a hit is worth, not what a program gains):
 
@@ -276,7 +289,8 @@ With 256 KiB of second-level cache, which holds all their data (so this shows wh
 | Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
 The kernels start with a clean D$. `triad` got 4% slower out of order: early refills for its stores
-take MSHRs that its loads could use.
+take MSHRs that its loads could use. Three instructions per cycle bring nothing here; the store queue of 16
+entries helps `copy`, and the whole program (which also fills the arrays): 577,000 -> 416,000 cycles.
 
 - The in-order core gains nothing on cached code from the new memory pipe,
   and loses nothing either; it's 1.1-2.6x faster when loads and stores miss.
@@ -309,7 +323,7 @@ take MSHRs that its loads could use.
 ```
 
 ### Fetch and RVC
-- IF looks up the aligned 8-byte block holding `pc` (four 16-bit parcels) in
+- IF looks up the aligned 8-byte block holding `pc` (four 16-bit parcels; 16 bytes on the out-of-order core) in
   the I$ (even/odd word banks per way) and the predictor, and pushes the
   parcels from `pc` on into a **16-entry parcel buffer**. It fetches whenever
   the buffer has room for a whole block, not counting what ID takes that cycle.
@@ -388,7 +402,7 @@ take MSHRs that its loads could use.
   cycle.
 
 ### Predictor
-Looked up by the address of the 8-byte block that is being fetched, before any
+Looked up by the address of the block that is being fetched (8 bytes, or 16 on the out-of-order core: each half has its own banks), before any
 instruction is known.
 
 | Table | Size | What for |
@@ -931,7 +945,7 @@ From v6:
 * Out-of-order core: CSR accesses serialise, one dirty line is written back at
   a time, and the issue queue and register file are written for
   clarity rather than FPGA speed. Next steps are in `docs/ooo.md`.
-* The BTB holds two branches or jumps per 8-byte block. Direct jumps are only predicted
+* The BTB holds two branches or jumps per 8 bytes of a block. Direct jumps are only predicted
   once they are in it; decode could redirect the others.
 * FPGA numbers in `fpga/README.md` are still from v4 (RV32, no MMU). The FPGA
   top takes either core (`OOO` parameter).
