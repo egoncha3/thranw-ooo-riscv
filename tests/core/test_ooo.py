@@ -473,6 +473,57 @@ def test_ooo_walk_beside_special_access(kind):
     assert res["ooo_seen"]["special access waits for a page walk"] >= 10, dict(res["ooo_seen"])
 
 
+def _walk_beside_flush(rounds: int = 24) -> str:
+    # The same with FENCE.I, which writes the D$ back set by set. The walk's last read misses in a set
+    # that is full of dirty lines and not written back yet: the line it evicts must not get lost.
+    body = """
+        li   x11, 1
+        la   x20, pt_root
+        la   x9, pt_l0 + 2048
+        li   x5, 4095
+        add  x21, x19, x5
+        not  x5, x5
+        and  x21, x21, x5
+        li   x5, 2048
+        add  x21, x21, x5           # page offset 2048: the PTE's cache set
+        li   x18, 4096
+"""
+    for k in range(rounds):
+        body += f"""
+        sfence.vma
+        li   x8, {0x8010_0000 + 4096 * 4 * k:#x}
+        addi x24, x9, {32 * k}
+        addi x22, x21, {32 * k}
+        ld   x5, 0(x24)
+        {programs.cbo(2, 'x24')}
+""" + f"""        addi x7, x7, 3
+        sd   x7, 0(x22)
+        add  x22, x22, x18
+""" * 6 + f"""
+        ld   x5, 0(x31)             # (after the stores' own walks, and before the root leaves the D$)
+        ld   x5, 0(x20)
+        {programs.cbo(2, 'x20')}
+        fence
+        ld   x13, 0(x31)
+        or   x13, x13, x11
+""" + "        addi x13, x13, 0\n" * (k * 5 % 32) + f"""        bnez x13, 1f
+        ld   x6, 0(x8)
+        .balign 32
+1:      fence.i
+        addi x22, x21, {32 * k}
+""" + """        ld   x5, 0(x22)
+        add  x22, x22, x18
+""" * 6
+    return body
+
+
+def test_ooo_walk_beside_flush():
+    res = check_vs_iss("walk_beside_flush",
+                       programs.wrap(_walk_beside_flush(), paged={"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}),
+                       bp_check=True, mem_minlat=20, mem_maxlat=12)
+    assert res["ooo_seen"]["flush waits for a page walk"] >= 10, res["ooo_seen"]
+
+
 @rob32
 def test_ooo_corner_cases():
     """The random programs reach every corner case of the core, with the
