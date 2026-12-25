@@ -297,6 +297,8 @@ What was done about it, one after the other, in million cycles:
 | atomics start a cycle earlier, their line is asked for ahead | **35.48** | -0.9% |
 
 The first 45 million instructions of the kernel starting: 27.08 -> 25.64 million (-5.3%). CoreMark and the C kernels: unchanged.
+Cost, by the ECP5 estimate without placement, load/store unit alone: longest path 21.3 ns as before, 56 more flip-flops, no more LUTs. The
+clock in Vivado hasn't been measured. Software note: a CSR read is no longer a barrier for what follows it (it never had to be one).
 
 ## Why three wide, and why just this
 
