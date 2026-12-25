@@ -1,0 +1,2 @@
+branch boom-comparison, commit 0ea9b43d69097135ff3d3ade0a623930ff6bea81
+size=medium mhz=115 retiming=1, Vivado 2025.1, effort=fast. Retiming was on, but Vivado moved no registers.

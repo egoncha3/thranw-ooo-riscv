@@ -1,0 +1,6 @@
+BOOM medium xczu7ev-ffvc1156-2-e effort=fast retiming=1: 116.2 MHz (target 115, slack 0.089 ns)
+slowest path: 29 levels of logic, core/brinfos_1_uop_br_tag_reg[0]/C -> core/int_issue_unit/io_dis_uops_1_ready_REG_reg/D
+CLB LUTs: 118087
+CLB Registers: 61941
+Block RAM Tile: 35
+DSPs: 61
