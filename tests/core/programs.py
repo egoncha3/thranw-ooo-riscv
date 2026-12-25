@@ -1210,6 +1210,42 @@ STRESS_PAGES = 24                                         # data pages: three ti
 STRESS_FAR = 0x2_0000_0000                                # everything again, this much higher (root[10])
 
 
+# Delegated exceptions: like the M-mode handler, but in S mode, so its own accesses are translated.
+# (An M-mode interrupt may come in the middle.)
+_STRESS_S_HANDLER = """
+    .align 2
+s_handler:
+    sd   x29, -24(x31)
+    sd   x28, -32(x31)
+    csrr x29, scause
+    add  x27, x27, x29
+    slli x27, x27, 3
+    csrr x28, stval
+    xor  x27, x27, x28
+    csrr x28, sstatus
+    xor  x27, x27, x28
+    csrr x28, sepc
+    sub  x27, x27, x28
+    addi x29, x29, -1            # fetch faults: resume at x1
+    beqz x29, 1f
+    addi x29, x29, -11
+    beqz x29, 1f
+    lhu  x29, 0(x28)
+    andi x29, x29, 3
+    addi x29, x29, -3
+    seqz x29, x29
+    slli x29, x29, 1
+    addi x29, x29, 2
+    add  x28, x28, x29
+2:  csrw sepc, x28
+    ld   x28, -32(x31)
+    ld   x29, -24(x31)
+    sret
+1:  mv   x28, x1
+    j    2b
+"""
+
+
 def random_stress(seed: int, blocks: int = 60, rounds: int = 2, slow: bool = False) -> str:
     """Paged (S or U mode) programs for tests/stress. Each block: translations and page-table lines
     thrown out, a branch that depends on something slow, and on both sides of it whatever is awkward
@@ -1225,7 +1261,7 @@ def random_stress(seed: int, blocks: int = 60, rounds: int = 2, slow: bool = Fal
     mode = rng.choice("SSSU")
     pages, remap = STRESS_PAGES, 8
     offs = [rng.choice([8 * rng.randrange(-256, 256), 8 * rng.randrange(0, 4), 8 * rng.randrange(0, 32)]) for _ in range(5)]
-    items, slots, patched, labels = [], 4, set(), iter(range(10 ** 6))
+    items, slots, labels = [], 4, iter(range(10 ** 6))
     rd = lambda: f"x{rng.randint(1, 10)}"  # noqa: E731
     favourites = [rng.randrange(pages) for _ in range(3)]
     # (some programs concentrate on a few kinds)
@@ -1366,7 +1402,7 @@ def random_stress(seed: int, blocks: int = 60, rounds: int = 2, slow: bool = Fal
             return (f"la x15, H{n}\n    add.uw x15, x15, x0\n" + ("    add x15, x15, x12\n" if rng.random() < 0.6 else "") +
                     f"    jr x15\n    ld {rd()}, 0(x31)\nH{n}:")
         if kind == "illegal":
-            return rng.choice([".word 0", "mret", f"csrr {rd()}, mstatus", "ebreak"])
+            return rng.choice([".word 0", "mret", f"csrr {rd()}, mstatus", "ebreak"] + ["wfi"] * (2 if mode == "S" else 0))
         if kind == "branch":
             n = next(labels)
             return (f"{rng.choice(['beq', 'bne', 'bltu', 'bge'])} {rd()}, {rd()}, B{n}\n    " +
@@ -1498,14 +1534,19 @@ again:
 """ + "".join(f"    .balign 32\n" + "    c.nop\n" * rng.choice([0, 1, 6, 7, 7, 15, 15]) +
               f"smc{k}:\n    .option push\n    .option norvc\n    addi x5, x5, 1\n    addi x6, x6, 3\n    addi x7, x7, 5\n    jr x30\n    .option pop\n"
               for k in range(slots)) + "8:\n"
+    # S mode: some exceptions to a handler that runs under Sv39 itself
+    medeleg = (rng.getrandbits(16) & 0xB0FE if rng.random() < 0.7 else 0) if mode == "S" else 0
     irq = {"timer_first": rng.randrange(3000, 9000), "external": True, "software": True}
     asm = wrap(body, rng, irq=irq, fp=True,
-               paged={"mode": mode, "pages": "4k", "menvcfg": MENV_PBMTE | ENV_CBCFE | ENV_FLUSH, "senvcfg": ENV_CBCFE | ENV_FLUSH})
+               paged={"mode": mode, "pages": "4k", "medeleg": medeleg, "menvcfg": MENV_PBMTE | ENV_CBCFE | ENV_FLUSH, "senvcfg": ENV_CBCFE | ENV_FLUSH})
     step = rng.choice([1500, 3000, 9000]) if slow else rng.choice([200, 400, 1000, 4000])
     for old, new in [(f"addi x29, x29, {TIMER_STEP}\n", f"li   x28, {step}\n    add  x29, x29, x28\n    lui  x28, 0x2004\n"),
                      ("lhu  x29, 0(x28)", "add.uw x29, x28, x0\n    lhu  x29, 0(x29)"),     # (from the far copy)
                      (f"li   x29, {BIG_BYTES // 8} ", "li   x29, 8 "),
-                     ("    csrw mtvec, x29\n", "    csrw mtvec, x29\n    li   x25, 0\n    li   x27, 0\n    li   x28, 0\n    li   x30, 0\n")]:
+                     ("    csrw mtvec, x29\n", "    csrw mtvec, x29\n    li   x25, 0\n    li   x27, 0\n    li   x28, 0\n    li   x30, 0\n"
+                      "    la   x29, s_handler\n    csrw stvec, x29\n"),
+                     ("save:\n    .dword 0, 0 ", "save:\n    .dword 0, 0, 0, 0 "),
+                     ("    .data\n", _STRESS_S_HANDLER + "    .data\n")]:
         assert asm.count(old) == 1, old
         asm = asm.replace(old, new)
     return asm

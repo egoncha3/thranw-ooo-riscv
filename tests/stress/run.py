@@ -37,7 +37,7 @@ SIGNED = 1 << 63
 
 
 def build(a) -> Path:
-    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_nochk" if a.no_checks else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
+    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
     out = BUILD / tag
     out.mkdir(parents=True, exist_ok=True)
     make = subprocess.run(["make", "-s", "--no-print-directory", "print-rtl"], cwd=ROOT, capture_output=True, text=True, check=True)
@@ -46,6 +46,8 @@ def build(a) -> Path:
     cmd = ["verilator", "-cc", "--exe", "--build", "--build-jobs", "0", "-O3", "--x-assign", "unique", "--x-initial", "unique",
            "-Wno-fatal", "-Wno-lint", "-Wno-style", "-CFLAGS", "-O2", "--top-module", "rv64_soc",
            f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={a.cache}", f"-GDC_KB={a.cache}", "-Mdir", str(out)]
+    if a.bp_small:
+        cmd.append("-DBP_SMALL")
     if not ooo:                                               # (what isn't there can't be bound)
         cmd.append("-DNO_OOO")
     run = subprocess.run(cmd + rtl + ([] if a.no_checks else [str(ROOT / "tests/stress/checks.sv")]) + [str(ROOT / "tests/stress/stress_main.cpp")],
@@ -115,6 +117,7 @@ def main() -> int:
     p.add_argument("--l2", type=int, default=0)
     p.add_argument("--rob", type=int, default=32)
     p.add_argument("--cache", type=int, default=16, help="KiB of I$ and D$: 4, 8, 16")
+    p.add_argument("--bp-small", action="store_true", help="tiny predictor tables")
     p.add_argument("--no-checks", action="store_true", help="without checks.sv: only what the ISS notices")
     p.add_argument("--jobs", type=int, default=os.cpu_count())
     p.add_argument("--stop", type=int, default=20, help="end after so many failures")
