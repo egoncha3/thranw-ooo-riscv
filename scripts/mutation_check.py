@@ -3618,8 +3618,8 @@ def tests_for(name: str) -> list[str]:
     if is_ooo(name):                   # core tests only: a survivor would run all of them
         rank = lambda t: next((i for i, p in enumerate(_OOO) if p in t), len(_OOO))  # noqa: E731
         core = sorted((t for t in TESTS if "tests/core/" in t), key=rank)
-        own = {"rv64_ooo_prf.sv": "test_unit[rv64_ooo_prf]", "rv64_ooo_table.sv": "test_ooo_table"}.get(MUTATIONS[name][0], "-")
-        return [t for t in TESTS if own in t] + core
+        own = {"rv64_ooo_prf.sv": "test_unit[rv64_ooo_prf]", "rv64_ooo_table.sv": "test_ooo_table"}.get(MUTATIONS[name][0])
+        return [t for t in TESTS if own and own in t] + core
     if MUTATIONS[name][0] == "rv64_bpu.sv" or name.startswith("bp_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _PREDICTOR))
     if name.startswith("fp_") or name in ("rvc_fsd_wrong_offset", "rvc_fldsp_as_cl", "regfile_f0_is_zero"):

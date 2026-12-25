@@ -62,6 +62,7 @@ Verilator comes first on `PATH`.
   upper levels, SFENCE.VMA for one page): 64.9 -> 58.8 million cycles in order, 55.3 -> 48.3 out of order.
 - The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
   starting, +12% on Ubuntu's programs.
+  16% more LUTs; the 132 MHz are the two-wide core's, Vivado hasn't seen this one (the logic depth grew by 2%).
 - 848 injected bugs in the merged tree; a full run on it is still to do.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 

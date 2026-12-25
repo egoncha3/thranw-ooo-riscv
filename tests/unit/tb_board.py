@@ -302,7 +302,8 @@ async def hello(dut):
         await arm.stop()
         await ClockCycles(dut.clk, 4)
         await FallingEdge(dut.clk)
-        assert retired[3] > 100 and await arm.rd(INSTS) == retired[1] + retired[2] + 2 * retired[3], retired
+        several = {n: sum(c for m, c in retired.items() if m.bit_count() == n) for n in (1, 2, 3)}   # instructions per cycle
+        assert several[2] + several[3] > 100 and await arm.rd(INSTS) == sum(n * c for n, c in several.items()), retired
     ctl.pc.value = 0xFFFF_FFFF_8000_1234         # (kernel addresses: no program here gets there)
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
