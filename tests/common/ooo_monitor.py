@@ -319,6 +319,8 @@ async def monitor(dut, seen: Counter) -> None:
         if i(lsu.st_req) and not i(lsu.st_ack):
             seen["store waits until the whole line has committed"] += i(lsu.st_soon)
             seen["store has waited long enough for the rest of the line"] += i(lsu.st_line) and i(lsu.st_late) == 7
+        if i(dc.pf_hw) and i(lsu.am_asked):
+            assert i(dc.alt_line) == i(lsu.am_line), "asks for another line than the atomic's"
         seen["atomic's line asked for ahead"] += i(dc.go) and not i(dc.go0) and i(dc.pf_hw) and i(lsu.am_asked)
         if i(dc.state) == 5:
             seen["atomic reads beside a refill"] += i(dc.m_v) != 0

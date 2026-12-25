@@ -296,6 +296,17 @@ WHOLE_LINES = {
 }
 
 
+# the first store waits for the fourth, and that one for an atomic that waits for the first: not for ever
+WHOLE_LINES["between"] = "".join("""
+        sd   x1, 0(x20)
+        sd   x2, 8(x20)
+        sd   x3, 16(x20)
+        amoadd.d.aqrl x5, x6, (x31)
+        sd   x4, 24(x20)
+        addi x20, x20, 256
+""" for _ in range(20))
+
+
 @pytest.mark.parametrize("kind", list(WHOLE_LINES))
 def test_ooo_whole_lines(kind):
     """Lines that four stores overwrite completely aren't read first."""
@@ -303,9 +314,24 @@ def test_ooo_whole_lines(kind):
                         bp_check=True, mem_check=True, mem_minlat=20, mem_maxlat=3)["ooo_seen"]
     want = {"copy": [], "busy": ["line that isn't read, no free MSHR"],
             "one_set": ["load in a new line that isn't all written", "line that isn't read replaces a dirty one"],
+            "between": ["store has waited long enough for the rest of the line"],
             "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
-    for what in want + ["line that isn't read"]:
+    for what in want + ["line that isn't read"] * (kind != "between"):
         assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
+
+
+def test_ooo_atomic_timing():
+    # A hit: at the head, look, write, done, and the next one's address
+    assert slope("ooo_amo", "    amoadd.d x5, x6, (x31)\n") == 6.0
+    # Behind a slow divide, each with a line of its own: that is on its way before the divide has finished
+    body = "        mv   x20, x19\n        li   x10, -1\n        li   x11, 1\n" + """
+        divu x13, x10, x11
+        amoadd.d x5, x6, (x20)
+        add  x7, x7, x5
+        addi x20, x20, 320
+""" * 40
+    seen = check_vs_iss("ooo_amo_ahead", programs.wrap(body), bp_check=True, mem_minlat=10)["ooo_seen"]
+    assert seen["atomic's line asked for ahead"] >= 30, dict(seen)
 
 
 def test_ooo_behind_csr_timing():

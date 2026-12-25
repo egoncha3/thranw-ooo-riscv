@@ -338,10 +338,6 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         "sq_addr[g][1:0] == sq_addr[P1][1:0] + 2'd1 &&",
         "1'b1 &&"),
-    "ooo_line_not_from_start": (
-        'rv64_ooo_lsu.sv',
-        "sq_dw[g] && sq_addr[g][1:0] == 2'd0 && sq_next[N1]",
-        'sq_dw[g] && sq_next[N1]'),
     "ooo_line_three": (
         'rv64_ooo_lsu.sv',
         'sq_next[N1] && sq_next[N2] && sq_next[N3];',
@@ -362,27 +358,27 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         'sq_skip[g] <= sq_line[g] || in_line; ',
         'sq_skip[g] <= in_line; '),
-    "dcache_new_line_clean": (
+    "ooo_dcache_new_line_clean": (
         'rv64_dcache.sv',
         'dirty[go_idx] <= go_new;',
         "dirty[go_idx] <= 1'b0;"),
-    "dcache_new_line_not_valid": (
+    "ooo_dcache_new_line_not_valid": (
         'rv64_dcache.sv',
         'valid[go_idx] <= go_new;',
         "valid[go_idx] <= 1'b0;"),
-    "dcache_new_line_needs_mshr": (
+    "ooo_dcache_new_line_needs_mshr": (
         'rv64_dcache.sv',
         'assign p1_ok = (free_v || p1_new) &&',
         'assign p1_ok = free_v &&'),
-    "dcache_new_line_fetched_too": (
+    "ooo_dcache_new_line_fetched_too": (
         'rv64_dcache.sv',
         'if (go && !go_new) begin',
         'if (go) begin'),
-    "dcache_new_line_for_a_load": (
+    "ooo_dcache_new_line_for_a_load": (
         'rv64_dcache.sv',
         'assign go_new   = p1_new && !go0;',
         'assign go_new   = p1_new;'),
-    "dcache_new_line_for_a_prefetch": (
+    "ooo_dcache_new_line_for_a_prefetch": (
         'rv64_dcache.sv',
         'assign p1_new = st_full && state == S_IDLE && !pf_turn;',
         'assign p1_new = st_full && state == S_IDLE;'),
@@ -426,19 +422,19 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         "assign am_hit[g] = {1'b0, pos} < n_cmt &&",
         "assign am_hit[g] = {1'b0, pos} + 1'b1 < n_cmt &&"),
-    "dcache_atomic_bank_taken": (
+    "ooo_dcache_atomic_bank_taken": (
         'rv64_dcache.sv',
         "if (!amo_clash) state <= S_DONE;",
         "state <= S_DONE;"),
-    "dcache_sc_twice": (
+    "ooo_dcache_sc_twice": (
         'rv64_dcache.sv',
         "end else if (sp_amo_op == AMO_SC && !amo_clash) begin",
         "end else if (sp_amo_op == AMO_SC) begin"),
-    "dcache_atomic_waits_for_refills": (
+    "ooo_dcache_atomic_waits_for_refills": (
         'rv64_dcache.sv',
         "assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;",
         "assign sp_plain  = 1'b0;"),
-    "dcache_cbo_beside_refills": (
+    "ooo_dcache_cbo_beside_refills": (
         'rv64_dcache.sv',
         "assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;",
         "assign sp_plain  = sp_amo && !sp_flush;"),

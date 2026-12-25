@@ -596,7 +596,8 @@ module rv64_ooo_lsu
       end
     end
     assign sq_dw[g]   = sq_be[g] == 8'hFF && !sq_nop[g];
-    assign sq_line[g] = sq_av[g] && sq_dw[g] && sq_addr[g][1:0] == 2'd0 && sq_next[N1] && sq_next[N2] && sq_next[N3];
+    // (three that follow each other in one line can only follow doubleword 0)
+    assign sq_line[g] = sq_av[g] && sq_dw[g] && sq_next[N1] && sq_next[N2] && sq_next[N3];
   end
   assign st_line = sq_line[hx];
   assign st_full = st_line && (sq_cmt - sq_head) >= (SW+1)'(4);
