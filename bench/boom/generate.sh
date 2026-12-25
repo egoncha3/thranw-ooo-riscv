@@ -35,8 +35,10 @@ one() {
     local s=$1 o=$w/${kind}_$1_$L2_KB; rm -rf "$o"; mkdir -p "$o"
     java -Xmx4500m -Xss64m -cp "$jars$w/macros:$w/classes" boomcmp.BoomGen "$s" "$L2_KB" "$o" > "$o/elaborate.log" 2>&1
     # Memories stay behavioural Verilog (block RAM or LUT-RAM is up to the tool). Assertions are inside `ifndef SYNTHESIS
+    # Yosys wants no packed arrays; the predicate table of the -sfb variants (simulated only) cannot be written without
+    local packed=disallowPackedArrays,; case $s in *-sfb) packed=;; esac
     "$firtool" --format=fir --split-verilog --disable-annotation-unknown --disable-all-randomization --strip-debug-info \
-        --lowering-options=disallowLocalVariables,disallowPackedArrays,locationInfoStyle=none \
+        --lowering-options=disallowLocalVariables,${packed}locationInfoStyle=none \
         $([ "$FPGA" = 0 ] || echo --add-vivado-ram-address-conflict-synthesis-bug-workaround) "$o/BoomTop.fir" -o "$o" > "$o/firtool.log" 2>&1 || { tail -5 "$o/firtool.log"; return 1; }
     rm "$o/BoomTop.fir"
     echo "$o: $(ls "$o" | grep -c 'v$') files, $(cat "$o"/*.sv | wc -l) lines"
