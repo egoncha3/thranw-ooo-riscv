@@ -1042,12 +1042,14 @@ func:   li   x8, 42
     """,
 }
 # The same with the branch in lane 1 at its first visit after the patch, the only one with the stale entry: an odd number
-# of instructions before it, behind a CSR read that lets the buffer fill
+# of instructions before it, behind a CSR read that waits for a divide, so that the branch's second half has arrived
 DIRECTED["fence_i_selfmod_straddle_lane1"] = DIRECTED["fence_i_selfmod_straddle"].replace("""
+        csrr x12, mstatus       # parcels 0-1
         .option rvc
         c.nop                   # parcel 2
 """, """
-        nop
+        divu x12, x31, x5
+        csrr x12, mstatus
         .option rvc
         c.nop
         c.nop

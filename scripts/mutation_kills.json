@@ -92,7 +92,7 @@
  "ooo_wait_prediction_ignored": "tests/core/test_ooo.py::test_ooo_violation_is_repaired_and_learnt",
  "ooo_load_never_leaves_queue": "tests/core/test_ooo.py::test_ooo_wrong_path[illegal]",
  "ooo_violation_missed": "tests/core/test_ooo.py::test_ooo_memory_order[missed_load]",
- "ooo_violation_missed_in_lookup": "tests/core/test_core.py::test_random_order[0]",
+ "ooo_violation_missed_in_lookup": "tests/core/test_core.py::test_random_order[8]",
  "ooo_violation_blames_older_loads": "tests/core/test_ooo.py::test_ooo_memory_order[overlap]",
  "ooo_forward_from_unknown_address": "tests/core/test_core.py::test_random_order[4]",
  "ooo_walk_for_younger": "tests/core/test_core.py::test_random_order[8]",

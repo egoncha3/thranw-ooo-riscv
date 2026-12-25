@@ -61,7 +61,7 @@ Verilator comes first on `PATH`.
   (4 lines ahead in the L2, a stride table in front of the D$), address translation (second-level TLB, remembered
   upper levels, SFENCE.VMA for one page) and fetch (jump targets, its own second-level I-TLB): 64.9 -> 57.3 million cycles
   in order, 55.3 -> 47.3 out of order; with 512 KiB 54.5 and 44.9.
-- 811 injected bugs: 784 of 811 bugs caught, each when its file last changed; the 27 newest are still being run.
+- 811 injected bugs, all caught, each when its file last changed.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them
@@ -117,6 +117,10 @@ Verilator comes first on `PATH`.
 
 ## Lessons
 
+- **A caught bug proves something only if the test passes without the bug.** Nine records came from a test that failed anyway,
+  others from a full disk. The mutation check looks at both now.
+- **What makes the core faster can disarm a test.** Fetch's second-level I-TLB hid the shared one from the timing test, remembered
+  pointers made walks too short to meet a flush. After such a change, run the injected bugs of the neighbours too.
 - **A flush of one entry has a hole that a flush of everything hasn't:** what is written in the same cycle. A walk's result that
   overwrote an entry just then came out valid and stale (`rv64_itlb2`). Drop fills during any flush, and test that cycle.
 - **An index into packed elements whose width isn't a power of two becomes a

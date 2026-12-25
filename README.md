@@ -110,7 +110,7 @@ instruction is compared with the reference ISS (see Verification).
 | riscv-tests `rv64uf` `rv64ud`, `p` and `v` | 46 | pass |
 | riscv-arch-test 2.7.4 `rv64i_m` `I` / `M` / `C` / `privilege` | 115 | pass |
 | riscv-arch-test 2.7.4 `F` / `D` | 316 | pass |
-| Mutation check | 784 of 811 bugs caught, each when its file last changed; the 27 newest are still being run | |
+| Mutation check | 811 of 811 bugs caught, each when its file last changed | |
 
 - In-order timing tests and pipeline monitors are skipped on the
   out-of-order core, and the other way round. The comparison of the Python FP arithmetic with
@@ -882,7 +882,8 @@ check:
 **Mutation check** (`make mutation`) injects 811 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
-takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
+takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any
+bug: one that fails then has caught nothing. It stops when the disk is full; `--files` limits it to the bugs in
 some files, `--shard I/N` splits it over several machines. New in v7:
 - **predictor:** every table's index, tag, choice and training; what a redirect restores
 - **fetch:** from devices, with and without translation
