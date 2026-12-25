@@ -3130,8 +3130,24 @@ MUTATIONS = {
         "else if (1'b0) pa_n ="),
     "l2_prefetch_beyond_4k": (
         'rv64_l2.sv',
-        "? 3'(PREFETCH) : pa_max[2:0];",
-        "? 3'(PREFETCH) : 3'(PREFETCH);"),
+        "? pf_ahead : pa_max[2:0];",
+        "? pf_ahead : pf_ahead;"),
+    "l2_prefetch_never_less": (
+        'rv64_l2.sv',
+        'assign pf_ahead = (PREFETCH > 1 && !pf_score[7])',
+        "assign pf_ahead = (1'b0)"),
+    "l2_prefetch_score_wraps_down": (
+        'rv64_l2.sv',
+        "pa_fetch && pf_score != 8'd0) pf_score",
+        'pa_fetch) pf_score'),
+    "l2_prefetch_score_wraps_up": (
+        'rv64_l2.sv',
+        "(pf_score > 8'd255 - 8'(PF_GOOD)) ? 8'd255 : pf_score",
+        "pf_score"),
+    "l2_prefetch_score_counts_reads": (
+        'rv64_l2.sv',
+        'pa_fetch <= go_miss && op_kind == FETCH;',
+        'pa_fetch <= go_miss;'),
     "l2_prefetched_flag_stays": (
         'rv64_l2.sv',
         't_tag   <= go_miss || go_write || first_use;',
