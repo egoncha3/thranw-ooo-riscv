@@ -1,7 +1,7 @@
 """Protocol model for two coherent D$s (docs/two-cores.md): every state of a small machine, then the same with each rule left out.
 
-    python3 scripts/cohmodel/run.py          about a minute on 4 CPUs
-    python3 scripts/cohmodel/run.py --full   larger machines too: about 15 minutes, up to 12 GB of memory
+    python3 scripts/cohmodel/run.py          20 seconds on 4 CPUs
+    python3 scripts/cohmodel/run.py --full   larger machines too: 9 minutes, some 10 GB of memory
     python3 scripts/cohmodel/run.py --show RULE   the events that lead to the fault without it
 
 Fails if a fault is found with all rules, or none without one of them."""

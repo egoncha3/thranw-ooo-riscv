@@ -60,6 +60,10 @@ cost has to be measured *(unknown; one core without coherent devices doesn't nee
 reservation" were missing: each was a fault that the model found. (3) LR needn't fetch the line exclusively, a failed SC does it for the next
 try: a matter of speed. (4) A dirty line from the other D$ costs a confirmation more, about 20 to 25 cycles *(e)*.
 
+**Searched completely, no fault:** 3.0 million states (smallest machine), 5.9 (two write-backs), 18.3 (two memory instructions in core 0), 0.9 (2 ways, 3 lines, core 1 idle).
+Only without the check for waiting for ever: 49.7 (2 words per line), 81.8 (3 lines). **Not completely:** 2 ways, 3 lines and both cores busy, 100 million states without a fault.
+The default run takes 20 seconds, `--full` 9 minutes.
+
 **Not covered:** devices, uncached accesses, I$ misses, page-table walks, CBO.INVAL and FLUSH, fences, prefetchers, more than 2 ways or 2 misses at a time, more than one memory instruction
 in the second core, the inside of the L2 and its memory side. Time is not modelled: the LR/SC window counts as "long enough", and every event that stays possible happens some time.
 That the RTL does what the model does is for section 3. Uncached accesses go past the D$s and probe nothing, as today.
