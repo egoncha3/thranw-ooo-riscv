@@ -6,6 +6,8 @@
 #   mhz=<n>                  clock to aim for                      (default 80)
 #   part=<name>              chip                                  (default: ZU7EV, as for our numbers)
 #   effort=fast|high         as in timing.tcl                      (default fast)
+#   retiming=1               let synthesis move registers through logic, as BOOM's guide asks for (its FPU and multiplier
+#                            are written as logic followed by empty registers); ours is measured without
 #   stop=synth               size only: ends after synthesis, for a core that doesn't fit the chip
 #
 # Top: BoomTile, the core with its L1 caches, TLBs and FPU, without second-level cache. The Verilog is in
@@ -14,17 +16,18 @@
 # if placement fails.
 
 if {![info exists argv]} { set argv {} }
-set opt [dict create size medium mhz 80 part xczu7ev-ffvc1156-2-e effort fast stop ""]
+set opt [dict create size medium mhz 80 part xczu7ev-ffvc1156-2-e effort fast retiming 0 stop ""]
 foreach {k v} [split [join $argv =] =] {
     if {![dict exists $opt $k] || $v eq ""} { error "unknown option or no value: $k=$v" }
     dict set opt $k $v
 }
 dict with opt {}
 if {$size ni {medium large mega}} { error "size=medium, large or mega" }
+if {$retiming ni {0 1}} { error "retiming=0 or 1" }
 if {$stop ni {"" synth}} { error "stop=synth or nothing" }
 
 set root [file normalize [file join [file dirname [info script]] .. ..]]
-set out  [file join $root fpga vivado build boom_${size}_${mhz}MHz_[lindex [split $part -] 0]]
+set out  [file join $root fpga vivado build boom_${size}_${mhz}MHz[expr {$retiming ? "_retimed" : ""}]_[lindex [split $part -] 0]]
 file mkdir $out
 source [file join $root fpga vivado common.tcl]
 
@@ -44,8 +47,9 @@ set f [open $xdc w]; puts $f "create_clock -name clk -period $period \[get_ports
 read_xdc -mode out_of_context $xdc
 
 set high [expr {$effort eq "high"}]
+set extra [expr {$retiming ? "-retiming" : ""}]
 synth_design -top BoomTile -part $part -mode out_of_context -flatten_hierarchy rebuilt \
-    -directive [expr {$high ? "PerformanceOptimized" : "Default"}]
+    -directive [expr {$high ? "PerformanceOptimized" : "Default"}] {*}$extra
 write_checkpoint -force [file join $out synth.dcp]
 report_utilization -file [file join $out size_synth.txt]
 report_utilization -hierarchical -hierarchical_depth 6 -file [file join $out size_synth_by_module.txt]
@@ -58,5 +62,5 @@ if {$stop ne "synth"} {
     route_design    -directive [expr {$high ? "AggressiveExplore" : "Default"}]
     if {$high} { phys_opt_design -directive AggressiveExplore }
     write_checkpoint -force [file join $out routed.dcp]
-    write_reports $out $period "BOOM $size $part effort=$effort" $mhz
+    write_reports $out $period "BOOM $size $part effort=$effort retiming=$retiming" $mhz
 }
