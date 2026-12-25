@@ -128,6 +128,7 @@
  "ooo_special_speculative": "tests/core/test_ooo.py::test_ooo_wrong_path[atomic]",
  "ooo_special_passes_stores": "tests/core/test_core.py::test_random_memory[1]",
  "ooo_special_beside_walk": "tests/core/test_ooo.py::test_ooo_walk_beside_special_access[atomic]",
+ "ooo_special_as_walk_ends": "tests/core/test_ooo.py::test_ooo_walk_evicts_special_access[atomic]",
  "ooo_flush_beside_walk": "tests/core/test_ooo.py::test_ooo_walk_beside_flush",
  "ooo_agu_loses_bypass": "tests/core/test_core.py::test_paged[pointer_to_cold_page]",
  "ooo_late_load_overrides_hit": "tests/core/test_ooo.py::test_ooo_wrong_path[registers]",

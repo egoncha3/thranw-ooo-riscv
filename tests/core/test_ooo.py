@@ -589,6 +589,9 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
     # cycle, a walk for it starts beside it. x22: the special access's address, x8: other pages, x9: their PTEs.
     # The new walk's first read misses, and its next one comes when the atomic reads its data. Uncached: three
     # levels (root[7], a table at 0x80190000, pt_l0) and two misses, the last read comes at about the time of the answer.
+    # The walker must have forgotten the way to the atomic's page: it remembers four such tables, and four of the other
+    # pages (all the same one, through root[8..11]) are found through others.
+    others = [programs.alias_va("rw") + (k << 30) for k in range(2, 6)] if kind == "atomic" else []
     body = f"""
         li   x11, 1
         la   x20, pt_root
@@ -606,6 +609,8 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
         sd   x5, 56(x20)
         li   x5, {1 << 61 | 0x80180 << 10 | 0xCF:#x}
         sd   x5, 1024(x9)
+        ld   x5, 48(x20)
+""" + "".join(f"        sd   x5, {64 + 8 * k}(x20)\n" for k in range(4)) + """
         sfence.vma
 """
     for k in range(rounds):
@@ -617,7 +622,8 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
         ld   x5, 0(x20)
         ld   x5, 0(x21)
         mv   x24, x8
-""" + "        ld   x5, 1024(x24)\n        add  x24, x24, x12\n" * 5 + f"""
+""" + "        ld   x5, 1024(x24)\n        add  x24, x24, x12\n" * (5 - len(others)) + "".join(
+            f"        li   x24, {va:#x}\n        ld   x5, 1024(x24)\n" for va in others) + f"""
         addi x24, x20, 32
         {programs.cbo(2, 'x24')}
         {programs.cbo(2, 'x21')}
