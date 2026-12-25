@@ -55,10 +55,23 @@ sees the latest value; the tag copies miss nothing; SC never succeeds wrongly; n
 | | LR lets a waiting probe go first, unless the line has just arrived for it | LR after LR starves the other |
 
 **What the model changed.** (1) The first plan had the hub remember dirty victims until their write arrives. Sending the request after the write *address* is simpler and enough, but
-delays misses with a dirty victim, by a cycle or by a whole burst if `rv64_biu` keeps sending addresses one write at a time. It must send them ahead, and the
-cost has to be measured *(unknown; one core without coherent devices doesn't need the rule)*. (2) The bold part above, the CBO rules, "LR lets a probe go first" and "fetching again ends the
+delays misses with a dirty victim. **Measured, it fits the budget** (below). (2) The bold part above, the CBO rules, "LR lets a probe go first" and "fetching again ends the
 reservation" were missing: each was a fault that the model found. (3) LR needn't fetch the line exclusively, a failed SC does it for the next
 try: a matter of speed. (4) A dirty line from the other D$ costs a confirmation more, about 20 to 25 cycles *(e)*.
+
+**What "request after the victim's write address" costs one core** *(m, trial RTL, not in the repository; L2 512 KiB)*: 56% of all misses have a dirty victim, and their requests wait one cycle
+on average.
+
+| Cycles against main | OOO | In-order |
+|---|---:|---:|
+| Ubuntu's user part, `rv64_biu` as it is | +0.30% | +0.43% |
+| ... write addresses sent ahead of the data | **+0.21%** | **+0.26%** |
+| ... the same, memory twice as slow | +0.03% | |
+| `triad`, `copy`, `update` (addresses ahead) | +3.5%, +3.6%, +1.6% | +0.1%, 0, +2.0% |
+
+The other memory kernels change by less than 0.1%. Sending addresses ahead is worth little, so it can wait. Differences of 0.1% on Ubuntu may be chance (timer interrupts fall elsewhere). In the trial
+the request leaves the cycle after the address was accepted; in the same cycle would cost nothing in most cases, but adds a path to the clock. Not looked at: the clock,
+and the rare clean victim with an open write-back, which the trial doesn't hold back.
 
 **Searched completely, no fault:** 3.0 million states (smallest machine), 5.9 (two write-backs), 18.3 (two memory instructions in core 0), 0.9 (2 ways, 3 lines, core 1 idle).
 Only without the check for waiting for ever: 49.7 (2 words per line), 81.8 (3 lines). **Not completely:** 2 ways, 3 lines and both cores busy, 100 million states without a fault.
