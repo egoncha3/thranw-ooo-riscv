@@ -3246,11 +3246,11 @@ MUTATIONS = {
         ';'),
     "tlb2_permission_ignored": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok && !stale)',
-        'if (l2_hit && !stale)'),
+        'if (l2_hit && l2_ok)',
+        'if (l2_hit)'),
     "tlb2_never_hits": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && l2_ok)',
         "if (1'b0)"),
     "tlb2_one_way": (
         'rv64_ptw.sv',
