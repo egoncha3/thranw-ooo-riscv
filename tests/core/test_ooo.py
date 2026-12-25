@@ -256,6 +256,20 @@ ATOMIC_BESIDE_STORES = "".join(f"""
      ("nop\n        nop\n        nop", "", "x31"), ("fence\n        sd x5, 16(x31)", "", "x31"), ("nop", ".aqrl", "x31")] * 6))
 
 
+# only the first store is from before the FENCE; the others still wait for their lines when it has gone
+ATOMIC_BESIDE_STORES += """
+        sd   x1, 0(x20)
+        fence
+        sd   x1, 1024(x20)
+        sd   x1, 1632(x20)
+        sd   x1, 2016(x20)
+        sd   x1, 4096(x31)
+        amoadd.d x5, x6, (x31)
+        add  x7, x7, x5
+        addi x20, x20, 64
+""".replace("4096(x31)", "768(x20)") * 8
+
+
 @pytest.mark.parametrize("lat", [0, 7, 40])
 def test_ooo_atomic_beside_stores(lat):
     seen = check_vs_iss(f"atomic_beside_stores{lat}", programs.wrap("        mv   x20, x19\n        ld   x5, 0(x31)\n" + ATOMIC_BESIDE_STORES),
@@ -307,6 +321,20 @@ WHOLE_LINES["between"] = "".join("""
 """ for _ in range(20))
 
 
+# four stores to one line, but not all of it. (No load of it at once: that would fetch it)
+WHOLE_LINES["order"] = "".join("".join(f"        sd   x{1 + j}, {8 * d}(x20)\n" for j, d in enumerate(o)) + "        addi x20, x20, 160\n"
+                               for o in ((0, 1, 2, 1), (0, 1, 1, 3), (0, 2, 3, 3), (0, 1, 2, 3), (1, 1, 2, 3), (0, 0, 1, 2), (3, 2, 1, 0)) * 5) + """
+        mv   x20, x19
+        li   x21, 700
+1:      ld   x5, 0(x20)
+        add  x6, x6, x5
+        xor  x7, x7, x6
+        addi x20, x20, 8
+        addi x21, x21, -1
+        bnez x21, 1b
+"""
+
+
 @pytest.mark.parametrize("kind", list(WHOLE_LINES))
 def test_ooo_whole_lines(kind):
     """Lines that four stores overwrite completely aren't read first."""
@@ -314,10 +342,32 @@ def test_ooo_whole_lines(kind):
                         bp_check=True, mem_check=True, mem_minlat=20, mem_maxlat=3)["ooo_seen"]
     want = {"copy": [], "busy": ["line that isn't read, no free MSHR"],
             "one_set": ["load in a new line that isn't all written", "line that isn't read replaces a dirty one"],
-            "between": ["store has waited long enough for the rest of the line"],
+            "order": [], "between": ["store has waited long enough for the rest of the line"],
             "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
     for what in want + ["line that isn't read"] * (kind != "between"):
         assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
+
+
+def test_ooo_atomic_beside_every_beat():
+    """An atomic writes in every cycle around the refill that a store before it started, in the bank of every beat."""
+    body = "        mv   x20, x19\n        ld   x5, 0(x31)\n" + "".join(f"""
+        divu x13, x5, x11
+        sd   x6, 0(x20)
+        {"add  x4, x31, x0" if k % 24 else "lr.d x4, (x31)"}
+""" + "        addi x4, x4, 0\n" * (k % 24) + f"""
+        andi x4, x4, 0
+        add  x4, x4, x31
+        addi x4, x4, {k // 24 * 8}
+        amoadd.d x5, x6, (x4)
+        lr.d x7, (x4)
+        sc.d x8, x5, (x4)
+        add  x9, x9, x8
+        ld   x7, (x4)
+        add  x6, x6, x7
+        addi x20, x20, 64
+""" for k in range(96))
+    seen = check_vs_iss("atomic_every_beat", programs.wrap(body), bp_check=True, mem_minlat=6, mem_maxlat=0)["ooo_seen"]
+    assert seen["atomic waits for the bank that a refill writes"] >= 4, dict(seen)
 
 
 def test_ooo_atomic_timing():

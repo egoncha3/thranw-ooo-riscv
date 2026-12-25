@@ -104,6 +104,7 @@ async def monitor(dut, seen: Counter) -> None:
     rat = list(range(n_arch))
     expect_bp = None
     new_line = None
+    idle = 0                           # cycles that an atomic waits without a reason
     fenced = 0                         # committed stores in the queue from before the last FENCE
     off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
@@ -301,10 +302,15 @@ async def monitor(dut, seen: Counter) -> None:
                 assert not fenced, "an atomic passes a store from before a FENCE"
                 seen["atomic passes committed stores"] += 1
             else:
+                near = any(addr[(i(lsu.sq_head) + k) % n_sq] & 511 == i(lsu.pa) >> 3 & 511 for k in range(n_cmt))
+                idle = 0 if near or fenced or i(lsu.a_rl) or i(lsu.m1_v) or i(lsu.m2_v) or i(lsu.pt_busy) else idle + 1
+                assert idle <= 3, "an atomic waits for nothing"
                 seen["atomic waits for a store to the same doubleword"] += same
                 seen["atomic with rl waits for the stores"] += i(lsu.a_rl)
                 seen["atomic waits for the stores before a FENCE"] += bool(fenced) and not i(lsu.a_rl) and not same
-        elif i(lsu.a_go_sp):
+        else:
+            idle = 0
+        if i(lsu.a_go_sp) and not i(lsu.a_amo):
             assert not n_cmt, "a special access passes stores"
         # A line that isn't read: the four oldest stores must be all of it, and committed
         if i(dc.go) and i(dc.go_new):

@@ -22,9 +22,10 @@
 //            the store doesn't start a refill.
 //   fill   : every refill beat, as it arrives (for loads that wait)
 //   special: atomics, uncached accesses, CBOs and the FENCE.I flush, one at a time.
-//            The user sends no loads meanwhile. An atomic is like a store that is served
-//            before those that wait; the others start once every miss and write-back
-//            has finished, and the user drains its stores first. The flush
+//            They start once every miss and write-back has finished; the user
+//            drains its stores first and sends no loads meanwhile. Only an atomic
+//            announced by `sp_soon` waits for nothing: it is like a store that is served
+//            before those in the queue. The flush
 //            looks at one set per cycle, and stays while it has a dirty line.
 //
 // Miss handling: the victim way is invalidated when the miss starts, and a
@@ -390,8 +391,7 @@ module rv64_dcache #(
   assign pf_done  = pf_turn && !pf_hw && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
 
   // An atomic of a line that is there needn't wait for refills, only for the bank if a beat takes it
-  logic sp_plain, amo_clash;
-  assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;
+  logic amo_clash;
   assign amo_clash = fill_valid && fill_beat == sp_addr[4:3];
   assign w_st   = st_ack || amo_write;
   assign w_way  = amo_write ? amo_way : p1_h;
@@ -559,7 +559,7 @@ module rv64_dcache #(
         S_IDLE: if (sp_soon) begin
           sp_wrote <= 1'b0;
           state    <= S_LOOK;
-        end else if (sp_req && (sp_plain || (m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)))) && !go) begin
+        end else if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go) begin
           sp_wrote <= 1'b0;
           unc_sent <= 1'b0;
           f_set    <= '0;

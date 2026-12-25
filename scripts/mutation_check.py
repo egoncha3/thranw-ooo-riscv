@@ -430,14 +430,6 @@ MUTATIONS = {
         'rv64_dcache.sv',
         "end else if (sp_amo_op == AMO_SC && !amo_clash) begin",
         "end else if (sp_amo_op == AMO_SC) begin"),
-    "ooo_dcache_atomic_waits_for_refills": (
-        'rv64_dcache.sv',
-        "assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;",
-        "assign sp_plain  = 1'b0;"),
-    "ooo_dcache_cbo_beside_refills": (
-        'rv64_dcache.sv',
-        "assign sp_plain  = sp_amo && !sp_flush && sp_cbo == '0;",
-        "assign sp_plain  = sp_amo && !sp_flush;"),
     "ooo_system_before_older_done": (
         'rv64_ooo_core.sv',
         'assign sy_head  = head_valid && (sy_rob == h0);',
@@ -908,8 +900,8 @@ MUTATIONS = {
         'assign p0_ok = free_v &&'),
     "dc_special_before_misses_done": (
         'rv64_dcache.sv',
-        "S_IDLE: if (sp_req && (sp_plain || (m_v == '0 && (wb_v",
-        "S_IDLE: if (sp_req && (sp_plain || ((wb_v"),
+        "end else if (sp_req && m_v == '0 && (wb_v",
+        "end else if (sp_req && (wb_v"),
     "sb_oldest_store_wins": (
         'rv64_dmem.sv',
         '    for (int i = 0; i < SB_DEPTH; i++)\n      for (int b = 0; b < 8; b++)',
