@@ -796,6 +796,7 @@
  "tlb2_not_flushed": "tests/unit/test_units.py::test_unit[rv64_ptw]",
  "tlb2_page_not_dropped": "tests/unit/test_units.py::test_unit[rv64_ptw]",
  "tlb2_page_flush_drops_all_ways": "tests/unit/test_units.py::test_unit[rv64_ptw]",
+ "tlb2_hit_while_dropping": "tests/unit/test_units.py::test_unit[rv64_ptw]",
  "tlb2_filled_after_flush": "tests/unit/test_units.py::test_unit[rv64_ptw]",
  "tlb2_big_page_as_small": "tests/unit/test_units.py::test_unit[rv64_ptw]",
  "tlb2_tag_ignored": "tests/unit/test_units.py::test_unit[rv64_ptw]",

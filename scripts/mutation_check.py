@@ -3311,8 +3311,10 @@ MUTATIONS = {
         'rv64_ptw.sv',
         'if (dropping && hit[w])',
         'if (dropping)'),
-    # (Not here: a hit beside a page flush, `!dropping` in l2_hit. In S_LOOK `dropping` implies `stale`, so
-    #  either condition alone does the same)
+    "tlb2_hit_while_dropping": (
+        'rv64_ptw.sv',
+        "assign l2_hit = hit != 4'd0 && !dropping;",
+        "assign l2_hit = hit != 4'd0;"),
     "tlb2_filled_after_flush": (
         'rv64_ptw.sv',
         "fill_level == 2'd0 && !stale && !flush;",
@@ -3327,11 +3329,11 @@ MUTATIONS = {
         ';'),
     "tlb2_permission_ignored": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok && !stale)',
-        'if (l2_hit && !stale)'),
+        'if (l2_hit && l2_ok)',
+        'if (l2_hit)'),
     "tlb2_never_hits": (
         'rv64_ptw.sv',
-        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && l2_ok)',
         "if (1'b0)"),
     "tlb2_one_way": (
         'rv64_ptw.sv',
@@ -3383,8 +3385,7 @@ MUTATIONS = {
         'assign tlb_flush_vpn = ex0_rs2_val[38:12];'),
     "sfence_address_not_awaited": (
         "rv64_decoder.sv",
-        "            uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)\n"
-        "            uses_rs1 = 1'b1;\n",
+        "            uses_rs1 = 1'b1;                        // (the address; rs2 would be the ASID: there are none)\n",
         "            uses_rs1 = 1'b0;\n"),
     "ooo_sfence_one_page_for_all": (
         'rv64_ooo_core.sv',
