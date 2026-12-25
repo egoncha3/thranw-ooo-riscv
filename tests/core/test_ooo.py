@@ -109,6 +109,7 @@ def test_ooo_misses_overlap():
     assert s > 2 * p, (p, s)
 
 
+_L2_HOLDS_ALL = sim.CACHES["L2_KB"] > 32     # (the array below, 32 KiB)
 _MANY_MISSES = """
         li   x5, 256                 # distinct values: 2 KiB
         mv   x7, x19
@@ -132,6 +133,7 @@ _MANY_MISSES = """
        "        addi x20, x20, 128\n        addi x24, x24, -1\n        bnez x24, 2b\n")
 
 
+@pytest.mark.skipif(_L2_HOLDS_ALL, reason="every line is in the second-level cache: the queue doesn't fill")
 def test_ooo_many_missed_loads():
     # 16 loads from 4 missing lines: more than the load-miss queue holds
     res = check_vs_iss("ooo_many_misses", programs.wrap(_MANY_MISSES), bp_check=True, mem_minlat=40, mem_maxlat=0)
@@ -630,6 +632,9 @@ def test_ooo_corner_cases():
 """ * 6))
     # page walks whose load is squashed, and a TLB flush during them
     run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
+    if sim.L2:       # it makes all walks short but a program's first
+        for lat in (40, 60, 80):
+            run(f"walk_flush{lat}", squashed_walk("flush"), mem_minlat=lat, mem_maxlat=0)
     run("device", _wrong_path_into_device(False))
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
@@ -638,5 +643,6 @@ def test_ooo_corner_cases():
     run("interpreter", programs.wrap(INTERPRETER))
     if sim.WIDTH == 3:
         run("groups", programs.wrap("    li x6, 1000\n    li x7, 3\n" + (_GROUPS + "    nop\n") * 6))
-    missing = {what: seen[what] for what in EVENTS + WIDE_EVENTS * (sim.WIDTH == 3) if seen[what] < 3}
+    unreachable = {"load-miss queue full"} if _L2_HOLDS_ALL else set()
+    missing = {what: seen[what] for what in EVENTS + WIDE_EVENTS * (sim.WIDTH == 3) if seen[what] < 3 and what not in unreachable}
     assert not missing, (missing, seen)

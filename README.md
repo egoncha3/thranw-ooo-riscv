@@ -127,6 +127,7 @@ instruction is compared with the reference ISS (see Verification).
 - **Simulators:** everything on Verilator 5.040, which is also lint clean with
   `-Wall`. On Icarus Verilog 12, v7 was checked with a subset (directed,
   wrong-path and a few random programs of each kind, 20 tests on the out-of-order core, 64 on the in-order one).
+  The three-wide core compiles there and passed one directed test, which took 6.5 minutes; no more has been run on it.
 - riscv-arch-test 2.7.4 has no B, A or virtual-memory suites; those are
   covered by riscv-tests, the ISS-checked random programs and the unit
   tests.
@@ -833,7 +834,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 776 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 777 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs; `--files` limits it to the bugs in
