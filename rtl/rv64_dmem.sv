@@ -28,6 +28,7 @@ module rv64_dmem #(
   parameter int MSHRS    = 2,
   parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
   parameter int DC_WAYS  = 4,
+  parameter int DPF      = 4,                    // rv64_dpf: how far ahead (0: none)
   parameter int ID_W     = 12,                   // caller's tag for late loads
   parameter int LW       = $clog2(LMQ),          // (derived)
   parameter int MW       = $clog2(MSHRS)         // (derived)
@@ -39,6 +40,8 @@ module rv64_dmem #(
   input  logic          m1_req,                  // load, store or atomic
   input  logic          m1_we,
   input  logic [31:0]   m1_addr,                 // physical
+  input  logic [15:0]   m1_pc,                   // PC[16:1], for rv64_dpf
+  input  logic          m1_ptw,                  // a page-table walk
   input  logic [63:0]   m1_wdata,                // already in byte lanes
   input  logic [7:0]    m1_be,                   // bytes accessed (loads too)
   input  logic          m1_flush,                // FENCE.I
@@ -329,6 +332,18 @@ module rv64_dmem #(
     end
   end
 
+  // ============================================================ prefetches
+  logic        hp_req, hp_done;
+  logic [26:0] hp_line;
+  if (DPF != 0) begin : g_dpf
+    rv64_dpf #(.AHEAD (DPF)) u_dpf (
+      .clk (clk), .rst_n (rst_n), .clear (sp_req), .ld_v (m1_ld && !m1_ptw), .ld_pc (m1_pc), .ld_addr (m1_addr),
+      .req (hp_req), .line (hp_line), .done (hp_done)
+    );
+  end else begin : g_no_dpf
+    assign {hp_req, hp_line} = '0;
+  end
+
   // ================================================================== D$
   rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
     .clk        (clk),
@@ -348,6 +363,9 @@ module rv64_dmem #(
     .pf_req     (pf_n < sb_cnt),
     .pf_addr    ({pf_addr, 3'b0}),
     .pf_done    (pf_done),
+    .hp_req     (hp_req),
+    .hp_line    (hp_line),
+    .hp_done    (hp_done),
     .fill_valid (fill_valid),
     .fill_mshr  (fill_mshr),
     .fill_beat  (fill_beat),

@@ -171,6 +171,22 @@ In distributed RAM, read a cycle ahead into flip-flops, they are no longer on it
 in block RAM; on the ZU48DR that should be quicker compared to a LUT than on the ECP5. Vivado
 hasn't seen this version yet.
 
+### The jump-target prefetcher and the second-level I-TLB
+
+`rv64_fetch` alone (`synth.py --top rv64_fetch`, ECP5 cells, `IC_PF=2`), before and after:
+
+| | Before | After |
+|---|---:|---:|
+| LUT / FF | 23,951 / 3,108 | 25,998 / 3,615 |
+| LUT-RAM cells | 3,934 | 4,030 |
+| Block RAM, 18 kbit | 37 | 39 |
+| Longest path (estimate) | 20.6 ns | 20.8 ns |
+
+The path starts in the BTB and has the same steps in both; nothing new is on
+it. Two slightly different versions of the same logic had 24,653 LUTs and 20.1 ns, 25,201 and 20.6, so
+that much is noise. Both additions work from registers. The only new input on a late path: a fault parcel waits
+for the second level's answer. Vivado hasn't seen this version, and the whole SoC wasn't built again.
+
 ### The out-of-order core's longest paths
 
 A first look, without F and D. The design is too big for the ECP5-85F, so this is the logic depth

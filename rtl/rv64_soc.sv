@@ -27,13 +27,14 @@ module rv64_soc #(
   parameter int          IC_KB          = 16,       // caches: 4, 8 or 16 KiB
   parameter int          DC_KB          = 16,
   parameter int          IC_MSHRS       = 4,        // I$ refills in flight
-  parameter int          IC_PF          = 2,        // I$ lines prefetched ahead
+  parameter int          DPF            = 4,        // loads in equal steps fetched so many ahead (0: off)
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
   parameter int          ROB            = 32,       // its reorder buffer entries
   parameter int          WIDTH          = OOO ? 3 : 2,   // instructions per cycle (out-of-order: 2 or 3)
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
-  parameter int          L2_PF          = 2         // ... lines it prefetches ahead
+  parameter int          L2_PF          = 4,        // ... lines it prefetches ahead
+  parameter int          IC_PF          = (L2_KB != 0) ? 1 : 2  // I$ lines prefetched ahead: fewer if a refill is quick
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -133,7 +134,7 @@ module rv64_soc #(
   // The core: in-order (rv64_core) or out-of-order (rv64_ooo_core)
   if (OOO) begin : g_ooo
     rv64_ooo_core #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .W(WIDTH), .FPU(FPU),
-                    .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_core (
+                    .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF), .DPF(DPF)) u_core (
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
@@ -175,7 +176,7 @@ module rv64_soc #(
     assign retire_fflags  = 5'b0;
     assign retire_fflags1 = 5'b0;
     rv64_core #(.RESET_PC(RESET_PC), .MUL_LATENCY(MUL_LATENCY), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
-                .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF)) u_core (
+                .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF), .DPF(DPF)) u_core (
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),

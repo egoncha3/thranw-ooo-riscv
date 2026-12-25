@@ -440,8 +440,8 @@ MUTATIONS = {
         "((SW+1)'(g) < older) &&"),
     "ooo_walk_for_younger": (
         'rv64_ooo_lsu.sv',
-        '!walk_v && a_old && a_sq == sq_cmt',
-        '!walk_v && a_sq == sq_cmt'),
+        'assign pt_look  = !iw_req && !(a_old && a_sq == sq_cmt);',
+        'assign pt_look  = !iw_req && !(a_sq == sq_cmt);'),
     "ooo_agu_blocked_by_younger": (
         'rv64_ooo_lsu.sv',
         'assign a_retry = a_live &&',
@@ -469,8 +469,8 @@ MUTATIONS = {
         ''),
     "ooo_walk_sees_wrong_path_store": (
         'rv64_ooo_lsu.sv',
-        '&& a_sq == sq_cmt));',
-        '));'),
+        'assign pt_look  = !iw_req && !(a_old && a_sq == sq_cmt);',
+        'assign pt_look  = !iw_req && !a_old;'),
     "ooo_walk_uses_stale_queue_position": (
         'rv64_ooo_lsu.sv',
         '(m1_ptw ? sq_cmt : m1_sq) - sq_head;',
@@ -766,8 +766,12 @@ MUTATIONS = {
         "(el == 2'd1) ? ep : ep;"),
     "tlb_flush_ignored": (
         'rv64_tlb.sv',
-        "end else if (flush) begin\n      valid <= '0;",
-        "end else if (1'b0) begin\n      valid <= '0;"),
+        "valid <= flush_pg ? valid & ~drop : '0;",
+        'valid <= valid;'),
+    "tlb_page_beside_superpage": (
+        'rv64_tlb.sv',
+        "(el != 2'd0 || fill_level != 2'd0 || ev[8:0]  == fill_vpn[8:0]);",
+        "(el != 2'd0 || ev[8:0]  == fill_vpn[8:0]);"),
     "tlb_vpn1_ignored": (
         'rv64_tlb.sv',
         "(el == 2'd2 || ev[17:9] == vpn[17:9]) &&",
@@ -2542,7 +2546,7 @@ MUTATIONS = {
         "assign st_hit   = st_req && !pf_turn &&", "assign st_hit   = st_req &&"),
     "dcache_no_refill_for_later_stores": (
         "rv64_dcache.sv",
-        "&& !fill_valid && pf_req;", "&& 1'b0;"),
+        "&& !fill_valid && pf_req) || hp_go;", "&& 1'b0) || hp_go;"),
     "sb_later_stores_lost_track_of": (
         "rv64_dmem.sv",
         "else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;", ""),
@@ -2602,6 +2606,99 @@ MUTATIONS = {
         "rv64_icache.sv",
         "else if (inv_pending && m_v == '0)   inv_pending <= 1'b0;",
         "else if (inv_pending)                inv_pending <= 1'b0;"),
+    "icache_jump_never": (
+        "rv64_icache.sv",
+        'if (look_q2 && rd[JT+27] && rd[27 +: JT] == r_tq) begin', "if (1'b0) begin"),
+    "icache_jump_tag_ignored": (
+        "rv64_icache.sv",
+        'rd[JT+27] && rd[27 +: JT] == r_tq)', 'rd[JT+27])'),
+    "icache_jump_lookup_too_early": (
+        "rv64_icache.sv",
+        'if (look_q2 && rd[JT+27]', 'if (look_q && rd[JT+27]'),
+    "icache_jump_tag_of_the_next_lookup": (
+        "rv64_icache.sv",
+        'rd[27 +: JT] == r_tq) begin', 'rd[27 +: JT] == r_t) begin'),
+    "icache_jump_table_trained_too_early": (
+        "rv64_icache.sv",
+        'w_v     <= miss_q2;', 'w_v     <= miss_q;'),
+    "icache_jump_table_never_trained": (
+        "rv64_icache.sv",
+        'w_v     <= miss_q2;', "w_v     <= 1'b0;"),
+    "icache_jump_trigger_is_the_line_before": (
+        "rv64_icache.sv",
+        'assign src = past[27*JUMP_BACK +: 27];', 'assign src = past[27 +: 27];'),
+    "icache_jump_history_repeats_lines": (
+        "rv64_icache.sv",
+        'if (look_q) past <=', 'past <='),
+    "icache_jump_target_dropped_if_candidate_busy": (
+        "rv64_icache.sv",
+        'end else if (pf_next && !look) begin', 'end else begin'),
+    "icache_jump_target_lost_to_a_new_line": (
+        "rv64_icache.sv",
+        'end else if (pf_next && !look) begin', 'end else if (pf_next) begin'),
+    "icache_jump_target_asked_for_again": (
+        "rv64_icache.sv",
+        "          jp_v    <= 1'b0;\n        end\n      end", '          jp_v    <= jp_v;\n        end\n      end'),
+    "icache_jump_bad_line": (
+        "rv64_icache.sv",
+        'jp_line <= rd[26:0];', "jp_line <= {rd[26:1], 1'b0};"),
+    "icache_prefetch_ignores_page_end": (
+        "rv64_icache.sv",
+        '&& !pf_seq[7]) begin', ') begin'),
+    "icache_prefetch_second_line_missing": (
+        "rv64_icache.sv",
+        "pf_n    <= 3'd2;", "pf_n    <= 3'd7;"),
+    "itlb2_tag_ignored": (
+        "rv64_itlb2.sv",
+        "rd_v && rd_tag == vpn_q[26:IW];", "rd_v;"),
+    "itlb2_empty_entry_hits": (
+        "rv64_itlb2.sv",
+        "assign same  = rd_v && ", "assign same  = "),
+    "itlb2_not_flushed": (
+        "rv64_itlb2.sv",
+        "valid & ~drop : '0;", "valid & ~drop : valid;"),
+    "itlb2_never_filled": (
+        "rv64_itlb2.sv",
+        "else if (fill) valid <=", "else if (1'b0) valid <="),
+    "itlb2_page_not_dropped": (
+        "rv64_itlb2.sv",
+        "assign drop[g]    = flush_vpn[IW-1:0] == IW'(g) || ", "assign drop[g]    = "),
+    "itlb2_page_flush_misses_superpage": (
+        "rv64_itlb2.sv",
+        "|| (big[g] && upper[g] == flush_vpn[26]);", ";"),
+    "itlb2_page_flush_drops_all_superpages": (
+        "rv64_itlb2.sv",
+        "(big[g] && upper[g] == flush_vpn[26])", "big[g]"),
+    "itlb2_page_flush_drops_all": (
+        "rv64_itlb2.sv",
+        "flush_pg ? valid & ~drop : '0;", "'0;"),
+    "itlb2_superpage_mark_stays": (
+        "rv64_itlb2.sv",
+        "big <= (big & ~at_fill) |", "big <= big |"),
+    "itlb2_fill_during_page_flush": (
+        "rv64_itlb2.sv",
+        "if (fill && !flush) begin", "if (fill) begin"),
+    "itlb2_found_while_flushed": (
+        "rv64_itlb2.sv",
+        "s1 && !stop && !flush;", "s1 && !stop;"),
+    "itlb2_none_kept_after_redirect": (
+        "rv64_itlb2.sv",
+        "(s2 && !same)) && !stop;", "(s2 && !same));"),
+    "itlb2_lookup_survives_redirect": (
+        "rv64_itlb2.sv",
+        "s2   <= s1 && !stop && !flush;", "s2   <= s1 && !flush;"),
+    "itlb2_compares_too_early": (
+        "rv64_itlb2.sv",
+        "assign hit   = s2 && same;", "assign hit   = s1 && same;"),
+    "itlb2_walk_doesnt_wait": (
+        "rv64_fetch.sv",
+        "assign t2_wait = (f_fault == 2'd3) && !t2_none;", "assign t2_wait = 1'b0;"),
+    "itlb2_level_lost": (
+        "rv64_fetch.sv",
+        "itlb_fill ? itlb_fill_level : t2_level;", "itlb_fill ? itlb_fill_level : 2'd0;"),
+    "itlb2_fills_the_walkers_page": (
+        "rv64_fetch.sv",
+        "itlb_fill ? itlb_fill_vpn   : t2_vpn;", "itlb_fill_vpn;"),
     "biu_icache_beats_shared_between_ids": (
         "rv64_biu.sv",
         "assign i_rbeat      = i_cnt[i_rid];", "assign i_rbeat      = i_cnt[0];"),
@@ -2634,6 +2731,10 @@ MUTATIONS = {
         'rv64_csr.sv',
         'me_cbie  <= {wdata[5] && wdata[4], wdata[4]};',
         'me_cbie  <= wdata[5:4];'),
+    "tlb2_second_entry_for_a_page": (
+        'rv64_ptw.sv',
+        "(hit != 4'd0) ? hit : 4'd1 << next;",
+        "4'd1 << next;"),
     "ptw_type_without_pbmte": (
         'rv64_ptw.sv',
         "(p_mt != 2'd0 && (!pbmte || pointer));",
@@ -2937,8 +3038,8 @@ MUTATIONS = {
         "else if (1'b0) pa_n ="),
     "l2_prefetch_beyond_4k": (
         'rv64_l2.sv',
-        "? 2'(PREFETCH) : pa_max[1:0];",
-        "? 2'(PREFETCH) : 2'(PREFETCH);"),
+        "? 3'(PREFETCH) : pa_max[2:0];",
+        "? 3'(PREFETCH) : 3'(PREFETCH);"),
     "l2_prefetched_flag_stays": (
         'rv64_l2.sv',
         't_tag   <= go_miss || go_write || first_use;',
@@ -2949,8 +3050,8 @@ MUTATIONS = {
         't_pf    <= op_kind == FETCH || (was_pf && op_kind == WRITE);'),
     "l2_prefetch_job_lost": (
         'rv64_l2.sv',
-        "begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end",
-        "begin pf_n0 <= 2'd0; end"),
+        "begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 3'd0; end",
+        "begin pf_n0 <= 3'd0; end"),
     "l2_prefetch_same_line_again": (
         'rv64_l2.sv',
         "pf_line[6:0] <= pf_line[6:0] + 7'd1; end",
@@ -3128,6 +3229,172 @@ MUTATIONS = {
         'rv64_l2.sv',
         'assign m_wvalid  = eq_w != eq_f;',
         'assign m_wvalid  = eq_w != eq_f && !m_awvalid;'),
+    # ---------------------------------------- data prefetcher of the in-order core
+    "dpf_not_cleared": (
+        'rv64_dpf.sv',
+        "      if (clear) q_v <= '0;\n      else if (push) begin",
+        '      if (push) begin'),
+    "dpf_load_under_way_survives_clear": (
+        'rv64_dpf.sv',
+        'else        v1 <= ld_v && !clear;',
+        'else        v1 <= ld_v;'),
+    "dpf_leaves_page": (
+        'rv64_dpf.sv',
+        "v2 && t2[14:12] == 3'd0 && !there",
+        'v2 && !there'),
+    "dpf_asks_again": (
+        'rv64_dpf.sv',
+        "v2 && t2[14:12] == 3'd0 && !there",
+        "v2 && t2[14:12] == 3'd0"),
+    "dpf_any_pc": (
+        'rv64_dpf.sv',
+        'assign known   = e[PW+29:30] == pc1[15:IW];',
+        "assign known   = 1'b1;"),
+    "dpf_goes_too_early": (
+        'rv64_dpf.sv',
+        "d != 16'd0 && same && n >= 2'd1;",
+        "d != 16'd0 && same;"),
+    "dpf_repeat_resets_step": (
+        'rv64_dpf.sv',
+        "else if (v1 && d != 16'd0) tab",
+        'else if (v1) tab'),
+    "dpf_big_step_wraps": (
+        'rv64_dpf.sv',
+        'assign same    = small_d && d[11:0] == step;',
+        'assign same    = d[11:0] == step;'),
+    "dpf_small_step_back_goes_forward": (
+        'rv64_dpf.sv',
+        "? -12'd32 : step;",
+        "? 12'd32 : step;"),
+    "dpf_newest_first": (
+        'rv64_dpf.sv',
+        'for (int i = 3; i >= 0; i--) if (q_v',
+        'for (int i = 0; i < 4; i++) if (q_v'),
+    "dpf_done_forgotten": (
+        'rv64_dpf.sv',
+        "      if (done) q_v[q_rd] <= 1'b0;\n",
+        ''),
+    "dpf_takes_last_mshr": (
+        'rv64_dcache.sv',
+        "for (int j = 0; j < i; j++) if (!m_v[i] && !m_v[j]) two_free = 1'b1;",
+        "for (int j = 0; j < i; j++) if (!m_v[i] || !m_v[j]) two_free = 1'b1;"),
+    "dpf_starves_behind_stores": (
+        'rv64_dcache.sv',
+        "(!st_req || hp_late == 3'd7)",
+        '!st_req'),
+    "dpf_store_done_by_prefetch": (
+        'rv64_dcache.sv',
+        'pf_turn && !pf_hw && (state',
+        'pf_turn && (state'),
+    "dpf_line_of_store_instead": (
+        'rv64_dcache.sv',
+        'alt_line <= hp_go ? hp_line : pf_addr[31:5];',
+        'alt_line <= pf_addr[31:5];'),
+    "dpf_overtakes_cache_control": (
+        'rv64_dcache.sv',
+        'assign hp_go = hp_req && !pf_hw && !sp_req &&',
+        'assign hp_go = hp_req && !pf_hw &&'),
+    # ---------------------------------------- second-level TLB, pointers, SFENCE.VMA with an address
+    "tlb2_not_flushed": (
+        'rv64_ptw.sv',
+        "else if (flush && !flush_pg) v <= '0;",
+        "else if (1'b0) v <= '0;"),
+    "tlb2_page_not_dropped": (
+        'rv64_ptw.sv',
+        'if (dropping && hit[w])',
+        "if (1'b0 && hit[w])"),
+    "tlb2_page_flush_drops_all_ways": (
+        'rv64_ptw.sv',
+        'if (dropping && hit[w])',
+        'if (dropping)'),
+    "tlb2_hit_while_dropping": (
+        'rv64_ptw.sv',
+        "assign l2_hit = hit != 4'd0 && !dropping;",
+        "assign l2_hit = hit != 4'd0;"),
+    "tlb2_filled_after_flush": (
+        'rv64_ptw.sv',
+        "fill_level == 2'd0 && !stale && !flush;",
+        "fill_level == 2'd0;"),
+    "tlb2_big_page_as_small": (
+        'rv64_ptw.sv',
+        "filled && fill_level == 2'd0 &&",
+        'filled &&'),
+    "tlb2_tag_ignored": (
+        'rv64_ptw.sv',
+        '&& e[EW-1:26] == l2_vpn[26:IW];',
+        ';'),
+    "tlb2_permission_ignored": (
+        'rv64_ptw.sv',
+        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && !stale)'),
+    "tlb2_used_after_flush": (
+        'rv64_ptw.sv',
+        'if (l2_hit && l2_ok && !stale)',
+        'if (l2_hit && l2_ok)'),
+    "tlb2_never_hits": (
+        'rv64_ptw.sv',
+        'if (l2_hit && l2_ok && !stale)',
+        "if (1'b0)"),
+    "tlb2_one_way": (
+        'rv64_ptw.sv',
+        "else if (l2_fill) next <= next + 2'd1;",
+        'else if (l2_fill) next <= next;'),
+    "walk_pointers_not_flushed": (
+        'rv64_ptw.sv',
+        "    end else if (flush) begin\n      p_valid <= '0;",
+        "    end else if (1'b0) begin\n      p_valid <= '0;"),
+    "walk_pointer_after_flush": (
+        'rv64_ptw.sv',
+        '&& !next_af && !stale;',
+        '&& !next_af;'),
+    "walk_pointer_wrong_tag": (
+        'rv64_ptw.sv',
+        'p_tag[18*g +: 18] == r_vpn[26:9];',
+        'p_tag[18*g +: 9] == r_vpn[17:9];'),
+    "walk_pointer_wrong_level": (
+        'rv64_ptw.sv',
+        "begin level <= 2'd1; base <= p_b1; end",
+        "begin level <= 2'd0; base <= p_b1; end"),
+    "walk_big_pointer_first": (
+        'rv64_ptw.sv',
+        "          if (p_hit[7:0] != '0)       begin level",
+        "          if (p_hit[7:0] != '0 && p_hit[11:8] == '0) begin level"),
+    "walk_look_reads_memory": (
+        'rv64_ptw.sv',
+        'state <= r_look ? S_IDLE : S_REQ;',
+        'state <= S_REQ;'),
+    "walk_look_reports_fault": (
+        'rv64_ptw.sv',
+        'done  <= !look;',
+        "done  <= 1'b1;"),
+    "tlb_page_flush_ignored": (
+        'rv64_tlb.sv',
+        "flush_pg ? valid & ~drop : '0;",
+        "flush_pg ? valid : '0;"),
+    "tlb_page_flush_misses_big_page": (
+        'rv64_tlb.sv',
+        "(el != 2'd0 || ev[8:0]  == flush_vpn[8:0]);",
+        '(ev[8:0]  == flush_vpn[8:0]);'),
+    "tlb_page_flush_drops_all": (
+        'rv64_tlb.sv',
+        "flush_pg ? valid & ~drop : '0;",
+        "'0;"),
+    "sfence_page_of_wrong_register": (
+        'rv64_core.sv',
+        'assign tlb_flush_vpn = ex0_rs1_val[38:12];',
+        'assign tlb_flush_vpn = ex0_rs2_val[38:12];'),
+    "sfence_address_not_awaited": (
+        'rv64_decoder.sv',
+        "            uses_rs1 = 1'b1;                        // (the address;",
+        "            uses_rs1 = 1'b0;                        // (the address;"),
+    "ooo_sfence_one_page_for_all": (
+        'rv64_ooo_core.sv',
+        "assign tlb_flush_pg  = sy_sfence && sy_inst[19:15] != 5'd0;",
+        'assign tlb_flush_pg  = sy_sfence;'),
+    "ooo_look_counts_as_walk": (
+        'rv64_ooo_lsu.sv',
+        'pt_own    <= !iw_req && !pt_look;',
+        'pt_own    <= !iw_req;'),
     # ---- three instructions per cycle, 16-byte fetch blocks
     "btb_hash_skips_a_bit": (
         "rv64_bpu.sv",
@@ -3352,6 +3619,15 @@ def tests_for(name: str) -> list[str]:
     if name.startswith(("ooo_fp_", "ooo_fdiv_")):
         return sorted((t for t in TESTS if "tests/core/" in t),
                       key=lambda t: 0 if "test_ooo_fp" in t else 1 if "test_fp" in t else 2)
+    if name.startswith(("tlb2_", "walk_", "tlb_page", "sfence_")):
+        first = ("test_unit[rv64_tlb]", "test_unit[rv64_ptw]", "without_sfence", "test_paged[", "random_paged", "squashed_walk")
+        return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
+    if name.startswith("itlb2_"):
+        first = ("test_unit[rv64_itlb2]", "test_itlb_second", "timing_fetch_walk", "test_paged[")
+        return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
+    if name.startswith("dpf_"):        # (mostly only a matter of cycles)
+        first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")
+        return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):
@@ -3405,6 +3681,10 @@ class Mutant:
         """Run tests on it: exit code, failed tests, last line."""
         proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *args],
                               cwd=ROOT, env=self.env, capture_output=True, text=True)
+        # A test that can't write its files fails too: that says nothing about the bug
+        if proc.returncode and ("No space left on device" in proc.stdout or
+                                shutil.disk_usage(self.tmp.name).free < 1 << 30):
+            raise RuntimeError("the disk is full (or nearly): results from here on would mean nothing")
         return proc.returncode, FAILED.findall(proc.stdout), (proc.stdout.strip().splitlines() or ["?"])[-1]
 
     def __enter__(self) -> "Mutant":
