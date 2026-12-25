@@ -176,7 +176,7 @@ module rv64_ooo_iq #(
   // a1 / a2 / a3: oldest, second and third oldest ready ALU op. bo, mo, so: port 0 only, memory, store data.
   localparam int LV = $clog2(ENTRIES);
   localparam int TR = 1 << LV;
-  logic [ENTRIES-1:0][2*TR-1:0][2:0] ct;                   // counts (below): node n is the sum of nodes 2n and 2n + 1
+  logic [ENTRIES-1:0][2:0]         na;                     // ALU operations ahead of each (below)
   logic [ENTRIES-1:0]              alu, own, sdt;          // ready: ALU, P0, store data
   logic [ENTRIES-1:0]              a1, a2, a3, al, bo, mo, so;
   for (genvar g = 0; g < ENTRIES; g++) begin : g_sel
@@ -188,19 +188,20 @@ module rv64_ooo_iq #(
     assign ahead  = alu & older[g];
     assign a1[g]  = alu[g] && (ahead == '0);
     // How many are ahead, up to three, as a thermometer, summed in a tree ({3 or more, 2 or more, 1 or more})
-    assign ct[g][0] = 3'b000;
-    for (genvar n = 1; n < 2 * TR; n++) begin : g_ct
-      if (n >= TR + ENTRIES) begin : g_no assign ct[g][n] = 3'b000; end
-      else if (n >= TR)      begin : g_lf assign ct[g][n] = {2'b00, ahead[n-TR]}; end
-      else begin : g_sum
-        logic [2:0] a, b;
-        assign a = ct[g][2*n];
-        assign b = ct[g][2*n+1];
-        assign ct[g][n] = {a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]), a[1] | b[1] | (a[0] & b[0]), a[0] | b[0]};
+    always_comb begin
+      logic [2:0]        a, b;
+      logic [6*TR-1:0]   ct;                               // node n is the sum of nodes 2n and 2n + 1
+      ct = '0;  a = '0;  b = '0;
+      for (int i = 0; i < ENTRIES; i++) ct[3*(TR+i)] = ahead[i];
+      for (int n = TR - 1; n > 0; n--) begin
+        a = ct[6*n +: 3];
+        b = ct[6*n+3 +: 3];
+        ct[3*n +: 3] = {a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]), a[1] | b[1] | (a[0] & b[0]), a[0] | b[0]};
       end
+      na[g] = ct[5:3];
     end
-    assign a2[g]  = alu[g] && ct[g][1][0] && !ct[g][1][1];       // exactly one
-    assign a3[g]  = alu[g] && ct[g][1][1] && !ct[g][1][2] && W == 3;       // exactly two
+    assign a2[g]  = alu[g] && na[g][0] && !na[g][1];       // exactly one
+    assign a3[g]  = alu[g] && na[g][1] && !na[g][2] && W == 3;       // exactly two
     assign bo[g]  = own[g] && ((own & older[g]) == '0);
     assign mo[g]  = may[g] && ((may & older[g]) == '0);
     assign so[g]  = sdt[g] && ((sdt & older[g]) == '0);
@@ -282,31 +283,30 @@ module rv64_ooo_iq #(
   // Free entries before each one, up to three, as a thermometer: {3 or more, 2 or more, 1 or more}.
   // Summed in a tree, not one after the other
   logic [W-1:0][ENTRIES-1:0] fr;                 // the first W free entries, one-hot
-  logic [LV:0][ENTRIES:0][2:0] nf;               // [l][i]: among the 2^l entries before i
-  for (genvar i = 0; i <= ENTRIES; i++) begin : g_nf0
-    if (i == 0) begin : g_f assign nf[0][i] = 3'b000; end
-    else        begin : g_l assign nf[0][i] = {2'b00, !v[i-1]}; end
-  end
-  for (genvar l = 0; l < LV; l++) begin : g_nf
-    for (genvar i = 0; i <= ENTRIES; i++) begin : g_i
-      if (i > (1 << l)) begin : g_two
-        logic [2:0] a, b;
-        assign a = nf[l][i];
-        assign b = nf[l][i - (1 << l)];
-        assign nf[l+1][i] = {a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]), a[1] | b[1] | (a[0] & b[0]), a[0] | b[0]};
+  logic [3*(ENTRIES+1)*(LV+1)-1:0] nf;           // [l][i]: among the 2^l entries before i
+  // (one block and flat vectors: Icarus takes for ever over many assignments to one packed array)
+  always_comb begin
+    logic [2:0] a, b;
+    nf = '0;  a = '0;  b = '0;
+    for (int i = 1; i <= ENTRIES; i++) nf[3*i] = !v[i-1];
+    for (int l = 0; l < LV; l++)
+      for (int i = 0; i <= ENTRIES; i++) begin
+        a = nf[3*((ENTRIES+1)*l+i) +: 3];
+        b = (i > (1 << l)) ? nf[3*((ENTRIES+1)*l+i-(1 << l)) +: 3] : 3'b000;
+        nf[3*((ENTRIES+1)*(l+1)+i) +: 3] = {a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]), a[1] | b[1] | (a[0] & b[0]), a[0] | b[0]};
       end
-      else              begin : g_one assign nf[l+1][i] = nf[l][i]; end
-    end
   end
+  logic [ENTRIES:0][2:0] nb;                     // before each entry, all levels summed
+  assign nb = nf[3*(ENTRIES+1)*LV +: 3*(ENTRIES+1)];
   for (genvar i = 0; i < ENTRIES; i++) begin : g_fr
-    assign fr[0][i] = !v[i] && !nf[LV][i][0];
-    assign fr[1][i] = !v[i] &&  nf[LV][i][0] && !nf[LV][i][1];
+    assign fr[0][i] = !v[i] && !nb[i][0];
+    assign fr[1][i] = !v[i] &&  nb[i][0] && !nb[i][1];
     if (W == 3) begin : g_3
-      assign fr[2][i] = !v[i] && nf[LV][i][1] && !nf[LV][i][2];
+      assign fr[2][i] = !v[i] && nb[i][1] && !nb[i][2];
     end
   end
   always_comb begin
-    space = (nf[LV][ENTRIES][2] && W == 3) ? 2'd3 : nf[LV][ENTRIES][1] ? 2'd2 : {1'b0, nf[LV][ENTRIES][0]};
+    space = (nb[ENTRIES][2] && W == 3) ? 2'd3 : nb[ENTRIES][1] ? 2'd2 : {1'b0, nb[ENTRIES][0]};
   end
 
   // Sources that are the load in the lookup stage next cycle
@@ -325,11 +325,13 @@ module rv64_ooo_iq #(
     if (k == 0) begin : g_f assign there[k] = v; end
     else        begin : g_l assign there[k] = there[k-1] | take[k-1]; end
   end
+  logic [W*ENTRIES-1:0] take_f;                  // (flat, for Icarus)
+  assign take_f = take;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) older <= '0;
     else for (int g = 0; g < ENTRIES; g++) begin
       older[g] <= older[g] & ~(there[W-1] & ~v) & ~take[W-1];
-      for (int k = 0; k < W; k++) if (take[k][g]) older[g] <= there[k];
+      for (int k = 0; k < W; k++) if (take_f[ENTRIES*k+g]) older[g] <= there[k];
     end
   end
 
@@ -355,7 +357,7 @@ module rv64_ooo_iq #(
       if (lk_retry_data) begin fl[lk_ix] <= 1'b0; hd[lk_ix] <= !st_data; end
       for (int k = 0; k < W; k++) begin
         for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
-          if (take[k][i]) begin
+          if (take_f[ENTRIES*k+i]) begin
             v[i]   <= 1'b1;     rob[i] <= d_rob[k]; cls[i] <= d_cls[k];
             s1[i]  <= d_s1[k];  s2[i]  <= d_s2[k];  d[i]   <= d_d[k];
             r1[i]  <= d_r1[k];  r2[i]  <= d_r2[k];

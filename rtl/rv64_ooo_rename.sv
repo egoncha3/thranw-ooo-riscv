@@ -128,9 +128,11 @@ module rv64_ooo_rename #(
   end
   // Commit: ring slots for the replaced registers
   logic [W:0][RW:0] cx;
+  logic [W-1:0][RW-1:0] cx_ix;                   // (without the wrap bit)
   assign cx[0] = chead;
   for (genvar i = 0; i < W; i++) begin : g_cx
-    assign cx[i+1] = cx[i] + (RW+1)'(c_we[i]);
+    assign cx[i+1]  = cx[i] + (RW+1)'(c_we[i]);
+    assign cx_ix[i] = cx[i][RW-1:0];
   end
   always_comb begin
     arat_n = arat;
@@ -150,7 +152,7 @@ module rv64_ooo_rename #(
     end else begin
       arat <= arat_n;
       for (int k = 0; k < W; k++)
-        for (int i = 0; i < ROB; i++) if (c_we[k] && cx[k][RW-1:0] == RW'(i)) ring[i] <= c_old[k];
+        for (int i = 0; i < ROB; i++) if (c_we[k] && cx_ix[k] == RW'(i)) ring[i] <= c_old[k];
       chead <= cx[W];
 
       if (flush) begin                           // (no commit in the same cycle)

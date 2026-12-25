@@ -49,7 +49,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 146 MHz in order, 132 MHz out of order** (ZU7EV; `fpga/README.md`).
+  earlier versions. **Vivado: 146 MHz in order, 128 MHz out of order (132 two wide)** (ZU7EV; `fpga/README.md`).
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
@@ -64,8 +64,9 @@ Verilator comes first on `PATH`.
   Together with the three-wide core: 49.9 -> 43.0 (256 KiB).
 - The out-of-order core is three wide (`docs/ooo.md`, "Why three wide"): per clock +24% on CoreMark, +20% on Linux
   starting, +12% on Ubuntu's programs.
-  16% more LUTs; the 132 MHz are the two-wide core's, Vivado hasn't seen this one (the logic depth grew by 2%).
-- 848 injected bugs in the merged tree; a full run on it is still to do.
+  In Vivado 127.8 MHz against 132.3 two wide (-3.4%) and 8% more LUTs. That was commit c50cd8d; the fetch and queue changes
+  after it cost no cycles but haven't been in Vivado.
+- 852 injected bugs in the merged tree; a full run on it is still to do.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
 ## Next steps, in the order I'd take them

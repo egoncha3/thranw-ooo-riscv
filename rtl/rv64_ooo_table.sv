@@ -55,10 +55,13 @@ module rv64_ooo_table #(
     logic [DW*NB-1:0] held;
     assign b    = ra[r][BW-1:0];
     assign held = q[DW*NB*r +: DW*NB];
+    // (its own variable: blocks that read and write one `rd` wake each other up for ever in Icarus)
+    logic [DW-1:0] one;
     always_comb begin
-      rd[r] = '0;
-      for (int k = 0; k < NB; k++) rd[r] = rd[r] | (held[DW*k +: DW] & {DW{b == BW'(k)}});
+      one = '0;
+      for (int k = 0; k < NB; k++) one = one | (held[DW*k +: DW] & {DW{b == BW'(k)}});
     end
+    assign rd[r] = one;
   end
 
 endmodule

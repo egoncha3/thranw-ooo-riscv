@@ -1698,7 +1698,8 @@ module rv64_ooo_core
           if (nst == 2'(i)) begin t_sa[g] = tr_addr[i]; t_be[g] = tr_be[i]; t_sd[g] = tr_data[i]; end
       end
     end else begin : g_none
-      assign {t_v[g], t_pc[g], t_inst[g], t_we[g], t_rd[g], t_fl[g], t_wd[g], t_st[g], t_sa[g], t_be[g], t_sd[g]} = '0;
+      assign {t_v[g], t_pc[g], t_inst[g], t_we[g], t_rd[g], t_fl[g], t_wd[g], t_st[g]} = '0;
+      always_comb begin t_sa[g] = '0;  t_be[g] = '0;  t_sd[g] = '0; end
     end
   end
   assign retire_valid    = t_v[0];

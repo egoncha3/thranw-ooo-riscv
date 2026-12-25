@@ -208,8 +208,8 @@ MUTATIONS = {
         ""),
     "ooo_iq_two_go_to_one_slot": (
         "rv64_ooo_iq.sv",
-        "assign fr[2][i] = !v[i] && nf[LV][i][1] && !nf[LV][i][2];",
-        "assign fr[2][i] = !v[i] && nf[LV][i][0] && !nf[LV][i][2];",
+        "assign fr[2][i] = !v[i] && nb[i][1] && !nb[i][2];",
+        "assign fr[2][i] = !v[i] && nb[i][0] && !nb[i][2];",
     ),
     "ooo_dispatch_misses_wakeup": (
         'rv64_ooo_core.sv',
@@ -3428,8 +3428,8 @@ MUTATIONS = {
     ),
     "ooo_iq_third_alu_is_also_second": (
         "rv64_ooo_iq.sv",
-        "assign a3[g]  = alu[g] && ct[g][1][1] && !ct[g][1][2] && W == 3;",
-        "assign a3[g]  = alu[g] && ct[g][1][0] && !ct[g][1][2] && W == 3;",
+        "assign a3[g]  = alu[g] && na[g][1] && !na[g][2] && W == 3;",
+        "assign a3[g]  = alu[g] && na[g][0] && !na[g][2] && W == 3;",
     ),
     "ooo_iq_port4_not_cancelled": (
         "rv64_ooo_iq.sv",
@@ -3530,6 +3530,11 @@ MUTATIONS = {
         "rv64_fetch.sv",
         "b_ok && lo_v && !lo_fl &&",
         "b_ok && lo_v &&",
+    ),
+    "ooo_fetch_c_target_of_first_half": (
+        "rv64_fetch.sv",
+        "assign gct   = lo_pt ? gc : gc1;",
+        "assign gct   = gc;",
     ),
     "ooo_fetch_c_joined_across_jump": (
         "rv64_fetch.sv",

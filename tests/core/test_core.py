@@ -831,6 +831,44 @@ func:   li   x8, 42
         j    4b
 7:      c.nop
 """ for k in range(8)) + "    .option pop\n",
+    # A jump to address 0 whose second half is where a c.j used to be, first parcel of a block (0 is also the target kept for a
+    # block without a prediction): the fetch goes to the c.j's target, and that must be noticed in every slot.
+    # Nothing is at 0: the access fault leads back
+    "fence_i_selfmod_jump_to_0": "    .option push\n    .option rvc\n    csrr x24, mtvec\n    li x21, -1\n    li x20, 1\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        la   x10, 9f
+        csrw mtvec, x10
+        j    4f
+        .balign 32
+        .skip {32 - 8 - 2 * k - 2}
+        .option norvc
+4:      divu x22, x21, x20
+        csrr x23, mscratch
+        .option rvc
+        .rept {k}
+        c.addi x7, 1
+        .endr
+5:      c.nop                   # last parcel of a block
+        c.j  6f                 # first of the next
+        c.addi x6, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        li   x10, 0x00000067    # jalr x0, 0(x0)
+        sh   x10, 0(x8)
+        sh   x0, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+        .balign 4
+9:      la   x10, 7f
+        csrw mepc, x10
+        mret
+7:      csrw mtvec, x24
+""" for k in range(8)) + "    .option pop\n",
     # A trained 32-bit jump is patched into c.j (same target) + c.addi: the
     # stale BTB length bit makes fetch push the c.addi as a stray parcel
     # with the jump, which must be dropped, not executed
@@ -1949,6 +1987,8 @@ _SQUASHED_WALKS = {
     # P moves to the next page while its old entry is being read, then back
     "remap": ("x5",
               "sd   x8, 0(x6)\n    sfence.vma\n    ld   x13, 0(x5)\n    sd   x7, 0(x6)"),
+    # the flush comes at once: also during a walk that a second-level cache makes short
+    "flush": ("x5", "sfence.vma\n    ld   x13, 0(x5)"),
 }
 
 
