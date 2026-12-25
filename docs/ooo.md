@@ -290,7 +290,7 @@ there, so only the differences count):
 Built: load + store address. It has no second result to align, wake up and write back, which is where the slowest paths are.
 In the RTL: Ubuntu's user part 42.93 -> **41.83** million cycles (+2.6%), CoreMark +0.3%, the small kernels unchanged.
 Cost, by the ECP5 estimate without placement: load/store unit 42,232 -> 48,275 LUTs, longest path 20.7 -> 21.3 ns; issue queue
-10,403 -> 10,770 LUTs, 15.4 -> 16.4 ns. Whether it pays off depends on the clock in Vivado: it must not lose more than 2.6%.
+10,403 -> 10,770 LUTs, 15.4 -> 16.4 ns. In Vivado it cost no clock: 131.8 MHz against 129.9 without it (chance, more likely than a gain).
 
 The first AGU now sees an ordinary store only when its page wasn't in the D-TLB on the first try and is there on the
 second: a few dozen times in a random program with paging, never without. What happens on that path (loads that read too early, store
