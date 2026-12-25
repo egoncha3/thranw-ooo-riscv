@@ -348,17 +348,21 @@ def test_ooo_whole_lines(kind):
         assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
 
 
-def test_ooo_atomic_beside_every_beat():
+@pytest.mark.parametrize("op", ["amoadd", "sc"])
+def test_ooo_atomic_beside_every_beat(op):
     """An atomic writes in every cycle around the refill that a store before it started, in the bank of every beat."""
     body = "        mv   x20, x19\n        ld   x5, 0(x31)\n" + "".join(f"""
         divu x13, x5, x11
         sd   x6, 0(x20)
-        {"add  x4, x31, x0" if k % 24 else "lr.d x4, (x31)"}
+        addi x4, x31, {k // 24 * 8}
+        lr.d x3, (x4)
+        {"mul  x4, x4, x11" if k % 24 else "add  x4, x31, x0"}
 """ + "        addi x4, x4, 0\n" * (k % 24) + f"""
         andi x4, x4, 0
         add  x4, x4, x31
         addi x4, x4, {k // 24 * 8}
-        amoadd.d x5, x6, (x4)
+        {"sc.d x8, x6, (x4)" if op == "sc" else "amoadd.d x5, x6, (x4)"}
+        add  x9, x9, x8
         lr.d x7, (x4)
         sc.d x8, x5, (x4)
         add  x9, x9, x8
@@ -366,7 +370,7 @@ def test_ooo_atomic_beside_every_beat():
         add  x6, x6, x7
         addi x20, x20, 64
 """ for k in range(96))
-    seen = check_vs_iss("atomic_every_beat", programs.wrap(body), bp_check=True, mem_minlat=6, mem_maxlat=0)["ooo_seen"]
+    seen = check_vs_iss(f"every_beat_{op}", programs.wrap(body), bp_check=True, mem_minlat=6, mem_maxlat=0)["ooo_seen"]
     assert seen["atomic waits for the bank that a refill writes"] >= 4, dict(seen)
 
 

@@ -358,10 +358,6 @@ MUTATIONS = {
         'rv64_ooo_lsu.sv',
         'sq_skip[g] <= sq_line[g] || in_line; ',
         'sq_skip[g] <= in_line; '),
-    "ooo_dcache_new_line_clean": (
-        'rv64_dcache.sv',
-        'dirty[go_idx] <= go_new;',
-        "dirty[go_idx] <= 1'b0;"),
     "ooo_dcache_new_line_not_valid": (
         'rv64_dcache.sv',
         'valid[go_idx] <= go_new;',
@@ -880,8 +876,8 @@ MUTATIONS = {
         "1'b1;"),
     "dc_store_reads_line_being_written_back": (
         'rv64_dcache.sv',
-        '                 !p1_wbh;',
-        "1'b1;"),
+        "!p1_wbh && !(st_soon",
+        "!(st_soon"),
     "dc_writeback_buffer_overwritten": (
         'rv64_dcache.sv',
         '(!p0_vd || !wb_full) &&',

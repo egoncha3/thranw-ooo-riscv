@@ -148,7 +148,7 @@ zero-wait memory. Cycles:
 
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup | OOO, two wide |
 |---|---:|---:|---:|---:|---:|---:|
-| matmul 16×16 | 30919 | 1.04 | 11111 | 2.90 | 2.78x | 16181 |
+| matmul 16×16 | 30918 | 1.04 | 11111 | 2.90 | 2.78x | 16181 |
 | quicksort 512 | 50938 | 1.15 | 40941 | 1.43 | 1.24x | 42102 |
 | CRC32 2 KiB | 98341 | 1.54 | 88102 | 1.72 | 1.12x | 90141 |
 | sieve 4096 | 56733 | 1.20 | 34802 | 1.96 | 1.63x | 37982 |
@@ -288,7 +288,7 @@ With 256 KiB of second-level cache, which holds all their data (so this shows wh
 
 | | triad | copy | stride | chase | update | histogram | scatter |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| In-order | 18522 | 10808 | 13875 | 9829 | 17951 | 19192 | 17811 |
+| In-order | 18522 | 10808 | 13875 | 9829 | 17951 | 19222 | 17811 |
 | Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
 The kernels start with a clean D$. `triad` got 4% slower out of order: early refills for its stores
@@ -917,7 +917,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 919 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 918 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

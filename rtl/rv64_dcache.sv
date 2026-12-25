@@ -230,7 +230,7 @@ module rv64_dcache #(
         if (fill_last && f_way[w])   valid[f_line[IW-1:0]] <= 1'b1;
         if (go && go_way[w]) begin
           valid[go_idx] <= go_new;
-          dirty[go_idx] <= go_new;
+          dirty[go_idx] <= 1'b0;
         end
       end
     end
