@@ -411,8 +411,10 @@ module rv64_core
                       ((b_uses_rs1 && b_rs1 == ex0_rd) || (b_uses_rs2 && b_rs2 == ex0_rd));
   assign b_raw_on_a = a_reg_we && (a_rd != 5'd0) &&
                       ((b_uses_rs1 && b_rs1 == a_rd) || (b_uses_rs2 && b_rs2 == a_rd));
-  // Instructions that always redirect: no point pairing anything behind them
-  assign a_serial   = a_ecall || a_ebreak || a_mret || a_sret || a_sfence || a_fencei ||
+  // Instructions that always redirect: no point pairing anything behind them. Nor behind a CSR write: if it allows
+  // an interrupt that is pending, that comes before the next instruction
+  assign a_serial   = (a_csr && (q_inst0[13:12] == 2'b01 || a_rs1 != 5'd0)) ||
+                      a_ecall || a_ebreak || a_mret || a_sret || a_sfence || a_fencei ||
                       a_illegal || q_refetch0 || (q_fault0 != 2'd0);
 
   assign ex_hold = mem_stall || ex_opwait || ex_busy;

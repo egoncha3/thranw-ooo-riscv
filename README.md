@@ -703,6 +703,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_axi_check.sv` | ends the simulation if a master (core, device, second-level cache) breaks an AXI rule, or the core fetches from anything but RAM |
 | `rtl/rv64_soc.sv` | simulation top (`OOO`, `ROB`, `MUL_LATENCY`, `BP_CKPTS`, `L2_KB` parameters) |
 | `docs/ooo.md` | design of the out-of-order core |
+| `docs/two-cores.md`, `scripts/cohmodel/` | design of two cores with coherent caches, and a model that checks its protocol (no RTL yet) |
 | `docs/HANDOFF.md`, `CLAUDE.md` | setup, status, lessons, next steps; working notes for Claude Code |
 | `fpga/` | synthesizable SoC (AXI BRAM), estimate script, v4 results |
 | `fpga/rfsoc4x2/` | the board: Vivado scripts, the ARM's program, **guide for the first day** |

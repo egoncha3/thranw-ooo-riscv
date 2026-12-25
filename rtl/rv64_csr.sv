@@ -172,15 +172,18 @@ module rv64_csr
   assign s_en    = (priv == PRV_U) || (priv == PRV_S && st_sie);
   assign m_int   = pending & ~mideleg & {12{m_en}};
   assign s_int   = pending &  mideleg & {12{s_en}};
-  assign irq_pending = (m_int != 12'b0) || (s_int != 12'b0);
+  // Those for M first, supervisor interrupts that aren't delegated among them
+  logic [11:0] irqs;
+  assign irqs        = (m_int != 12'b0) ? m_int : s_int;
+  assign irq_pending = (irqs != 12'b0);
 
   always_comb begin
-    if      (m_int[11]) irq_cause = {1'b1, 63'd11};   // machine external
-    else if (m_int[3])  irq_cause = {1'b1, 63'd3};    // machine software
-    else if (m_int[7])  irq_cause = {1'b1, 63'd7};    // machine timer
-    else if (s_int[9])  irq_cause = {1'b1, 63'd9};    // supervisor external
-    else if (s_int[1])  irq_cause = {1'b1, 63'd1};    // supervisor software
-    else                irq_cause = {1'b1, 63'd5};    // supervisor timer
+    if      (irqs[11]) irq_cause = {1'b1, 63'd11};    // machine external
+    else if (irqs[3])  irq_cause = {1'b1, 63'd3};     // machine software
+    else if (irqs[7])  irq_cause = {1'b1, 63'd7};     // machine timer
+    else if (irqs[9])  irq_cause = {1'b1, 63'd9};     // supervisor external
+    else if (irqs[1])  irq_cause = {1'b1, 63'd1};     // supervisor software
+    else               irq_cause = {1'b1, 63'd5};     // supervisor timer
   end
 
   // ------------------------------------------------------ trap delegation

@@ -39,7 +39,8 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 
 | | Clock | Asked for | LUTs | FF | Slowest path |
 |---|---:|---:|---:|---:|---|
-| **In-order** | **130.3 MHz** | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
+| **In-order** (commit cda1c2b) | **151.6 MHz** | 150 | 53,022 | 13,764 | store data in M1 -> result register of M2, 23 levels |
+| an older version | 130.3 MHz | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
 | **Out-of-order, three wide, second memory port** (commit 19a19ac) | **131.8 MHz** | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
@@ -206,6 +207,8 @@ Without F and D, Yosys for the ECP5, no routing; ns are estimates of `paths.py`:
 the core that got 8,000 LUTs smaller and 4.5 ns slower: flattened, a small change makes the synthesis choose differently everywhere. The paths
 that end in the L2 don't grow consistently, so 512 KiB is the board's default. Vivado (ZU7EV,
 `top=board`, commit 89e2430): 126.8 MHz, 97,866 LUTs, 141 block RAMs; none of the reported slowest paths touches the L2.
+With the second memory port (commit cda1c2b): 119.7 MHz, 101,108 LUTs, although the core alone lost nothing (131.8 against 129.9 MHz).
+The slowest paths are the core's own (issue queue and load data -> operands), not the L2's. One run each, 130 MHz asked for.
 
 Of the new modules, out of order and counted alone: `rv64_ptw` with the second-level TLB 1,558 LUTs, 841 flip-flops, 64 LUT-RAM cells;
 `rv64_dpf` 190 LUTs, 206 flip-flops.
