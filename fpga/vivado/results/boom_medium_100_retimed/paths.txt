@@ -1,0 +1,300 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2025 Advanced Micro Devices, Inc. All Rights Reserved.
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version      : Vivado v.2025.1 (win64) Build 6140274 Thu May 22 00:12:29 MDT 2025
+| Date              : Fri Dec 25 06:37:26 2026
+| Command           : report_timing -max_paths 40 -nworst 1 -unique_pins -sort_by slack -path_type full -file fpga/vivado/build/boom_medium_100MHz_retimed_xczu7ev/paths.txt
+| Design            : BoomTile
+| Device            : xczu7ev-ffvc1156
+| Speed File        : -2  PRODUCTION 1.30 05-15-2022
+| Design State      : Routed
+| Temperature Grade : E
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Timing Report
+
+Slack (MET) :             0.265ns  (required time - arrival time)
+  Source:                 frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Destination:            frontend/ras/io_read_addr_REG_2_reg[33]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            10.000ns  (clk rise@10.000ns - clk rise@0.000ns)
+  Data Path Delay:        9.717ns  (logic 2.529ns (26.026%)  route 7.188ns (73.974%))
+  Logic Levels:           23  (CARRY8=3 LUT3=3 LUT4=1 LUT5=2 LUT6=13 MUXF7=1)
+  Clock Path Skew:        -0.007ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.021ns = ( 10.021 - 10.000 ) 
+    Source Clock Delay      (SCD):    0.028ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  
+                         propagated clock network latency
+                                                      0.028     0.028    
+    SLICE_X60Y76         FDRE                         0.000     0.028 r  frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C
+    SLICE_X60Y76         FDRE (Prop_BFF2_SLICEL_C_Q)
+                                                      0.080     0.108 r  frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/Q
+                         net (fo=88, routed)          0.403     0.511    frontend/bpd/banked_predictors_0/loop/columns_0/p_1_in[8]
+    SLICE_X61Y70         LUT6 (Prop_F6LUT_SLICEM_I2_O)
+                                                      0.123     0.634 r  frontend/bpd/banked_predictors_0/loop/columns_0/f4_scnt[9]_i_10__1/O
+                         net (fo=1, routed)           0.022     0.656    frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_2_0[5]
+    SLICE_X61Y70         CARRY8 (Prop_CARRY8_SLICEM_S[5]_CO[7])
+                                                      0.159     0.815 r  frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_3/CO[7]
+                         net (fo=1, routed)           0.026     0.841    frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_3_n_0
+    SLICE_X61Y71         CARRY8 (Prop_CARRY8_SLICEM_CI_CO[4])
+                                                      0.092     0.933 r  frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_2/CO[4]
+                         net (fo=10, routed)          0.552     1.485    frontend/bpd/banked_predictors_0/loop/columns_0/CO[0]
+    SLICE_X62Y41         LUT4 (Prop_B6LUT_SLICEL_I1_O)
+                                                      0.148     1.633 r  frontend/bpd/banked_predictors_0/loop/columns_0/f4_scnt[2]_i_1__0/O
+                         net (fo=4, routed)           0.282     1.915    frontend/bpd/banked_predictors_0/loop/columns_0/D[13]
+    SLICE_X63Y35         LUT6 (Prop_G6LUT_SLICEM_I5_O)
+                                                      0.090     2.005 r  frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_9/O
+                         net (fo=1, routed)           0.146     2.151    frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_9_n_0
+    SLICE_X64Y35         LUT5 (Prop_F6LUT_SLICEM_I2_O)
+                                                      0.051     2.202 r  frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_3/O
+                         net (fo=1, routed)           0.176     2.378    frontend/bpd/banked_predictors_0/loop/columns_1/ram_reg[84]
+    SLICE_X65Y32         LUT6 (Prop_H6LUT_SLICEL_I5_O)
+                                                      0.036     2.414 r  frontend/bpd/banked_predictors_0/loop/columns_1/ram[84]_i_1/O
+                         net (fo=2, routed)           0.603     3.017    frontend/f3_bpd_resp/D[42]
+    SLICE_X66Y62         LUT3 (Prop_H6LUT_SLICEL_I2_O)
+                                                      0.051     3.068 r  frontend/f3_bpd_resp/ram[399]_i_4/O
+                         net (fo=2, routed)           0.472     3.541    frontend/f3/_f3_bpd_resp_io_deq_bits_preds_1_taken
+    SLICE_X67Y87         LUT6 (Prop_H6LUT_SLICEM_I2_O)
+                                                      0.125     3.666 f  frontend/f3/ram[399]_i_2/O
+                         net (fo=2, routed)           0.107     3.772    frontend/f3/ram[399]_i_2_n_0
+    SLICE_X67Y85         LUT6 (Prop_D6LUT_SLICEM_I5_O)
+                                                      0.122     3.894 r  frontend/f3/Memory_reg_0_1_0_13_i_29/O
+                         net (fo=50, routed)          0.175     4.070    frontend/f3/Memory_reg_0_1_0_13_i_29_n_0
+    SLICE_X68Y86         LUT6 (Prop_H6LUT_SLICEL_I1_O)
+                                                      0.051     4.121 f  frontend/f3/ram[398]_i_2/O
+                         net (fo=49, routed)          0.188     4.309    frontend/f3/ram[398]_i_2_n_0
+    SLICE_X66Y86         LUT6 (Prop_C6LUT_SLICEL_I5_O)
+                                                      0.146     4.455 r  frontend/f3/s2_ghist_ras_idx[4]_i_198/O
+                         net (fo=62, routed)          0.706     5.161    frontend/f3/s2_ghist_ras_idx[4]_i_198_n_0
+    SLICE_X65Y90         LUT6 (Prop_G6LUT_SLICEL_I2_O)
+                                                      0.149     5.310 r  frontend/f3/s2_ghist_ras_idx[4]_i_141/O
+                         net (fo=2, routed)           0.183     5.494    frontend/f3/s2_ghist_ras_idx[4]_i_141_n_0
+    SLICE_X64Y89         LUT6 (Prop_A6LUT_SLICEM_I5_O)
+                                                      0.125     5.619 r  frontend/f3/s2_ghist_ras_idx[4]_i_67/O
+                         net (fo=1, routed)           0.013     5.632    frontend/f3/s2_ghist_ras_idx[4]_i_67_n_0
+    SLICE_X64Y89         CARRY8 (Prop_CARRY8_SLICEM_S[0]_CO[5])
+                                                      0.201     5.833 r  frontend/f3/s2_ghist_ras_idx_reg[4]_i_19/CO[5]
+                         net (fo=2, routed)           0.608     6.441    frontend/f3/_f3_correct_f1_ghist_T_41
+    SLICE_X66Y89         LUT5 (Prop_B6LUT_SLICEL_I1_O)
+                                                      0.098     6.539 r  frontend/f3/s1_ghist_ras_idx[4]_i_8/O
+                         net (fo=1, routed)           0.045     6.584    frontend/f3/s1_ghist_ras_idx[4]_i_8_n_0
+    SLICE_X66Y89         LUT6 (Prop_H6LUT_SLICEL_I0_O)
+                                                      0.099     6.683 f  frontend/f3/s1_ghist_ras_idx[4]_i_5/O
+                         net (fo=183, routed)         0.769     7.452    core/rob/s1_vpc_reg[39]
+    SLICE_X65Y108        LUT3 (Prop_H6LUT_SLICEL_I2_O)
+                                                      0.036     7.488 r  core/rob/ras_read_idx[4]_i_3/O
+                         net (fo=1, routed)           0.087     7.575    frontend/icache/ram_reg[40]
+    SLICE_X64Y108        LUT6 (Prop_H6LUT_SLICEM_I0_O)
+                                                      0.039     7.614 r  frontend/icache/ras_read_idx[4]_i_1/O
+                         net (fo=197, routed)         0.302     7.916    frontend/f3/_GEN_12
+    SLICE_X65Y113        LUT3 (Prop_G6LUT_SLICEL_I1_O)
+                                                      0.149     8.065 r  frontend/f3/io_read_addr_REG_i_11/O
+                         net (fo=128, routed)         0.970     9.035    frontend/ras/io_read_addr_REG_2_reg[39]_i_2_0
+    SLICE_X71Y120        LUT6 (Prop_D6LUT_SLICEM_I2_O)
+                                                      0.145     9.180 r  frontend/ras/io_read_addr_REG_2[33]_i_6/O
+                         net (fo=1, routed)           0.025     9.205    frontend/ras/io_read_addr_REG_2[33]_i_6_n_0
+    SLICE_X71Y120        MUXF7 (Prop_F7MUX_CD_SLICEM_I0_O)
+                                                      0.069     9.274 r  frontend/ras/io_read_addr_REG_2_reg[33]_i_2/O
+                         net (fo=1, routed)           0.260     9.534    frontend/ras/io_read_addr_REG_2_reg[33]_i_2_n_0
+    SLICE_X70Y124        LUT6 (Prop_C6LUT_SLICEM_I0_O)
+                                                      0.145     9.679 r  frontend/ras/io_read_addr_REG_2[33]_i_1/O
+                         net (fo=1, routed)           0.066     9.745    frontend/ras/casez_tmp[33]
+    SLICE_X70Y124        FDRE                                         r  frontend/ras/io_read_addr_REG_2_reg[33]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)       10.000    10.000 r  
+                         propagated clock network latency
+                                                      0.021    10.021    
+                         clock pessimism              0.000    10.021    
+                         clock uncertainty           -0.035     9.986    
+    SLICE_X70Y124        FDRE (Setup_CFF_SLICEM_C_D)
+                                                      0.025    10.011    frontend/ras/io_read_addr_REG_2_reg[33]
+  -------------------------------------------------------------------
+                         required time                         10.011    
+                         arrival time                          -9.745    
+  -------------------------------------------------------------------
+                         slack                                  0.265    
+
+Slack (MET) :             0.296ns  (required time - arrival time)
+  Source:                 frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Destination:            frontend/ras/io_read_addr_REG_2_reg[27]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            10.000ns  (clk rise@10.000ns - clk rise@0.000ns)
+  Data Path Delay:        9.687ns  (logic 2.370ns (24.466%)  route 7.317ns (75.534%))
+  Logic Levels:           23  (CARRY8=3 LUT3=3 LUT4=1 LUT5=2 LUT6=13 MUXF7=1)
+  Clock Path Skew:        -0.007ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.021ns = ( 10.021 - 10.000 ) 
+    Source Clock Delay      (SCD):    0.028ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  
+                         propagated clock network latency
+                                                      0.028     0.028    
+    SLICE_X60Y76         FDRE                         0.000     0.028 r  frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C
+    SLICE_X60Y76         FDRE (Prop_BFF2_SLICEL_C_Q)
+                                                      0.080     0.108 r  frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/Q
+                         net (fo=88, routed)          0.403     0.511    frontend/bpd/banked_predictors_0/loop/columns_0/p_1_in[8]
+    SLICE_X61Y70         LUT6 (Prop_F6LUT_SLICEM_I2_O)
+                                                      0.123     0.634 r  frontend/bpd/banked_predictors_0/loop/columns_0/f4_scnt[9]_i_10__1/O
+                         net (fo=1, routed)           0.022     0.656    frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_2_0[5]
+    SLICE_X61Y70         CARRY8 (Prop_CARRY8_SLICEM_S[5]_CO[7])
+                                                      0.159     0.815 r  frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_3/CO[7]
+                         net (fo=1, routed)           0.026     0.841    frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_3_n_0
+    SLICE_X61Y71         CARRY8 (Prop_CARRY8_SLICEM_CI_CO[4])
+                                                      0.092     0.933 r  frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_2/CO[4]
+                         net (fo=10, routed)          0.552     1.485    frontend/bpd/banked_predictors_0/loop/columns_0/CO[0]
+    SLICE_X62Y41         LUT4 (Prop_B6LUT_SLICEL_I1_O)
+                                                      0.148     1.633 r  frontend/bpd/banked_predictors_0/loop/columns_0/f4_scnt[2]_i_1__0/O
+                         net (fo=4, routed)           0.282     1.915    frontend/bpd/banked_predictors_0/loop/columns_0/D[13]
+    SLICE_X63Y35         LUT6 (Prop_G6LUT_SLICEM_I5_O)
+                                                      0.090     2.005 r  frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_9/O
+                         net (fo=1, routed)           0.146     2.151    frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_9_n_0
+    SLICE_X64Y35         LUT5 (Prop_F6LUT_SLICEM_I2_O)
+                                                      0.051     2.202 r  frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_3/O
+                         net (fo=1, routed)           0.176     2.378    frontend/bpd/banked_predictors_0/loop/columns_1/ram_reg[84]
+    SLICE_X65Y32         LUT6 (Prop_H6LUT_SLICEL_I5_O)
+                                                      0.036     2.414 r  frontend/bpd/banked_predictors_0/loop/columns_1/ram[84]_i_1/O
+                         net (fo=2, routed)           0.603     3.017    frontend/f3_bpd_resp/D[42]
+    SLICE_X66Y62         LUT3 (Prop_H6LUT_SLICEL_I2_O)
+                                                      0.051     3.068 r  frontend/f3_bpd_resp/ram[399]_i_4/O
+                         net (fo=2, routed)           0.472     3.541    frontend/f3/_f3_bpd_resp_io_deq_bits_preds_1_taken
+    SLICE_X67Y87         LUT6 (Prop_H6LUT_SLICEM_I2_O)
+                                                      0.125     3.666 f  frontend/f3/ram[399]_i_2/O
+                         net (fo=2, routed)           0.107     3.772    frontend/f3/ram[399]_i_2_n_0
+    SLICE_X67Y85         LUT6 (Prop_D6LUT_SLICEM_I5_O)
+                                                      0.122     3.894 r  frontend/f3/Memory_reg_0_1_0_13_i_29/O
+                         net (fo=50, routed)          0.175     4.070    frontend/f3/Memory_reg_0_1_0_13_i_29_n_0
+    SLICE_X68Y86         LUT6 (Prop_H6LUT_SLICEL_I1_O)
+                                                      0.051     4.121 f  frontend/f3/ram[398]_i_2/O
+                         net (fo=49, routed)          0.188     4.309    frontend/f3/ram[398]_i_2_n_0
+    SLICE_X66Y86         LUT6 (Prop_C6LUT_SLICEL_I5_O)
+                                                      0.146     4.455 r  frontend/f3/s2_ghist_ras_idx[4]_i_198/O
+                         net (fo=62, routed)          0.706     5.161    frontend/f3/s2_ghist_ras_idx[4]_i_198_n_0
+    SLICE_X65Y90         LUT6 (Prop_G6LUT_SLICEL_I2_O)
+                                                      0.149     5.310 r  frontend/f3/s2_ghist_ras_idx[4]_i_141/O
+                         net (fo=2, routed)           0.183     5.494    frontend/f3/s2_ghist_ras_idx[4]_i_141_n_0
+    SLICE_X64Y89         LUT6 (Prop_A6LUT_SLICEM_I5_O)
+                                                      0.125     5.619 r  frontend/f3/s2_ghist_ras_idx[4]_i_67/O
+                         net (fo=1, routed)           0.013     5.632    frontend/f3/s2_ghist_ras_idx[4]_i_67_n_0
+    SLICE_X64Y89         CARRY8 (Prop_CARRY8_SLICEM_S[0]_CO[5])
+                                                      0.201     5.833 r  frontend/f3/s2_ghist_ras_idx_reg[4]_i_19/CO[5]
+                         net (fo=2, routed)           0.608     6.441    frontend/f3/_f3_correct_f1_ghist_T_41
+    SLICE_X66Y89         LUT5 (Prop_B6LUT_SLICEL_I1_O)
+                                                      0.098     6.539 r  frontend/f3/s1_ghist_ras_idx[4]_i_8/O
+                         net (fo=1, routed)           0.045     6.584    frontend/f3/s1_ghist_ras_idx[4]_i_8_n_0
+    SLICE_X66Y89         LUT6 (Prop_H6LUT_SLICEL_I0_O)
+                                                      0.099     6.683 f  frontend/f3/s1_ghist_ras_idx[4]_i_5/O
+                         net (fo=183, routed)         0.769     7.452    core/rob/s1_vpc_reg[39]
+    SLICE_X65Y108        LUT3 (Prop_H6LUT_SLICEL_I2_O)
+                                                      0.036     7.488 r  core/rob/ras_read_idx[4]_i_3/O
+                         net (fo=1, routed)           0.087     7.575    frontend/icache/ram_reg[40]
+    SLICE_X64Y108        LUT6 (Prop_H6LUT_SLICEM_I0_O)
+                                                      0.039     7.614 r  frontend/icache/ras_read_idx[4]_i_1/O
+                         net (fo=197, routed)         0.342     7.956    frontend/f3/_GEN_12
+    SLICE_X65Y116        LUT3 (Prop_H6LUT_SLICEL_I1_O)
+                                                      0.036     7.992 r  frontend/f3/io_read_addr_REG_i_9/O
+                         net (fo=128, routed)         0.872     8.864    frontend/ras/io_read_addr_REG_2_reg[39]_i_2_1
+    SLICE_X67Y109        LUT6 (Prop_C6LUT_SLICEM_I4_O)
+                                                      0.123     8.987 r  frontend/ras/io_read_addr_REG_2[27]_i_13/O
+                         net (fo=1, routed)           0.021     9.008    frontend/ras/io_read_addr_REG_2[27]_i_13_n_0
+    SLICE_X67Y109        MUXF7 (Prop_F7MUX_CD_SLICEM_I1_O)
+                                                      0.068     9.076 r  frontend/ras/io_read_addr_REG_2_reg[27]_i_5/O
+                         net (fo=1, routed)           0.445     9.521    frontend/ras/io_read_addr_REG_2_reg[27]_i_5_n_0
+    SLICE_X70Y120        LUT6 (Prop_D6LUT_SLICEM_I5_O)
+                                                      0.122     9.643 r  frontend/ras/io_read_addr_REG_2[27]_i_1/O
+                         net (fo=1, routed)           0.072     9.715    frontend/ras/casez_tmp[27]
+    SLICE_X70Y120        FDRE                                         r  frontend/ras/io_read_addr_REG_2_reg[27]/D
+  -------------------------------------------------------------------    -------------------
+
+                         (clock clk rise edge)       10.000    10.000 r  
+                         propagated clock network latency
+                                                      0.021    10.021    
+                         clock pessimism              0.000    10.021    
+                         clock uncertainty           -0.035     9.986    
+    SLICE_X70Y120        FDRE (Setup_DFF_SLICEM_C_D)
+                                                      0.025    10.011    frontend/ras/io_read_addr_REG_2_reg[27]
+  -------------------------------------------------------------------
+                         required time                         10.011    
+                         arrival time                          -9.715    
+  -------------------------------------------------------------------
+                         slack                                  0.296    
+
+Slack (MET) :             0.311ns  (required time - arrival time)
+  Source:                 frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Destination:            frontend/ras/io_read_addr_REG_2_reg[39]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            10.000ns  (clk rise@10.000ns - clk rise@0.000ns)
+  Data Path Delay:        9.672ns  (logic 2.528ns (26.138%)  route 7.144ns (73.862%))
+  Logic Levels:           23  (CARRY8=3 LUT3=3 LUT4=1 LUT5=2 LUT6=13 MUXF7=1)
+  Clock Path Skew:        -0.007ns (DCD - SCD + CPR)
+    Destination Clock Delay (DCD):    0.021ns = ( 10.021 - 10.000 ) 
+    Source Clock Delay      (SCD):    0.028ns
+    Clock Pessimism Removal (CPR):    0.000ns
+  Clock Uncertainty:      0.035ns  ((TSJ^2 + TIJ^2)^1/2 + DJ) / 2 + PE
+    Total System Jitter     (TSJ):    0.071ns
+    Total Input Jitter      (TIJ):    0.000ns
+    Discrete Jitter          (DJ):    0.000ns
+    Phase Error              (PE):    0.000ns
+
+    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)
+  -------------------------------------------------------------------    -------------------
+                         (clock clk rise edge)        0.000     0.000 r  
+                         propagated clock network latency
+                                                      0.028     0.028    
+    SLICE_X60Y76         FDRE                         0.000     0.028 r  frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/C
+    SLICE_X60Y76         FDRE (Prop_BFF2_SLICEL_C_Q)
+                                                      0.080     0.108 r  frontend/bpd/banked_predictors_0/btb/s1_update_idx_reg[15]/Q
+                         net (fo=88, routed)          0.403     0.511    frontend/bpd/banked_predictors_0/loop/columns_0/p_1_in[8]
+    SLICE_X61Y70         LUT6 (Prop_F6LUT_SLICEM_I2_O)
+                                                      0.123     0.634 r  frontend/bpd/banked_predictors_0/loop/columns_0/f4_scnt[9]_i_10__1/O
+                         net (fo=1, routed)           0.022     0.656    frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_2_0[5]
+    SLICE_X61Y70         CARRY8 (Prop_CARRY8_SLICEM_S[5]_CO[7])
+                                                      0.159     0.815 r  frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_3/CO[7]
+                         net (fo=1, routed)           0.026     0.841    frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_3_n_0
+    SLICE_X61Y71         CARRY8 (Prop_CARRY8_SLICEM_CI_CO[4])
+                                                      0.092     0.933 r  frontend/bpd/banked_predictors_0/loop/columns_1/f4_scnt_reg[9]_i_2/CO[4]
+                         net (fo=10, routed)          0.552     1.485    frontend/bpd/banked_predictors_0/loop/columns_0/CO[0]
+    SLICE_X62Y41         LUT4 (Prop_B6LUT_SLICEL_I1_O)
+                                                      0.148     1.633 r  frontend/bpd/banked_predictors_0/loop/columns_0/f4_scnt[2]_i_1__0/O
+                         net (fo=4, routed)           0.282     1.915    frontend/bpd/banked_predictors_0/loop/columns_0/D[13]
+    SLICE_X63Y35         LUT6 (Prop_G6LUT_SLICEM_I5_O)
+                                                      0.090     2.005 r  frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_9/O
+                         net (fo=1, routed)           0.146     2.151    frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_9_n_0
+    SLICE_X64Y35         LUT5 (Prop_F6LUT_SLICEM_I2_O)
+                                                      0.051     2.202 r  frontend/bpd/banked_predictors_0/loop/columns_0/ram[84]_i_3/O
+                         net (fo=1, routed)           0.176     2.378    frontend/bpd/banked_predictors_0/loop/columns_1/ram_reg[84]
+    SLICE_X65Y32         LUT6 (Prop_H6LUT_SLICEL_I5_O)
+                                                      0.036     2.414 r  frontend/bpd/banked_predictors_0/loop/columns_1/ram[84]_i_1/O
+                         net (fo=2, routed)           0.603     3.017    frontend/f3_bpd_resp/D[42]
+    SLICE_X66Y62         LUT3 (Prop_H6LUT_SLICEL_I2_O)
+                                                      0.051     3.068 r  frontend/f3_bpd_resp/ram[399]_i_4/O
+                         net (fo=2, routed)           0.472     3.541    frontend/f3/_f3_bpd_resp_io_deq_bits_preds_1_taken
+    SLICE_X67Y87         LUT6 (Prop_H6LUT_SLICEM_I2_O)
+                                                      0.125     3.666 f  frontend/f3/ram[399]_i_2/O
+                         net (fo=2, routed)           0.107     3.772    frontend/f3/ram[399]_i_2_n_0
+    SLICE_X67Y85         LUT6 (Prop_D6LUT_SLICEM_I5_O)
+                                                      0.122     3.894 r  frontend/f3/Memory_reg_0_1_0_13_i_29/O
