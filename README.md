@@ -792,6 +792,17 @@ writes and counter gating.
 Use `N_RANDOM=500 N_RANDOM_IRQ=200 N_RANDOM_PAGED=200 MEM_MAXLAT=15 make core`
 for a long run.
 
+**Stress programs** (`tests/stress/`, Verilator only) go for work that was given up but is still
+under way: page walks, misses and predictions of a wrong path, next to atomics, devices, CBOs, fences,
+SFENCE.VMA, page faults, WFI and timer interrupts at random cycles, in S and U mode with more pages than the TLBs
+hold. `python3 tests/stress/run.py --core ooo --minutes 8` runs thousands on a small C++ test bench
+(about 50 times as fast as the cocotb one) and compares every commit with the ISS. `--l2`, `--rob`, `--cache` and
+`--bp-small` choose the configuration; a failing program and its command stay in `build/stress/`.
+
+**Invariants** (`tests/stress/checks.sv`), bound into the caches, TLBs, the load/store unit and the OOO core, stop
+the simulation when two special accesses or page walks overlap, an answer comes that nobody asked for, or a request
+or the whole core waits too long. They run in the stress programs and all core tests (`CHECKS=0`: without).
+
 **Directed C tests:**
 - halfword branch/jump targets and `pc+2` links
 - 32-bit instructions straddling fetch blocks, including straddling

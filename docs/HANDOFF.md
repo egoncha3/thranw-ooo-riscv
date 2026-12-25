@@ -181,4 +181,6 @@ Verilator comes first on `PATH`.
   core's state (`tests/common/ooo_debug.py`).
 - `WAVES=1` writes waveforms. For OOO questions a few lines in a cocotb monitor that
   print events per cycle were usually quicker than waves.
+- A hang or a rare wrong value: `python3 tests/stress/run.py --core ooo --minutes 8`, then `--one SEED` on a failing
+  program. `RTL_DIR=` runs it on another copy of the RTL (is an injected bug found?).
 - One mutant by hand: `python3 scripts/mutation_check.py -k NAME`.

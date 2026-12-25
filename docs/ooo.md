@@ -196,6 +196,8 @@ still under way must not write anything later:
   programs practically never hit: an interrupt in every cycle around a wrongly
   predicted jump or an atomic, a branch resolving in every cycle of a
   wrong-path page walk. Surviving mutants led to these.
+- **Stress programs and invariants** (`tests/stress/`, README) for work that goes on after its
+  instruction was squashed.
 - Mutants for the new modules.
 - `OOO_PROFILE=1` prints where dispatch slots go, by cause.
 
