@@ -702,6 +702,10 @@ MUTATIONS = {
         "rv64_core.sv",
         "assign take0      = (late_reg || fi_valid) && !m2a_wr;",
         "assign take0      = (late_reg || fi_valid);"),
+    "illegal_cbo_walks_too": (
+        "rv64_core.sv",
+        "!mem_misaligned && !priv_illegal;",
+        "!mem_misaligned && !fp_illegal;"),
     "late_pte_ignored": (
         'rv64_core.sv',
         '!mem_stall && !m2_late) || ptw_late;',
@@ -3625,6 +3629,8 @@ def tests_for(name: str) -> list[str]:
     if name.startswith("dpf_"):        # (mostly only a matter of cycles)
         first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
+    if name == "illegal_cbo_walks_too":
+        return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):

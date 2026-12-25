@@ -160,6 +160,7 @@
  "late_dest_not_waited_for": "tests/core/test_core.py::test_random_memory[2]",
  "late_lane1_not_waited_for": "tests/core/test_core.py::test_random_memory[6]",
  "late_write_drops_lane0": "tests/core/test_core.py::test_random_memory[0]",
+ "illegal_cbo_walks_too": "tests/core/test_device.py::test_cbo_not_allowed_and_not_mapped[S]",
  "late_pte_ignored": "tests/core/test_core.py::test_paged[alias_sweep_s]",
  "biu_beats_shared_between_ids": "tests/core/test_core.py::test_random_memory[2]",
  "biu_address_not_held": "tests/core/test_core.py::test_random_memory[0]",
