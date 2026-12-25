@@ -394,7 +394,9 @@ _GROUPS = """
 
 @wide
 def test_ooo_groups_of_three():
-    code = "    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n" + (_GROUPS + "    nop\n") * 12
+    # (three times: at first the instructions come from the memory, too late to pile up behind the divide)
+    code = ("    li x6, 1000\n    li x7, 3\n    li x9, 5\n    li x10, 7\n    li x16, 3\n7:\n" + (_GROUPS + "    nop\n") * 12 +
+            "    addi x16, x16, -1\n    beqz x16, 8f\n    j 7b\n8:  nop\n")
     res = check_vs_iss("groups_of_three", programs.wrap(code), bp_check=True)
     seen = res["ooo_seen"]
     for what in ("three dispatched", "three committed", "three stores committed", "second branch waits for the next cycle",
@@ -483,6 +485,10 @@ def test_ooo_wrong_path_into_device(mode):
     assert res["ooo_seen"]["mispredict squashes fetch outside RAM"] >= 4, res["ooo_seen"]
 
 
+# The walker forgets its pointers to tables, so that the next walk starts at the root. The TLBs only lose this page, which nobody uses
+_FROM_ROOT = "        li   x26, 0x801F0000\n        sfence.vma x26\n"
+
+
 def _walk_beside_special(special: str, rounds: int = 64) -> str:
     # Each round: a wrong-path load starts a page-table walk, whose first reads miss the D$. The right path
     # goes on with a special access, which waits for the first miss as well; then the walk's next reads would run
@@ -510,8 +516,8 @@ def _walk_beside_special(special: str, rounds: int = 64) -> str:
         ld   x5, 0(x21)
         ld   x5, 0(x22)
         ld   x5, {8 * k}(x9)
-        {programs.cbo(2, 'x23')}
-        {programs.cbo(2, 'x20' if k & 1 else 'x24')}
+{programs.out_of_caches('x23', flush=True)}{programs.out_of_caches('x20' if k & 1 else 'x24', flush=True)}
+{_FROM_ROOT}
         fence
         ld   x13, 0(x31)            # (the branch gets ready some time after the fence, during the walk)
         or   x13, x13, x11
@@ -541,15 +547,9 @@ def test_ooo_walk_beside_special_access(kind):
 def _walk_beside_flush(rounds: int = 24) -> str:
     # The same with FENCE.I, which writes the D$ back set by set. The walk's last read misses in a set
     # that is full of dirty lines and not written back yet: the line it evicts must not get lost.
-    # The root's entry 7 leads where entry 2 does, but nothing else goes through it: so the walker
-    # doesn't remember the way, and the walk is three reads long. It is the last of its line to arrive:
-    # else the last read misses before the D$ starts to look for dirty lines.
     body = """
         li   x11, 1
         la   x20, pt_root
-        ld   x5, 16(x20)
-        sd   x5, 56(x20)
-        addi x23, x20, 32
         la   x9, pt_l0 + 2048
         li   x5, 4095
         add  x21, x19, x5
@@ -562,18 +562,18 @@ def _walk_beside_flush(rounds: int = 24) -> str:
     for k in range(rounds):
         body += f"""
         sfence.vma
-        li   x8, {0x1_C010_0000 + 4096 * 4 * k:#x}
+        li   x8, {0x8010_0000 + 4096 * 4 * k:#x}
         addi x24, x9, {32 * k}
         addi x22, x21, {32 * k}
-        ld   x5, 0(x24)
-        {programs.cbo(2, 'x24')}
+{programs.out_of_caches('x24', flush=True)}
 """ + f"""        addi x7, x7, 3
         sd   x7, 0(x22)
         add  x22, x22, x18
 """ * 6 + f"""
         ld   x5, 0(x31)             # (after the stores' own walks, and before the root leaves the D$)
-        ld   x5, 0(x23)
-        {programs.cbo(2, 'x23')}
+        ld   x5, 0(x20)
+{_FROM_ROOT}
+        {programs.cbo(2, 'x20')}
         fence
         ld   x13, 0(x31)
         or   x13, x13, x11
@@ -638,9 +638,7 @@ def test_ooo_corner_cases():
 """ * 6))
     # page walks whose load is squashed, and a TLB flush during them
     run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
-    if sim.L2:       # it makes all walks short but a program's first
-        for lat in (40, 60, 80):
-            run(f"walk_flush{lat}", squashed_walk("flush"), mem_minlat=lat, mem_maxlat=0)
+    run("walk_tlb_flush", squashed_walk("flush"), mem_minlat=60, mem_maxlat=0)
     run("device", _wrong_path_into_device(False))
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"
@@ -660,9 +658,6 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
     # cycle, a walk for it starts beside it. x22: the special access's address, x8: other pages, x9: their PTEs.
     # The new walk's first read misses, and its next one comes when the atomic reads its data. Uncached: three
     # levels (root[7], a table at 0x80190000, pt_l0) and two misses, the last read comes at about the time of the answer.
-    # The walker must have forgotten the way to the atomic's page: it remembers four such tables, and four of the other
-    # pages (all the same one, through root[8..11]) are found through others.
-    others = [programs.alias_va("rw") + (k << 30) for k in range(2, 6)] if kind == "atomic" else []
     body = f"""
         li   x11, 1
         la   x20, pt_root
@@ -680,24 +675,22 @@ def _walk_evicts_special(kind: str, rounds: int = 96) -> str:
         sd   x5, 56(x20)
         li   x5, {1 << 61 | 0x80180 << 10 | 0xCF:#x}
         sd   x5, 1024(x9)
-        ld   x5, 48(x20)
-""" + "".join(f"        sd   x5, {64 + 8 * k}(x20)\n" for k in range(4)) + """
         sfence.vma
 """
     for k in range(rounds):
         body += f"""
-        {programs.cbo(2, 'x23')}
+{programs.out_of_caches('x23', flush=True)}
         fence
         sfence.vma
         ld   x5, 0(x22)             # the first of eight translations
         ld   x5, 0(x20)
         ld   x5, 0(x21)
         mv   x24, x8
-""" + "        ld   x5, 1024(x24)\n        add  x24, x24, x12\n" * (5 - len(others)) + "".join(
-            f"        li   x24, {va:#x}\n        ld   x5, 1024(x24)\n" for va in others) + f"""
+""" + "        ld   x5, 1024(x24)\n        add  x24, x24, x12\n" * 5 + f"""
         addi x24, x20, 32
         {programs.cbo(2, 'x24')}
         {programs.cbo(2, 'x21')}
+{_FROM_ROOT}
         li   x24, 0x80118000
         fence
         ld   x13, 1024(x8)

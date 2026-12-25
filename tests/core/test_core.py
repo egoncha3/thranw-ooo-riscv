@@ -2050,6 +2050,8 @@ def squashed_walk(kind: str) -> str:
     lines = ["x20", "x21", "x22", "x10", "x18"]
     evict = "".join(f"ld   x9, 0({a})\n        and  x9, x9, x0\n        add  {b}, {b}, x9\n        "
                     for a, b in zip(lines, lines[1:] + lines[:1]))
+    # P's PTE also leaves the second-level cache (after the walks above: they, or a prefetch, may bring it back)
+    far = programs.out_of_caches("x6", tmp="x9") + "        and  x9, x9, x0\n        add  x20, x20, x9" if sim.L2 else ""
     for k in range(64):
         slow = "divu x14, x14, x11" if k >= 32 else ""
         body += f"""
@@ -2062,6 +2064,7 @@ def squashed_walk(kind: str) -> str:
         ld   x9, 0(x22)
         ld   x9, 0(x10)
         ld   x9, 0(x18)
+        {far}
         {evict}
         ld   x13, 16(x23)            # but the upper levels are in the D$
         ld   x13, 0(x24)
