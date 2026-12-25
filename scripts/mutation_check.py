@@ -1519,8 +1519,12 @@ MUTATIONS = {
         "trap_pc    = exc_q ? x_pc : ex0_pc + 64'd4;"),
     "irq_priority_swapped": (
         'rv64_csr.sv',
-        "if      (m_int[11]) irq_cause = {1'b1, 63'd11};",
-        "if      (1'b0)      irq_cause = {1'b1, 63'd11};"),
+        "if      (irqs[11]) irq_cause = {1'b1, 63'd11};",
+        "if      (1'b0)     irq_cause = {1'b1, 63'd11};"),
+    "irq_timer_before_software": (
+        'rv64_csr.sv',
+        "if (irqs[3])  irq_cause = {1'b1, 63'd3};",
+        "if (irqs[3] && !irqs[7])  irq_cause = {1'b1, 63'd3};"),
     "irq_divider_starts_anyway": (
         'rv64_core.sv',
         'ex0_div && !irq_take && ex_adv),       // operands final',
@@ -2110,6 +2114,18 @@ MUTATIONS = {
         "rv64_biu.sv",
         "(pick != ID_U || u_be == 8'hFF)      ? 3'd3 :",
         "1'b1 ? 3'd3 :"),
+    "csr_undelegated_s_interrupt_cause": (
+        'rv64_csr.sv',
+        "assign irqs        = (m_int != 12'b0) ? m_int : s_int;",
+        "assign irqs        = (m_int & 12'h888) | s_int;"),
+    "csr_supervisor_interrupts_in_wrong_order": (
+        'rv64_csr.sv',
+        "    else if (irqs[9])  irq_cause = {1'b1, 63'd9};     // supervisor external\n    else if (irqs[1])",
+        "    else if (irqs[9] && !irqs[1])  irq_cause = {1'b1, 63'd9};\n    else if (irqs[1])"),
+    "csr_write_pairs_with_next": (
+        'rv64_core.sv',
+        "(a_csr && (q_inst0[13:12] == 2'b01 || a_rs1 != 5'd0)) ||",
+        ""),
     "csr_seip_pin_latched": (
         "rv64_csr.sv",
         "rdata[9] && !(addr == 12'h344 && !seip),",
