@@ -157,13 +157,10 @@ module rv64_ooo_core
   logic [W-1:0]   hw_v;
   logic           head_valid;
   assign h0          = rob_head[RW-1:0];
-  assign head_valid  = hw_v[0];
   for (genvar g = 0; g < W; g++) begin : g_hw
-    logic [RW:0] at;
-    assign at      = rob_head + (RW+1)'(g);
-    assign hw[g]   = at[RW-1:0];
-    if (g == 0) begin : g_0 assign hw_v[g] = (at != rob_tail); end
-    else        begin : g_1 assign hw_v[g] = hw_v[g-1] && (at != rob_tail); end
+    assign hw[g] = h0 + RW'(g);
+    if (g == 0) begin : g_0 assign hw_v[g] = head_valid; end
+    else        begin : g_1 assign hw_v[g] = hw_v[g-1] && (rob_head + (RW+1)'(g) != rob_tail); end
   end
 
   logic [1:0]  priv, mpp, d_priv;
@@ -763,9 +760,15 @@ module rv64_ooo_core
   logic [RW-1:0]  x0_rob, mu_rob, dv_rob, wbm_rob, ag_rob, sd_rob;
   logic        x0_mul, x0_div;
 
+  logic hv_n;                                    // something is left behind those that commit now
+  always_comb begin
+    hv_n = head_valid && !commit[0];
+    for (int k = 1; k < W; k++) if (commit[k-1] && !commit[k]) hv_n = hw_v[k];
+    if (commit[W-1]) hv_n = (rob_head + (RW+1)'(W)) != rob_tail;
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      rob_head <= '0;  rob_tail <= '0;
+      rob_head <= '0;  rob_tail <= '0;  head_valid <= 1'b0;
       rb_done <= '0;  rb_we <= '0;  rb_st <= '0;  rb_amo <= '0;  rb_sys <= '0;  rb_fa <= '0;
       rb_c <= '0;  rb_pthi <= '0;  rb_rp <= '0;
       rb_fp <= '0;  pl_box <= '0;
@@ -798,6 +801,8 @@ module rv64_ooo_core
         end
       end
       rob_head <= rob_head + (RW+1)'(ones(commit));
+      // (rob_head != rob_tail, worked out a cycle ahead: interrupts and squashes begin with it)
+      head_valid <= !flush && (hv_n || fire != '0);
       if (flush)     rob_tail <= rob_head;       // (nothing commits in the same cycle)
       else if (kill) rob_tail <= rob_head + {1'b0, kill_age} + 1'b1;
       else           rob_tail <= rob_tail + (RW+1)'(ones(fire));

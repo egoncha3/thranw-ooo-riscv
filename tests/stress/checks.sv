@@ -140,6 +140,7 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
     two = 1'b0;
     for (int i = 0; i < NWR; i++) for (int j = 0; j < i; j++) two |= pr_we[i] && pr_we[j] && pr_wa[i] == pr_wa[j];
   end
+  `NEVER("whether the ROB is empty", head_valid != (rob_head != rob_tail))
   `NEVER("two results for one register", two)
   `NEVER("a load's result for an instruction that isn't waiting", wbm_v && bad(wbm_rob))
   `NEVER("a product for an instruction that isn't waiting", mu_v && bad(mu_rob))
