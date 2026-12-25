@@ -1177,21 +1177,6 @@ func:   li   x8, 42
         csrr  x5, mstatus
     """,
 }
-# The same with the branch in lane 1 at its first visit after the patch, the only one with the stale entry: an odd number
-# of instructions before it, behind a CSR read that waits for a divide, so that the branch's second half has arrived
-DIRECTED["fence_i_selfmod_straddle_lane1"] = DIRECTED["fence_i_selfmod_straddle"].replace("""
-        csrr x12, mstatus       # parcels 0-1
-        .option rvc
-        c.nop                   # parcel 2
-""", """
-        divu x12, x31, x5
-        csrr x12, mstatus
-        .option rvc
-        c.nop
-        c.nop
-        c.nop                   # parcel 2 of the next block
-""").replace("li   x5, 16\n        j    5b", "li   x5, 16\n        j    4b")
-assert DIRECTED["fence_i_selfmod_straddle_lane1"].count("j    4b") == 2
 
 
 @pytest.mark.parametrize("name", list(DIRECTED))

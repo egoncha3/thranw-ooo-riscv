@@ -1764,7 +1764,7 @@ MUTATIONS = {
         "1'b0);"),
     "fp_illegal_load_still_walks": (
         "rv64_core.sv",
-        "&& !mem_misaligned && !fp_illegal;",
+        "&& !mem_misaligned && !priv_illegal;",
         "&& !mem_misaligned;"),
     "fp_operand_replaced_by_late_int": (
         "rv64_core.sv",
@@ -3311,10 +3311,8 @@ MUTATIONS = {
         'rv64_ptw.sv',
         'if (dropping && hit[w])',
         'if (dropping)'),
-    "tlb2_hit_while_dropping": (
-        'rv64_ptw.sv',
-        "assign l2_hit = hit != 4'd0 && !dropping;",
-        "assign l2_hit = hit != 4'd0;"),
+    # (Not here: a hit beside a page flush, `!dropping` in l2_hit. In S_LOOK `dropping` implies `stale`, so
+    #  either condition alone does the same)
     "tlb2_filled_after_flush": (
         'rv64_ptw.sv',
         "fill_level == 2'd0 && !stale && !flush;",
