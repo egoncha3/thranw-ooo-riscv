@@ -326,17 +326,20 @@ module rv64_ooo_core
   logic [W-1:0]       n_fp, n_fdiv, n_fsqrt, n_fdbl, n_fwe, n_frm, n_fst;
   logic [W-1:0]       d_fp, d_fdiv, d_fsqrt, d_fdbl, d_fwe, d_frm, d_fst;
   logic [W-1:0][4:0]  n_fop, d_fop;
+  logic [W-1:0]       n_cp, d_cp, n_cp2, d_cp2;    // a copy of x[rs1], or of x[rs2] (rv64_ooo_rename)
   /* verilator lint_off UNUSEDSIGNAL */          // (only slot 0 takes one)
   logic [W-1:0]       n_bg, d_bg;                  // CSR instruction that others may run behind
   /* verilator lint_on UNUSEDSIGNAL */
   logic [W-1:0][2:0]  n_fuse;
+  logic [W-1:0][4:0]  x_rs1, x_rs2;                // x registers read, copies replaced
+  logic [W-1:0][4:0]  cp_rs;                       // what a copy copies
   logic [W-1:0][31:0] n_imm32, d_imm32;
   logic [W-1:0][AW-1:0] n_ard, n_rs1, n_rs2, n_rs3, d_ard, d_rs1, d_rs2, d_rs3;      // x and f registers
   /* verilator lint_off UNUSEDSIGNAL */
   logic [W-1:0][63:0] n_imm;                       // (sign-extended again on use)
   /* verilator lint_on UNUSEDSIGNAL */
 
-  localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 25 + 5 + 5 + 32 + 4 * AW;
+  localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 27 + 5 + 5 + 32 + 4 * AW;
   logic [W-1:0]         q_valid, q_c, q_pt, q_pthi, q_after, q_refetch, fire, room;
   logic [W-1:0][1:0]    q_fault;
   logic [W-1:0][63:0]   q_pc, q_ptgt;
@@ -365,14 +368,42 @@ module rv64_ooo_core
     rv64_imm_gen u_imm (.inst (n_inst[g]), .fmt (fmt), .imm (n_imm[g]));
     assign n_imm32[g] = n_imm[g][31:0];
     assign n_link[g] = (wb_sel == WB_PC4);
+    // mv rd, rs: addi rd, rs, 0 or (compressed) add rd, x0, rs. li rd, 0 is one, too
+    assign n_cp2[g]  = n_inst[g][5];
+    assign n_cp[g]   = n_inst[g][14:12] == 3'd0 && n_inst[g][11:7] != 5'd0 && ((n_inst[g][6:0] == 7'h13 && n_inst[g][31:20] == 12'd0) ||
+                       (n_inst[g][6:0] == 7'h33 && n_inst[g][31:25] == 7'd0 && n_inst[g][19:15] == 5'd0));
+    assign cp_rs[g]  = n_cp2[g] ? n_inst[g][24:20] : n_inst[g][19:15];
+    // Who reads what a slot before copies reads the copy's source at once. (That stays right if they don't
+    // dispatch together: nothing between them writes either register.) From instruction bits only, this stage
+    // is a long one: slot 1 counts as writing what its rd field says, whatever it is
+    if (g == 0) begin : g_x0
+      assign x_rs1[g] = n_inst[g][19:15];
+      assign x_rs2[g] = n_inst[g][24:20];
+    end else begin : g_x1
+      logic [g-1:0] h1, h2, still;
+      for (genvar j = 0; j < g; j++) begin : g_j
+        assign h1[j] = n_cp[j] && n_inst[j][11:7] == n_inst[g][19:15];
+        assign h2[j] = n_cp[j] && n_inst[j][11:7] == n_inst[g][24:20];
+        if (j == g - 1) begin : g_n assign still[j] = 1'b1; end
+        else            begin : g_o assign still[j] = n_inst[1][11:7] != n_inst[0][11:7] && n_inst[1][11:7] != cp_rs[0]; end
+      end
+      always_comb begin
+        x_rs1[g] = n_inst[g][19:15];
+        x_rs2[g] = n_inst[g][24:20];
+        for (int j = 0; j < g; j++) begin
+          if (h1[j] && still[j]) x_rs1[g] = cp_rs[j];
+          if (h2[j] && still[j]) x_rs2[g] = cp_rs[j];
+        end
+      end
+    end
     // Not: what dispatch looks at (fflags, frm, fcsr; menvcfg, senvcfg), satp, and one predicted to jump
     assign n_bg[g]   = n_csr[g] && !n_pt[g] && n_inst[g][31:22] != 10'd0 && n_inst[g][31:20] != 12'h180 &&
                        {n_inst[g][31:30], n_inst[g][27:20]} != 10'h00A;
     assign n_fst[g]  = n_fp[g] || n_fwe[g] || n_fuse[g][1];                // illegal while FS is off
     // Register numbers: x0 where there is none, f registers from 32 on
     assign n_ard[g]  = AW'({n_fwe[g], n_inst[g][11:7]});
-    assign n_rs1[g]  = AW'(n_fuse[g][0] ? {1'b1, n_inst[g][19:15]} : n_u1[g] ? {1'b0, n_inst[g][19:15]} : 6'd0);
-    assign n_rs2[g]  = AW'(n_fuse[g][1] ? {1'b1, n_inst[g][24:20]} : n_u2[g] ? {1'b0, n_inst[g][24:20]} : 6'd0);
+    assign n_rs1[g]  = AW'(n_fuse[g][0] ? {1'b1, n_inst[g][19:15]} : n_u1[g] ? {1'b0, x_rs1[g]} : 6'd0);
+    assign n_rs2[g]  = AW'(n_fuse[g][1] ? {1'b1, n_inst[g][24:20]} : n_u2[g] ? {1'b0, x_rs2[g]} : 6'd0);
     assign n_rs3[g]  = AW'(n_fuse[g][2] ? {1'b1, n_inst[g][31:27]} : 6'd0);
 
     // Both lists in the same order
@@ -382,7 +413,7 @@ module rv64_ooo_core
       n_aluop[g], n_src_a[g],
       n_src_b[g], n_reg_we[g], n_mem_re[g], n_mem_we[g], n_branch[g], n_jal[g], n_jalr[g], n_muldiv[g],
       n_word[g], n_csr[g], n_ecall[g], n_ebreak[g], n_mret[g], n_sret[g], n_wfi[g], n_sfence[g], n_fencei[g],
-      n_amo[g], n_cbo[g], n_fence[g], n_ill[g], n_link[g], n_fst[g], n_frm[g], n_bg[g],
+      n_amo[g], n_cbo[g], n_fence[g], n_ill[g], n_link[g], n_fst[g], n_frm[g], n_bg[g], n_cp[g], n_cp2[g],
       n_fp[g], n_fdiv[g], n_fsqrt[g], n_fdbl[g], n_fwe[g],
       n_fop[g], n_imm32[g], n_ard[g], n_rs1[g], n_rs2[g], n_rs3[g]};
     assign {
@@ -391,7 +422,7 @@ module rv64_ooo_core
       d_aluop[g], d_src_a[g],
       d_src_b[g], d_reg_we[g], d_mem_re[g], d_mem_we[g], d_branch[g], d_jal[g], d_jalr[g], d_muldiv[g],
       d_word[g], d_csr[g], d_ecall[g], d_ebreak[g], d_mret[g], d_sret[g], d_wfi[g], d_sfence[g], d_fencei[g],
-      d_amo[g], d_cbo[g], d_fence[g], d_ill[g], d_link[g], d_fst[g], d_frm[g], d_bg[g],
+      d_amo[g], d_cbo[g], d_fence[g], d_ill[g], d_link[g], d_fst[g], d_frm[g], d_bg[g], d_cp[g], d_cp2[g],
       d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fwe[g],
       d_fop[g], d_imm32[g], d_ard[g], d_rs1[g], d_rs2[g], d_rs3[g]} = q_all[g];
   end
@@ -560,6 +591,8 @@ module rv64_ooo_core
     .rs1      (d_rs1),
     .rs2      (d_rs2),
     .rs3      (d_rs3),
+    .cp       (d_cp),
+    .cp2      (d_cp2),
     .rs1_p    (d_s1),
     .rs2_p    (d_s2),
     .rs3_p    (d_s3),

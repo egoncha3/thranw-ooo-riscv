@@ -265,9 +265,117 @@ MUTATIONS = {
     ),
     "ooo_ren_ck_misses_slot1": (
         "rv64_ooo_rename.sv",
-        "begin ck_rat_n = rat_n[i]; ck_head_n = head_n[i]; end",
-        "begin ck_rat_n = rat_n[i-1]; ck_head_n = head_n[i]; end",
+        "begin ck_rat_n = rat_n[i]; ck_head_n = head_n[i]; ck_rd_n",
+        "begin ck_rat_n = rat_n[i-1]; ck_head_n = head_n[i]; ck_rd_n",
     ),
+    "ooo_copy_source_rewritten": (
+        'rv64_ooo_rename.sv',
+        "if (we && rd[i] == AW'(of)) begin rd_n",
+        "if (1'b0) begin rd_n"),
+    "ooo_copy_source_rewritten_by_the_one_before": (
+        'rv64_ooo_rename.sv',
+        'rs1_p[i] = k1 ? w1 : m1;  ',
+        'rs1_p[i] = m1;  '),
+    "ooo_copy_source_rewritten_by_the_one_before_rs2": (
+        'rv64_ooo_rename.sv',
+        'rs2_p[i] = k2 ? w2 : m2;  ',
+        'rs2_p[i] = m2;  '),
+    "ooo_copy_root_when_source_is_new": (
+        'rv64_ooo_rename.sv',
+        '((d1 || k1) ? a1',
+        '((k1) ? a1'),
+    "ooo_copy_root_when_source_was_rewritten": (
+        'rv64_ooo_rename.sv',
+        '((d1 || k1) ? a1',
+        '((d1) ? a1'),
+    "ooo_copy_root_when_source_is_new_rs2": (
+        'rv64_ooo_rename.sv',
+        '((d2 || k2) ? a2',
+        '((k2) ? a2'),
+    "ooo_copy_root_when_source_was_rewritten_rs2": (
+        'rv64_ooo_rename.sv',
+        '((d2 || k2) ? a2',
+        '((d2) ? a2'),
+    "ooo_copy_back_into_its_source": (
+        'rv64_ooo_rename.sv',
+        'assign bk    = !cp[i] || os == ad[4:0];',
+        'assign bk    = !cp[i];'),
+    "ooo_copy_never": (
+        'rv64_ooo_rename.sv',
+        'assign bk    = !cp[i] || os == ad[4:0];',
+        "assign bk    = 1'b1;"),
+    "ooo_copy_wrong_operand": (
+        'rv64_ooo_rename.sv',
+        'assign cu[i] = bk ? got[i] : cp2[i] ? rs2_p[i] : rs1_p[i];',
+        'assign cu[i] = bk ? got[i] : rs1_p[i];'),
+    "ooo_copy_not_restored": (
+        'rv64_ooo_rename.sv',
+        'rd_q <= ck_rd[rs_id];',
+        'rd_q <= rd_q;'),
+    "ooo_copy_source_not_restored": (
+        'rv64_ooo_rename.sv',
+        'of_q <= ck_of[rs_id];',
+        'of_q <= of_q;'),
+    "ooo_copy_checkpoint_of_slot0": (
+        'rv64_ooo_rename.sv',
+        'ck_rd_n = rd_n[i]; ck_of_n = of_n[i];',
+        'ck_rd_n = rd_n[i-1]; ck_of_n = of_n[i-1];'),
+    "ooo_copy_checkpoint_too_new": (
+        'rv64_ooo_rename.sv',
+        '    ck_rd_n   = rd_n[0];\n    ck_of_n   = of_n[0];',
+        '    ck_rd_n   = rd_n[1];\n    ck_of_n   = of_n[1];'),
+    "ooo_copy_kept_by_a_flush": (
+        'rv64_ooo_rename.sv',
+        "          of_q[i] <= 5'(i);\n        end\n",
+        '          of_q[i] <= of_q[i];\n        end\n'),
+    "ooo_copy_map_kept_by_a_flush": (
+        'rv64_ooo_rename.sv',
+        'rd_q[i] <= arat[i];',
+        'rd_q[i] <= rd_q[i];'),
+    "ooo_copy_not_dispatched": (
+        'rv64_ooo_rename.sv',
+        '      assign we = fire[i] && rd_we[i];\n      always_comb begin\n        rd_n',
+        '      assign we = rd_we[i];\n      always_comb begin\n        rd_n'),
+    "ooo_copy_any_addi": (
+        'rv64_ooo_core.sv',
+        "n_inst[g][6:0] == 7'h13 && n_inst[g][31:20] == 12'd0",
+        "n_inst[g][6:0] == 7'h13 && n_inst[g][31:21] == 11'd0"),
+    "ooo_copy_any_operation": (
+        'rv64_ooo_core.sv',
+        "n_cp[g]   = n_inst[g][14:12] == 3'd0 &&",
+        "n_cp[g]   = !n_inst[g][14] &&"),
+    "ooo_copy_sub_too": (
+        'rv64_ooo_core.sv',
+        "n_inst[g][31:25] == 7'd0 && n_inst[g][19:15] == 5'd0)",
+        "n_inst[g][29:25] == 5'd0 && n_inst[g][19:15] == 5'd0)"),
+    "ooo_copy_add_too": (
+        'rv64_ooo_core.sv',
+        "n_inst[g][31:25] == 7'd0 && n_inst[g][19:15] == 5'd0)",
+        "n_inst[g][31:25] == 7'd0 && n_inst[g][19:16] == 4'd0)"),
+    "ooo_copy_into_x0": (
+        'rv64_ooo_core.sv',
+        " && n_inst[g][11:7] != 5'd0 && (",
+        ' && ('),
+    "ooo_copy_decode_copy_rewritten": (
+        'rv64_ooo_core.sv',
+        'assign still[j] = n_inst[1][11:7] != n_inst[0][11:7] && ',
+        'assign still[j] = '),
+    "ooo_copy_decode_source_rewritten": (
+        'rv64_ooo_core.sv',
+        ' && n_inst[1][11:7] != cp_rs[0]; end',
+        '; end'),
+    "ooo_copy_decode_not_a_copy": (
+        'rv64_ooo_core.sv',
+        'assign h1[j] = n_cp[j] && ',
+        'assign h1[j] = '),
+    "ooo_copy_decode_not_a_copy_rs2": (
+        'rv64_ooo_core.sv',
+        'assign h2[j] = n_cp[j] && ',
+        'assign h2[j] = '),
+    "ooo_copy_decode_never": (
+        'rv64_ooo_core.sv',
+        'if (h1[j] && still[j])',
+        "if (1'b0)"),
     "ooo_ren_commit_order": (
         "rv64_ooo_rename.sv",
         "    for (int k = 0; k < W; k++)\n      for (int i = 0; i < NA; i++) if (c_we[k]",

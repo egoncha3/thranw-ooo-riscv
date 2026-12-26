@@ -8,6 +8,14 @@
 //     head  .. chead+ROB-1 : free
 // Dispatch takes from head. Commit writes the register that the instruction
 // replaced into slot chead and advances it. Recovery moves head back.
+//
+// Copies (mv, li 0) run like any other instruction and get a register of their own. But whoever reads the copy
+// later takes the source's register instead, and so doesn't wait for the copy, as long as the source hasn't been
+// written again. That is always safe: the source's register is freed when the instruction that replaces it
+// commits, and everyone who reads it by way of the copy is older than that one. Hence no reference counts. For
+// x1..x31 (`rd_q`: the map for readers, `of_q`: whose register that is, its own number if it isn't a copy):
+//     rd_q[r] == rat[of_q[r]]
+// Readers in the copy's own dispatch group take the copy's register: that keeps their path short.
 
 module rv64_ooo_rename #(
   parameter int ROB = 32,                        // reorder buffer entries (power of two)
@@ -29,6 +37,8 @@ module rv64_ooo_rename #(
   input  logic [W-1:0][AW-1:0] rd,
   input  logic [W-1:0][AW-1:0] rs1,
   input  logic [W-1:0][AW-1:0] rs2,
+  input  logic [W-1:0]      cp,                    // copies x[rs1], or with cp2 x[rs2]
+  input  logic [W-1:0]      cp2,
   input  logic [W-1:0][AW-1:0] rs3,                // (fused multiply-add only)
   output logic [W-1:0][PW-1:0] rs1_p,
   output logic [W-1:0][PW-1:0] rs2_p,
@@ -60,7 +70,14 @@ module rv64_ooo_rename #(
   logic [ROB-1:0][PW-1:0] ring;
   logic [RW:0]       head, chead;                 // wrap bit + index
 
+  logic [31:0][PW-1:0]   rd_q;                   // copies: above
+  logic [31:0][4:0]      of_q;
+  logic [W-1:0][32*PW-1:0] rd_n;                 // after each slot
+  logic [W-1:0][32*5-1:0]  of_n;
+
   logic [NA*PW-1:0] ck_rat  [RCK];
+  logic [32*PW-1:0] ck_rd   [RCK];
+  logic [32*5-1:0]  ck_of   [RCK];
   logic [RW:0]       ck_head [RCK];
 
 
@@ -70,7 +87,13 @@ module rv64_ooo_rename #(
   localparam int EW = 1 << $clog2(PW);
   logic [NA-1:0][EW-1:0]  rat_r;
   logic [ROB-1:0][EW-1:0] ring_r;
+  logic [NA-1:0][EW-1:0]  rd_r;                  // (f registers: as in `rat`)
+  logic [NA-1:0][7:0]     of_r;
   for (genvar i = 0; i < NA; i++)  begin : g_rat  assign rat_r[i]  = EW'(rat[i]);  end
+  for (genvar i = 0; i < NA; i++)  begin : g_rdr
+    if (i < 32) begin : g_x assign rd_r[i] = EW'(rd_q[i]);  assign of_r[i] = 8'(of_q[i]); end
+    else        begin : g_f assign rd_r[i] = EW'(rat[i]);   assign of_r[i] = 8'(i); end
+  end
   for (genvar i = 0; i < ROB; i++) begin : g_ring assign ring_r[i] = EW'(ring[i]); end
 
   // New registers: slot i takes the one behind those of the slots before it
@@ -89,21 +112,33 @@ module rv64_ooo_rename #(
   end
 
   // Sources and the replaced register: from the map, unless a slot before writes them. The
-  // last one of those counts
+  // last one of those counts. If one writes what a source is a copy of, it is read from its own register
+  logic [W-1:0][PW-1:0] cu;                      // a copy's: what its readers take
+  logic [W-1:0][4:0]    co;                      // ... whose that is
   for (genvar i = 0; i < W; i++) begin : g_src
     logic [AW-1:0] a1, a2, a3, ad;
-    logic [PW-1:0] m1, m2, m3, md;
-    logic          d1, d2, d3;
+    logic [PW-1:0] m1, m2, m3, md, w1, w2;
+    logic [AW-1:0] o1, o2;
+    logic          d1, d2, d3, k1, k2;
     assign a1 = rs1[i];
     assign a2 = rs2[i];
     assign a3 = rs3[i];
     assign ad = rd[i];
-    assign m1 = PW'(rat_r[a1]);
-    assign m2 = PW'(rat_r[a2]);
+    assign m1 = PW'(rd_r[a1]);
+    assign m2 = PW'(rd_r[a2]);
+    assign w1 = PW'(rat_r[a1]);
+    assign w2 = PW'(rat_r[a2]);
+    assign o1 = AW'(of_r[a1]);
+    assign o2 = AW'(of_r[a2]);
     assign m3 = PW'(rat_r[a3]);
     assign md = PW'(rat_r[ad]);
     always_comb begin
-      rs1_p[i] = m1;  rs2_p[i] = m2;  rs3_p[i] = m3;  old_p[i] = md;
+      k1 = 1'b0;      k2 = 1'b0;
+      for (int j = 0; j < i; j++) begin
+        if (rd_we[j] && rd[j] == o1) k1 = 1'b1;
+        if (rd_we[j] && rd[j] == o2) k2 = 1'b1;
+      end
+      rs1_p[i] = k1 ? w1 : m1;  rs2_p[i] = k2 ? w2 : m2;  rs3_p[i] = m3;  old_p[i] = md;
       d1 = 1'b0;      d2 = 1'b0;      d3 = 1'b0;
       for (int j = 0; j < i; j++) begin
         if (rd_we[j] && rd[j] == a1) begin rs1_p[i] = got[j]; d1 = 1'b1; end
@@ -113,6 +148,14 @@ module rv64_ooo_rename #(
       end
     end
     assign src_dep[i] = {d3, d2, d1};
+
+    // A copy of a copy is one of the first source. But if that is what it writes, it isn't a copy any more
+    logic [4:0] os;
+    logic       bk;
+    assign os    = cp2[i] ? ((d2 || k2) ? a2[4:0] : o2[4:0]) : ((d1 || k1) ? a1[4:0] : o1[4:0]);
+    assign bk    = !cp[i] || os == ad[4:0];
+    assign cu[i] = bk ? got[i] : cp2[i] ? rs2_p[i] : rs1_p[i];
+    assign co[i] = bk ? ad[4:0] : os;
   end
 
   // ------------------------------------------------------------ next state
@@ -122,6 +165,20 @@ module rv64_ooo_rename #(
       if (i == 0) begin : g_f assign was = rat[r]; end
       else        begin : g_l assign was = rat_n[i-1][PW*r +: PW]; end
       assign rat_n[i][PW*r +: PW] = (fire[i] && rd_we[i] && rd[i] == AW'(r)) ? got[i] : was;
+    end
+    for (genvar r = 0; r < 32; r++) begin : g_c
+      logic [PW-1:0] mp, own;
+      logic [4:0]    of;
+      logic          we;
+      if (i == 0) begin : g_f assign mp = rd_q[r];              assign of = of_q[r];            assign own = rat[r]; end
+      else        begin : g_l assign mp = rd_n[i-1][PW*r +: PW]; assign of = of_n[i-1][5*r +: 5]; assign own = rat_n[i-1][PW*r +: PW]; end
+      assign we = fire[i] && rd_we[i];
+      always_comb begin
+        rd_n[i][PW*r +: PW] = mp;
+        of_n[i][5*r +: 5]   = of;
+        if (we && rd[i] == AW'(of)) begin rd_n[i][PW*r +: PW] = own;   of_n[i][5*r +: 5] = 5'(r); end
+        if (we && rd[i] == AW'(r))  begin rd_n[i][PW*r +: PW] = cu[i]; of_n[i][5*r +: 5] = co[i]; end
+      end
     end
     if (i == 0) begin : g_h0 assign head_n[i] = head        + (RW+1)'(fire[i] && rd_we[i]); end
     else        begin : g_h1 assign head_n[i] = head_n[i-1] + (RW+1)'(fire[i] && rd_we[i]); end
@@ -147,6 +204,10 @@ module rv64_ooo_rename #(
         arat[i] <= PW'(i);
       end
       for (int i = 0; i < ROB; i++) ring[i] <= PW'(i + NA);
+      for (int i = 0; i < 32; i++) begin
+        rd_q[i] <= PW'(i);
+        of_q[i] <= 5'(i);
+      end
       head  <= '0;
       chead <= '0;
     end else begin
@@ -157,12 +218,20 @@ module rv64_ooo_rename #(
 
       if (flush) begin                           // (no commit in the same cycle)
         rat  <= arat;
+        for (int i = 0; i < 32; i++) begin
+          rd_q[i] <= arat[i];
+          of_q[i] <= 5'(i);
+        end
         head <= chead;
       end else if (restore) begin
         rat  <= ck_rat[rs_id];
+        rd_q <= ck_rd[rs_id];
+        of_q <= ck_of[rs_id];
         head <= ck_head[rs_id];
       end else begin
         rat  <= rat_n[W-1];
+        rd_q <= rd_n[W-1];
+        of_q <= of_n[W-1];
         head <= head_n[W-1];
       end
     end
@@ -170,16 +239,22 @@ module rv64_ooo_rename #(
 
   logic [NA*PW-1:0] ck_rat_n;
   logic [RW:0]      ck_head_n;
+  logic [32*PW-1:0] ck_rd_n;
+  logic [32*5-1:0]  ck_of_n;
   always_comb begin
     ck_rat_n  = rat_n[0];
     ck_head_n = head_n[0];
+    ck_rd_n   = rd_n[0];
+    ck_of_n   = of_n[0];
     for (int i = 1; i < W; i++)
-      if (ck_slot == WW'(i)) begin ck_rat_n = rat_n[i]; ck_head_n = head_n[i]; end
+      if (ck_slot == WW'(i)) begin ck_rat_n = rat_n[i]; ck_head_n = head_n[i]; ck_rd_n = rd_n[i]; ck_of_n = of_n[i]; end
   end
   always_ff @(posedge clk) begin                 // guarded by the user's valid bits
     if (ck_save) begin
       ck_rat[ck_id]  <= ck_rat_n;
       ck_head[ck_id] <= ck_head_n;
+      ck_rd[ck_id]   <= ck_rd_n;
+      ck_of[ck_id]   <= ck_of_n;
     end
   end
 

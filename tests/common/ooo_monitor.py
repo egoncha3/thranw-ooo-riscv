@@ -42,6 +42,9 @@ EVENTS = [
     "line that isn't read", "line that isn't read, no free MSHR", "line that isn't read replaces a dirty one",
     "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
     "load in a new line that isn't all written",
+    "copy", "copy of x0", "copy of a copy", "copy back into its source", "copy, its source written behind it in the group",
+    "read by way of a copy", "copy read in its group", "copy's source written in the same group",
+    "squash brings back a copy", "squash takes back a copy", "flush forgets copies",
     "atomic waits for the stores before a FENCE", "atomic's line asked for ahead", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
     "special access", "special access waits for a page walk", "flush waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
@@ -104,6 +107,7 @@ async def monitor(dut, seen: Counter) -> None:
     rat = list(range(n_arch))
     expect_bp = None
     new_line = None
+    after_kill, was = False, []
     idle = 0                           # cycles that an atomic waits without a reason
     fenced = 0                         # committed stores in the queue from before the last FENCE
     off_ram = False                    # fetch has stopped at an address that isn't RAM
@@ -120,6 +124,9 @@ async def monitor(dut, seen: Counter) -> None:
         # ---------------------------------------------------- check the state
         assert fields(i(rn.arat), pw, n_arch) == arat, "architectural rename table"
         assert fields(i(rn.rat), pw, n_arch) == rat, "rename table"
+        cp_rd, cp_of = fields(i(rn.rd_q), pw, 32), fields(i(rn.of_q), 5, 32)
+        assert cp_rd == [rat[o] for o in cp_of] and cp_of[0] == 0, "map of the copies"
+        copies = [r for r in range(32) if cp_of[r] != r]
         ring, head = fields(i(rn.ring), pw, n_rob), i(rn.head)
         free = n_rob - (head - i(rn.chead)) % (2 * n_rob)
         assert free >= n_rob - len(rob), "registers run out before the ROB does (dispatch counts on it)"
@@ -429,6 +436,13 @@ async def monitor(dut, seen: Counter) -> None:
                 if e[1]:
                     assert arat[e[2]] == e[4], "previous register of a commit"
                     arat[e[2]] = e[3]
+        seen["flush forgets copies"] += flush and copies != []
+        if kill:
+            was = copies
+        elif after_kill:
+            seen["squash brings back a copy"] += any(r not in was for r in copies)
+            seen["squash takes back a copy"] += any(r not in copies for r in was)
+        after_kill = kill
         if flush:
             assert not commit
             rob.clear()
@@ -445,9 +459,33 @@ async def monitor(dut, seen: Counter) -> None:
             rds, news, olds = (fields(i(h), w, n_w) for h, w in ((c.d_ard, 6 if n_arch == 64 else 5), (c.d_new, pw), (c.d_old, pw)))
             we, st, cf, sy = i(c.d_rdwe), i(c.d_st), i(c.d_cf), i(c.d_sys)
             tail = i(c.rob_tail)
+            cps, cp2, co = i(c.d_cp), i(c.d_cp2), fields(i(rn.co), 5, n_w)
+            s1, s2 = (fields(i(h), 6 if n_arch == 64 else 5, n_w) for h in (c.d_rs1, c.d_rs2))
+            k1, k2 = (sum(i(rn.g_src[s].k1 if k == 1 else rn.g_src[s].k2) << s for s in range(n_w)) for k in (1, 2))
+            p1, p2 = fields(i(c.d_s1), pw, n_w), fields(i(c.d_s2), pw, n_w)
+            wrote = {}                     # registers that slots before write: do they copy?
+            for s in range(n_w):
+                if fire >> s & 1:
+                    for r, k in ((s1[s], k1), (s2[s], k2)):
+                        if r and r < 32:
+                            seen["read by way of a copy"] += r in copies and r not in wrote and not k >> s & 1
+                            seen["copy's source written in the same group"] += r in copies and r not in wrote and k >> s & 1
+                            seen["copy read in its group"] += wrote.get(r, False)
+                    if cps >> s & 1:
+                        r = s2[s] if cp2 >> s & 1 else s1[s]
+                        seen["copy"] += 1
+                        seen["copy of x0"] += co[s] == 0
+                        seen["copy of a copy"] += co[s] not in (r, rds[s])
+                        seen["copy back into its source"] += co[s] == rds[s]
+                        seen["copy, its source written behind it in the group"] += any(
+                            fire >> t & 1 and we >> t & 1 and rds[t] == co[s] != rds[s] for t in range(s + 1, n_w))
+                    if we >> s & 1:
+                        wrote[rds[s]] = cps >> s & 1
             for s in range(n_w):
                 if fire >> s & 1:
                     w = we >> s & 1
+                    for r, p in ((s1[s], p1[s]), (s2[s], p2[s])):          # (else it may be freed before it is read)
+                        assert p == rat[r] or (r < 32 and p in rat), "source register that isn't mapped any more"
                     rob.append([(tail + s) % n_rob, w, rds[s], news[s], olds[s], (st >> s & 1),
                                 cf >> s & 1, False, cycle])
                     if w:

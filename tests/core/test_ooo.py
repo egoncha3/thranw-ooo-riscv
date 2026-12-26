@@ -3,6 +3,7 @@ that isn't about in-order timing runs on it too."""
 
 from __future__ import annotations
 
+import random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -474,6 +475,64 @@ def test_ooo_csr_mprv():
 """
     seen = check_vs_iss("csr_mprv", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), bp_check=True)["ooo_seen"]
     assert 3 <= seen["CSR write squashes what is behind it"] <= 4, dict(seen)
+
+
+def _copies(seed: int, n: int) -> str:
+    """Few registers, many copies: of copies, back into their source, of x0, of loads that miss, of what a divide
+    is still working on. Their sources written again at once, wrong paths, exceptions, copies as addresses."""
+    rng = random.Random(seed)
+    regs = [f"x{r}" for r in (5, 6, 7, 8, 9, 10)]
+    body, k = "        li   x20, 0x7f8\n        li   x1, 0x4321\n" + "".join(f"        li   {r}, {rng.getrandbits(31)}\n" for r in regs), 0
+    long = ".option push\n        .option norvc\n        addi {0}, {1}, 0\n        .option pop"     # (else it becomes c.mv, which is add rd, x0, rs)
+    copy = lambda: rng.choice(["mv   {0}, {1}", long, long, "li   {0}, 0"])  # noqa: E731
+    for _ in range(n):
+        a, b, c = rng.choice(regs), rng.choice(regs), rng.choice(regs)
+        kind = rng.choices(["copy", "swap", "alu", "load", "store", "div", "branch", "trap", "nearly", "jump"], [50, 6, 40, 8, 5, 3, 10, 1, 12, 5])[0]
+        if kind == "copy":
+            body += "        " + copy().format(a, b) + "\n"
+        elif kind == "swap":
+            body += f"        mv   x11, {a}\n        mv   {a}, {b}\n        mv   {b}, x11\n"
+        elif kind == "alu":
+            body += f"        {rng.choice(['add ', 'sub ', 'xor ', 'addw', 'sltu', 'mul '])} {a}, {b}, {c}\n" if rng.random() < .5 else f"        addi {a}, {b}, {rng.randint(-9, 9)}\n"
+        elif kind in ("load", "store"):                    # the address by way of a copy
+            body += f"        and  x12, {b}, x20\n        add  x12, x12, x19\n        mv   x13, x12\n        {'ld  ' if kind == 'load' else 'sd  '} {a}, 0(x13)\n"
+        elif kind == "div":
+            body += f"        divu {a}, {b}, {c}\n"
+        elif kind == "nearly":                             # looks like a copy, or is one into x0
+            body += "        " + rng.choice([f"neg  {a}, {b}", f"snez {a}, {b}", f"addi {a}, {b}, 1", f"add  {a}, x1, {b}", f"addiw {a}, {b}, 0",
+                                             long.format("x0", b) + f"\n        add  {a}, x0, {c}\n        sub  {a}, {a}, x0"]) + "\n"
+        elif kind == "jump":                               # writes what was a copy; its target isn't known the first time
+            k += 1
+            body += f"        la   x11, {k}f\n        mv   {a}, {b}\n        jalr {a}, 0(x11)\n        mv   {b}, {a}\n        mv   {c}, {b}\n{k}:      xor  {c}, {c}, {a}\n"
+        elif kind == "branch":                             # copies on both paths
+            k += 1
+            body += f"        {rng.choice(['blt ', 'bltu', 'bge ', 'beq '])} {a}, {b}, {k}f\n" + "".join(
+                "        " + (copy() if rng.random() < .6 else "addi {0}, {1}, 3").format(rng.choice(regs), rng.choice(regs)) + "\n"
+                for _ in range(rng.randint(1, 5))) + f"{k}:\n"
+        else:
+            body += "        lw   x14, 1(x31)\n"
+    return body
+
+
+COPY_EVENTS = [e for e in EVENTS if "copy" in e or "copies" in e]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_ooo_copies(seed):
+    seen = check_vs_iss(f"copies_{seed}", programs.wrap(_copies(seed, 900)), bp_check=True,
+                        mem_minlat=(0, 6, 25)[seed % 3], mem_maxlat=3)["ooo_seen"]
+    missing = [e for e in COPY_EVENTS if not seen[e]]
+    assert not missing and len(COPY_EVENTS) == 11, missing
+
+
+def test_ooo_copy_timing():
+    """Who reads a copy doesn't wait for it: 900 additions one behind the other, with and without copies between
+    them. The reader dispatches behind the copy, or is decoded and dispatched together with it."""
+    add, mv, work = "        addi x5, x6, 3\n", "        mv   x6, x5\n", "        xor  x7, x8, x9\n"
+    t = {n: check_vs_iss(f"copy_timing_{n}", programs.wrap("        li   x20, 3\n        .balign 16\n1:\n" + b * 300 +
+                                                          "        addi x20, x20, -1\n        bnez x20, 1b\n"))["cycles"]
+         for n, b in (("behind", add + mv + work), ("beside", mv + add + work), ("plain", add.replace("x5", "x6") + work + work))}
+    assert t["behind"] < t["plain"] + 60 and t["beside"] < t["plain"] + 60, t
 
 
 @pytest.mark.parametrize("op", ["amoadd", "sc"])
