@@ -14,6 +14,12 @@
 // each byte wins, whatever the D$ returns for the rest. A waiting load keeps
 // the bytes it found, so later stores can't change them.
 //
+// Two SD in the same 16 bytes of offset may come at once (m1_st2), into two entries.
+//
+// Whole lines: four doublewords in ascending order that fill a line are marked
+// (sb_line), and the D$ takes the line without reading it from memory. While
+// such a run is still growing, its first store waits a few cycles for the rest.
+//
 // Atomics, uncached accesses and FENCE.I run alone: they wait in M2 until
 // the store buffer and the LMQ are empty, and hold the pipe until done. So
 // device accesses stay in program order with all earlier memory accesses.

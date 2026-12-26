@@ -16,8 +16,10 @@
 //
 // Dual issue (asymmetric):
 //   lane 0 : every instruction
-//   lane 1 : ALU only (OP, OP-IMM, OP-32, OP-IMM-32, LUI, AUIPC), always the
-//            younger of a pair
+//   lane 1 : always the younger of a pair. ALU work (OP, OP-IMM, OP-32, OP-IMM-32,
+//            LUI, AUIPC), and beside an instruction that leaves them free: a load
+//            or store (the memory pipe), a branch or jump (the branch unit), and
+//            an SD beside its neighbour SD
 // ID issues the two oldest queued instructions together when the second is
 // lane-1 capable, does not read the first's result, and neither needs a
 // load-use stall; otherwise it issues one.
@@ -36,16 +38,17 @@
 // * EX is the commit point. Lane 0 detects all exceptions and takes
 //   interrupts; a lane-0 redirect (trap, interrupt, MRET, FENCE.I,
 //   mispredict) squashes lane 1, which is younger, so traps stay precise.
+//   A load or store in lane 1 that fails leaves lane 0 alone (it commits).
 // * F and D (FPU = 1): lane 0, in rv64_fpipe. An FP instruction commits in EX and
 //   its result comes later; ID holds what needs it. FP loads and stores use the
 //   memory pipe. CSR instructions wait in ID until no FP flags can come any more.
-// * D$ (write-back, non-blocking) on lane 0. A load that misses leaves the pipe
+// * D$ (write-back, non-blocking), one access per cycle (or two SD). A load that misses leaves the pipe
 //   and writes its register later; only an instruction that needs that register
 //   waits. Stores wait in a small buffer. Uncached accesses (CLINT, MMIO) and
 //   atomics hold M2, M1, EX and ID until they are done.
 // * FENCE.I: redirects to pc+4 from EX, blocks fetch, cleans the D$ in M2,
 //   then invalidates the I$.
-// * Sv39: an 8-entry I-TLB in IF and an 8-entry D-TLB in EX (on its own
+// * Sv39: an 8-entry I-TLB in IF and a 16-entry D-TLB in EX (on its own
 //   address adder), so the caches only see physical addresses and page
 //   faults are taken at the commit point like any other exception. An
 //   instruction that raises an exception or misses in the D-TLB is dropped

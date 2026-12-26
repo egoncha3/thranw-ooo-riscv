@@ -82,7 +82,7 @@ def test_timing_pairs():
 
 # x20: an address that is good or bad, x9: a branch's condition; every pair in both alignments (one or no NOP before it)
 FIRST = {"alu": "addi x4, x4, 3", "lui": "lui  x4, 5", "branch": "beq  x9, x0, 8f", "jal": "jal  x5, 9f\n9:", "load": "lw   x6, 0(x8)", "store": "sw   x4, 4(x8)",
-         "mul": "mul  x6, x4, x11", "div": "divu x6, x4, x11"}
+         "alu, same rd": "addi x7, x4, 5", "jal, same rd": "jal  x7, 9f\n9:", "mul": "mul  x6, x4, x11", "div": "divu x6, x4, x11"}
 SECOND = {"load": "lw   x7, 0(x20)", "store": "sw   x4, 8(x20)", "loadb": "lb   x7, 3(x20)", "branch": "bne  x9, x0, 8f", "jal": "jal  x1, 7f\n7:", "jump": "j    8f",
           "jalr": "jalr x1, 0(x12)"}
 
@@ -225,3 +225,52 @@ def test_second_lane_illegal():
         body += f"        jal  x0, 8f\n        .word {e}\n8:      addi x13, x13, 5\n        nop\n"      # (behind a jump: must not trap)
     body += "        addi x21, x21, -1\n        bnez x21, 1b\n        .option pop\n"
     check_vs_iss("io_second_lane_illegal", programs.wrap(body), min_traps=3 * len(enc))
+
+
+@pytest.mark.parametrize("mode", ["bare", "paged"])
+def test_second_lane_stale_prediction(mode):
+    """One of a pair was a jump until it got patched, and is still predicted to be one. The load or store beside it, or in its
+    place, is good, misaligned or needs a page walk; the branch is taken or not."""
+    pairs = [("addi x4, x4, 3", "lw   x7, 0(x20)"), ("beq  x9, x0, 8f", "lw   x7, 0(x20)"), ("jal  x3, 9f\n9:", "sw   x4, 0(x20)"), ("addi x4, x4, 3", "bne  x9, x0, 8f"),
+             ("lw   x7, 0(x20)", "beq  x9, x0, 8f"), ("sw   x4, 0(x20)", "jal  x3, 9f\n9:"), ("divu x7, x4, x21", "bne  x9, x0, 8f"), ("sd   x4, 0(x20)", "sd   x21, 8(x20)"),
+             ("lw   x7, 0(x20)", "addi x4, x4, 3")]
+    body = "        li   x4, 77\n        li   x7, 5\n        .balign 8\n        .option push\n        .option norvc\n        li   x8, 0x0100006f         # jal x0, .+16\n"
+    for a, b in pairs:
+        for place in (0, 4):
+            body += f"""
+        la   x5, 4f + {place}
+        lw   x22, 0(x5)
+        li   x21, 8
+1:      li   x20, 0
+        add  x20, x20, x19
+        sw   x8, 0(x5)
+        fence.i
+        jal  x15, 4f                 # trains the predictor
+        jal  x15, 4f
+        sw   x22, 0(x5)
+        fence.i
+        andi x9, x21, 1
+        srli x20, x21, 1
+        andi x20, x20, 1             # misaligned half of the times
+        add  x20, x20, x19
+        {'sfence.vma' if mode == 'paged' else 'nop'}
+        jal  x15, 4f
+        addi x21, x21, -1
+        bnez x21, 1b
+        j    7f
+        .balign 64
+4:      {a}
+        {b}
+        addi x13, x13, 1
+        addi x13, x13, 2
+        addi x13, x13, 4
+        addi x13, x13, 8
+8:      slli x13, x13, 1
+        add  x13, x13, x7
+        add  x13, x13, x4
+        jr   x15
+        .balign 64
+7:"""
+    body += "        .option pop\n"
+    res = check_vs_iss(f"io_stale_{mode}", programs.wrap(body, paged={"mode": "S", "pages": "4k"} if mode == "paged" else None), min_traps=20, mem_maxlat=0)
+    assert res["mispredicts"] >= 100, res["mispredicts"]
