@@ -359,7 +359,7 @@ module rv64_fetch
     .clk         (clk),
     .rst_n       (rst_n),
     .if_pc       (pc),
-    .nx_valid    (nx_valid),
+    .nx_valid    (nx_en[3:1]),
     .nx_pc       (nx_pc),
     .nx_group    (!pend),
     .alloc       (push),
@@ -410,10 +410,12 @@ module rv64_fetch
   assign spec_link  = {pc[63:BO], bp_off, 1'b0} + (bp_c ? 64'd2 : 64'd4);
 
   // Where the next group starts. The predictor reads its tables with this address
-  logic        nx_valid;
+  (* keep = "true" *) logic [3:0] nx_en;         // there is one now. A gate for each group of registers: known late, wanted all over
   logic [63:0] nx_pc, pc_seq;
   assign pc_seq   = {pc[63:BO] + 1'b1, BO'(0)};
-  assign nx_valid = redirect || (push && !fpush);
+  for (genvar i = 0; i < 4; i++) begin : g_nxen
+    assign nx_en[i] = redirect || (push && !fpush);
+  end
   assign nx_pc    = redirect             ? redirect_pc :
                     pend                 ? pend_tgt :
                     (taken && !straddle) ? bp_target : pc_seq;
@@ -614,7 +616,7 @@ module rv64_fetch
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)        pc <= RESET_PC;
-    else if (nx_valid) pc <= nx_pc;
+    else if (nx_en[0]) pc <= nx_pc;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin

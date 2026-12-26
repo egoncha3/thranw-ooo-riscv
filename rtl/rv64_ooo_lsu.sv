@@ -128,8 +128,8 @@ module rv64_ooo_lsu
   output logic          iq_b_done,
   output logic          iq_b_retry,              // not an ordinary one: to the first port
   output logic [IXW-1:0] iq_b_ix,
-  output logic          bs_done,                 // finished: the data was there already
-  output logic [RW-1:0] bs_rob,
+  output logic [1:0]    vs_done,                 // stores finished: address (a cycle ago) and data are there
+  output logic [1:0][RW-1:0] vs_rob,
 
   // Answers to the issue queue
   input  logic          old_v,
@@ -246,8 +246,6 @@ module rv64_ooo_lsu
   logic [SW:0]   a_sq;
   logic          a_kill, a_leave;
   logic [63:0]   op1, op2, va;
-  logic [RW-1:0]    a_age;
-  assign a_age  = a_rob - rob_head;
   assign a_old  = old_v && (old_rob == a_rob);
   assign a_kill = a_sq_k[rp];
   assign va     = op1 + a_imm;
@@ -331,7 +329,7 @@ module rv64_ooo_lsu
   assign iq_ag_done  = exc_v || a_go_st || (sp_busy && sp_done) || a_go_fn;
   assign iq_ag_retry = a_retry;
   assign iq_ag_ix    = a_ix;
-  assign ag_done = exc_v || (a_go_st && sq_dv[ax]) || a_go_fn ||
+  assign ag_done = exc_v || a_go_fn ||
                    (sp_busy && sp_done && a_we && !a_amo);
   assign ag_rob  = a_rob;
 
@@ -410,7 +408,7 @@ module rv64_ooo_lsu
   // queue after a cycle and then through the first AGU: faults, walks and devices start in one place only.
   // Its TLB is a copy: the contents depend on fills and flushes alone.
   logic           b_v, b_ok, b_go, b_mis, b_canon;
-  logic [RW-1:0]  b_rob, b_age;
+  logic [RW-1:0]  b_rob;
   logic [63:0]    b_op1, b_imm, b_va, b_base;
   logic [W+3:0]   b_o1;
   logic [IXW-1:0] b_ix;
@@ -422,7 +420,6 @@ module rv64_ooo_lsu
   logic [7:0]     b_be;
   logic           bt_hit, bt_r, bt_w, bt_x, bt_u, bt_d, bt_nc, b_perm;
   logic [19:0]    bt_ppn;
-  assign b_age  = b_rob - rob_head;
   always_comb begin
     b_base = (b_op1 & {64{b_o1[0]}}) | (ld_val & {64{b_o1[1]}});
     for (int w = 0; w < W + 2; w++) b_base = b_base | (wr[w] & {64{b_o1[2+w]}});
@@ -468,8 +465,6 @@ module rv64_ooo_lsu
   assign iq_b_done  = b_go;
   assign iq_b_retry = b_v && !b_ok;
   assign iq_b_ix    = b_ix;
-  assign bs_done    = b_go && sq_dv[bx];
-  assign bs_rob     = b_rob;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       b_v <= 1'b0;  b_rob <= '0;  b_op1 <= 64'b0;  b_o1 <= '0;  b_ix <= '0;  b_imm <= 64'b0;
@@ -743,7 +738,7 @@ module rv64_ooo_lsu
     for (int w = 0; w < W + 2; w++) sd_op = sd_op | (wr[w] & {64{sd_o[2+w]}});
   end
   assign iq_st_data = sd_v;
-  assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix) || (b_go && bx == sd_ix));
+  assign sd_done = sd_v && sq_av[sd_ix];         // (one whose address comes now is finished in the next cycle: vs_done)
   always_comb begin                              // aligned, so copies in every lane will do
     case (sd_size)
       2'd0:    sd_data = {8{sd_op[7:0]}};
@@ -814,7 +809,7 @@ module rv64_ooo_lsu
     end
   end
   for (genvar g = 0; g < SQ; g++) begin : g_fw
-    assign sq_hit[g] = sq_old[g] && sq_av[g] && sq_same[g] && !sq_nop[g];
+    assign sq_hit[g] = m1_v && sq_old[g] && sq_av[g] && sq_same[g] && !sq_nop[g];
     assign sq_nd[g]  = sq_hit[g] && !sq_dv[g] && ((sq_be[g] & m1_be) != 8'b0);
     rv64_ldfmt u_fmt (.funct3 (m1_f3), .lo (m1_addr[2:0]), .box (m1_box), .data (sq_data[g]), .mask (sq_be[g]),
                       .fdata (sf_data[g]), .fmask (sf_mask[g]));
@@ -865,24 +860,43 @@ module rv64_ooo_lsu
   assign ln_hold = lk_v && !(m1_acc || m1_kill || m1_retry);
 
   // =========================================================== load table
-  // What each load in flight read, and which of them the store in the AGU
-  // proves wrong. The load being looked up in this very cycle counts too: it
-  // hasn't seen this store's address yet. (A load that took all its bytes from
-  // a store in between is run again for nothing; that is rare.)
+  // What each load in flight has read. A store that has got its address looks there in the next cycle, from
+  // registers (vq_*): then the load that was in the lookup stage beside it is in the table as well, and one that
+  // is there now has seen the store. Only with that look the store is finished, so no load behind it commits
+  // before. (A load that took all its bytes from a store in between is run again for nothing; that is rare.)
+  logic [1:0]           vq_v;                    // first and second AGU
+  logic [1:0][RW-1:0]   vq_rob;
+  logic [1:0][28:0]     vq_addr;
+  logic [1:0][7:0]      vq_be;
+  logic [1:0][SW-1:0]   vq_ix;
+  logic [1:0][RW-1:0]   vq_age;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      vq_v <= '0;  vq_rob <= '0;  vq_addr <= '0;  vq_be <= '0;  vq_ix <= '0;
+    end else begin
+      vq_v    <= {b_go, a_go_st};                // (a squashed one does no harm: what it marks is squashed, too)
+      vq_rob  <= {b_rob, a_rob};
+      vq_addr <= {b_pa[31:3], pa[31:3]};
+      vq_be   <= {b_be, a_be};
+      vq_ix   <= {bx, ax};
+    end
+  end
+  for (genvar p = 0; p < 2; p++) begin : g_vq
+    assign vq_age[p]  = vq_rob[p] - rob_head;
+    assign vs_done[p] = vq_v[p] && sq_dv[vq_ix[p]];
+    assign vs_rob[p]  = vq_rob[p];
+  end
   logic [ROB-1:0]       lt_v;
   logic [ROB-1:0][28:0] lt_addr;
   logic [ROB-1:0][7:0]  lt_be;
   for (genvar g = 0; g < ROB; g++) begin : g_viol
     logic [RW-1:0] age;
-    logic          now;
+    logic [1:0]    vh;
     assign age     = RW'(g) - rob_head;
-    assign now     = iq_lk_done && (m1_rob == RW'(g));
-    assign viol[g] = (a_go_st && (age > a_age) &&
-                      ((lt_v[g] && lt_addr[g] == pa[31:3] && (lt_be[g] & a_be) != 8'b0) ||
-                       (now && m1_addr[31:3] == pa[31:3] && (m1_be & a_be) != 8'b0))) ||
-                     (b_go && (age > b_age) &&
-                      ((lt_v[g] && lt_addr[g] == b_pa[31:3] && (lt_be[g] & b_be) != 8'b0) ||
-                       (now && m1_addr[31:3] == b_pa[31:3] && (m1_be & b_be) != 8'b0)));
+    for (genvar p = 0; p < 2; p++) begin : g_p
+      assign vh[p] = vq_v[p] && (age > vq_age[p]) && lt_addr[g] == vq_addr[p] && (lt_be[g] & vq_be[p]) != 8'b0;
+    end
+    assign viol[g] = lt_v[g] && vh != '0;
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -959,8 +973,8 @@ module rv64_ooo_lsu
       end
       if (late_v && late_ok) q_v[late] <= 1'b0;
       for (int i = 0; i < LMQ; i++)
-        if (m1_v && !m1_kill && dc_wait && q_free == LW'(i)) begin
-          q_v[i]    <= 1'b1;
+        if (!q_v[i] && q_free == LW'(i)) begin   // (a free entry may take anything: whether it counts is known late)
+          q_v[i]    <= m1_v && !m1_kill && dc_wait;
           q_got[i]  <= 1'b0;
           q_ptw[i]  <= m1_ptw;
           q_mshr[i] <= dc_mshr;
@@ -993,20 +1007,20 @@ module rv64_ooo_lsu
   assign sp_ld = sp_busy && sp_done && (a_amo || !a_we);
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      m2_v <= 1'b0;  m2_ptw <= 1'b0;  m2_rob <= '0;  m2_d <= '0;  m2_dw <= 64'b0;
+      m2_v <= 1'b0;  m2_ptw <= 1'b0;  m2_rob <= '0;  m2_d <= '0;
     end else if (sp_ld) begin                    // (the lookup stage is empty)
       m2_v  <= 1'b1;   m2_ptw <= 1'b0;   m2_rob <= a_rob;  m2_d <= a_d;
-      m2_dw <= sp_val;
     end else begin
       m2_v   <= m1_v && !m1_kill && lk_hit;
       m2_ptw <= m1_ptw;
       m2_rob <= m1_rob;
       m2_d   <= m1_d;
-      m2_dw  <= merge(dc_val, fw_data, fw_mask);
     end
   end
 
   assign ld_val   = m2_dw;
+  // (one of the two is 0)
+  always_ff @(posedge clk) m2_dw <= dc_val | (sp_val & {64{sp_ld}});
   assign late_val = q_data[late];
 
   // Write-back: a hit, else a late load. PTE reads go to the walker instead.
@@ -1171,6 +1185,8 @@ module rv64_ooo_lsu
     /* verilator lint_on PINCONNECTEMPTY */
     .ld_f3      (m1_f3),
     .ld_box     (m1_box),
+    .ld_fw      (fw_data),
+    .ld_fwm     (fw_mask),
     .ld_val     (dc_val),
     .ld_wait    (dc_wait0),
     .ld_mshr    (dc_mshr),

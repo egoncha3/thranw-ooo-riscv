@@ -330,13 +330,14 @@ module rv64_ooo_core
   logic [W-1:0]       n_bg, d_bg;                  // CSR instruction that others may run behind
   /* verilator lint_on UNUSEDSIGNAL */
   logic [W-1:0][2:0]  n_fuse;
-  logic [W-1:0][31:0] n_imm32, d_imm32;
+  logic [W-1:0][31:0] d_imm32;
+  logic [W-1:0][2:0]  n_fmt, d_fmt;                // the immediate's format: made after the register, there is time
   logic [W-1:0][AW-1:0] n_ard, n_rs1, n_rs2, n_rs3, d_ard, d_rs1, d_rs2, d_rs3;      // x and f registers
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [W-1:0][63:0] n_imm;                       // (sign-extended again on use)
+  logic [W-1:0][63:0] d_imm;                       // (sign-extended again on use)
   /* verilator lint_on UNUSEDSIGNAL */
 
-  localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 25 + 5 + 5 + 32 + 4 * AW;
+  localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 25 + 5 + 5 + 3 + 4 * AW;
   logic [W-1:0]         q_valid, q_c, q_pt, q_pthi, q_after, q_refetch, fire, room;
   logic [W-1:0][1:0]    q_fault;
   logic [W-1:0][63:0]   q_pc, q_ptgt;
@@ -345,7 +346,6 @@ module rv64_ooo_core
   logic [W-1:0][CK_IW-1:0] q_ck;
   logic [W-1:0][DW-1:0] n_all, q_all;
   for (genvar g = 0; g < W; g++) begin : g_dec
-    logic [2:0] fmt;
     logic [1:0] wb_sel;
     /* verilator lint_off UNUSEDSIGNAL */
     logic       pipe1;
@@ -354,7 +354,7 @@ module rv64_ooo_core
       .fp_arith (n_fp[g]), .fp_op (n_fop[g]), .fp_div (n_fdiv[g]), .fp_sqrt (n_fsqrt[g]),
       .fp_dbl (n_fdbl[g]), .fp_we (n_fwe[g]), .fp_use (n_fuse[g]), .fp_rm (n_frm[g]),
       .inst (n_inst[g]), .alu_op (n_aluop[g]), .src_a (n_src_a[g]), .src_b (n_src_b[g]),
-      .imm_fmt (fmt), .reg_we (n_reg_we[g]), .wb_sel (wb_sel), .mem_re (n_mem_re[g]),
+      .imm_fmt (n_fmt[g]), .reg_we (n_reg_we[g]), .wb_sel (wb_sel), .mem_re (n_mem_re[g]),
       .mem_we (n_mem_we[g]), .branch (n_branch[g]), .jal (n_jal[g]), .jalr (n_jalr[g]),
       .muldiv (n_muldiv[g]), .word (n_word[g]), .csr (n_csr[g]), .ecall (n_ecall[g]),
       .ebreak (n_ebreak[g]), .mret (n_mret[g]), .sret (n_sret[g]), .wfi (n_wfi[g]),
@@ -362,8 +362,8 @@ module rv64_ooo_core
       .uses_rs1 (n_u1[g]),
       .uses_rs2 (n_u2[g]), .pipe1_ok (pipe1), .illegal (n_ill[g])
     );
-    rv64_imm_gen u_imm (.inst (n_inst[g]), .fmt (fmt), .imm (n_imm[g]));
-    assign n_imm32[g] = n_imm[g][31:0];
+    rv64_imm_gen u_imm (.inst (q_inst[g]), .fmt (d_fmt[g]), .imm (d_imm[g]));
+    assign d_imm32[g] = d_imm[g][31:0];
     assign n_link[g] = (wb_sel == WB_PC4);
     // Not: what dispatch looks at (fflags, frm, fcsr; menvcfg, senvcfg), satp, and one predicted to jump
     assign n_bg[g]   = n_csr[g] && !n_pt[g] && n_inst[g][31:22] != 10'd0 && n_inst[g][31:20] != 12'h180 &&
@@ -384,7 +384,7 @@ module rv64_ooo_core
       n_word[g], n_csr[g], n_ecall[g], n_ebreak[g], n_mret[g], n_sret[g], n_wfi[g], n_sfence[g], n_fencei[g],
       n_amo[g], n_cbo[g], n_fence[g], n_ill[g], n_link[g], n_fst[g], n_frm[g], n_bg[g],
       n_fp[g], n_fdiv[g], n_fsqrt[g], n_fdbl[g], n_fwe[g],
-      n_fop[g], n_imm32[g], n_ard[g], n_rs1[g], n_rs2[g], n_rs3[g]};
+      n_fop[g], n_fmt[g], n_ard[g], n_rs1[g], n_rs2[g], n_rs3[g]};
     assign {
       q_pc[g], q_ptgt[g], q_inst[g], q_raw[g], q_ck[g],
       q_c[g], q_pt[g], q_pthi[g], q_after[g], q_refetch[g], q_fault[g],
@@ -393,7 +393,7 @@ module rv64_ooo_core
       d_word[g], d_csr[g], d_ecall[g], d_ebreak[g], d_mret[g], d_sret[g], d_wfi[g], d_sfence[g], d_fencei[g],
       d_amo[g], d_cbo[g], d_fence[g], d_ill[g], d_link[g], d_fst[g], d_frm[g], d_bg[g],
       d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fwe[g],
-      d_fop[g], d_imm32[g], d_ard[g], d_rs1[g], d_rs2[g], d_rs3[g]} = q_all[g];
+      d_fop[g], d_fmt[g], d_ard[g], d_rs1[g], d_rs2[g], d_rs3[g]} = q_all[g];
   end
 
   // What stays moves up to slot 0, what fetch offers fills the rest
@@ -723,8 +723,10 @@ module rv64_ooo_core
     assign d_ckk[g] = {q_after[g], q_ck[g]};
     assign d_pos[g] = {d_sqpos[g], ck_free};
   end
-  logic                      sa_v, sa_s1_ld, sa_done, sa_retry, bs_done;      // the store-address port
-  logic [RW-1:0]             sa_rob, bs_rob;
+  logic                      sa_v, sa_s1_ld, sa_done, sa_retry;
+  logic [1:0]                vs_done;            // stores finished      // the store-address port
+  logic [1:0][RW-1:0]        vs_rob;
+  logic [RW-1:0]             sa_rob;
   logic [PW-1:0]             sa_s1;
   logic [IXW-1:0]            sa_ix, sa_aix;
   logic [31:0]               sa_im;
@@ -791,7 +793,7 @@ module rv64_ooo_core
       if (dv_fin)                     rb_done[dv_rob]  <= 1'b1;
       if (wbm_v)                      rb_done[wbm_rob] <= 1'b1;
       if (ag_done)                    rb_done[ag_rob]  <= 1'b1;
-      if (bs_done)                    rb_done[bs_rob]  <= 1'b1;
+      for (int p = 0; p < 2; p++) if (vs_done[p]) rb_done[vs_rob[p]] <= 1'b1;
       if (sd_done)                    rb_done[sd_rob]  <= 1'b1;
       for (int s = 0; s < W; s++) begin
         if (fire[s]) begin
@@ -1366,8 +1368,8 @@ module rv64_ooo_core
     .iq_b_done    (sa_done),
     .iq_b_retry   (sa_retry),
     .iq_b_ix      (sa_aix),
-    .bs_done      (bs_done),
-    .bs_rob       (bs_rob),
+    .vs_done      (vs_done),
+    .vs_rob       (vs_rob),
     .old_v        (old_v),
     .old_rob      (old_rob),
     .iq_ag_done   (iq_ag_done),

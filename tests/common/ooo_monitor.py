@@ -108,6 +108,7 @@ async def monitor(dut, seen: Counter) -> None:
     new_line = None
     idle = 0                           # cycles that an atomic waits without a reason
     fenced = 0                         # committed stores in the queue from before the last FENCE
+    early: set = set()                 # loads that the stores of the last cycle prove wrong
     off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
     cycle = 0
@@ -183,6 +184,8 @@ async def monitor(dut, seen: Counter) -> None:
         if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
             assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
+        # (the store's look at the load table comes in the cycle after it got its address)
+        assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == {r for r in early if r in idx}, "loads that read too early, and no others"
         early = set()                  # loads that read before the stores that get their addresses now
         # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted
         if i(lsu.a_go_st):
@@ -217,11 +220,10 @@ async def monitor(dut, seen: Counter) -> None:
             early |= set(hits)
             seen["load and store address in one cycle"] += i(lsu.a_go_ld)
             seen["store's base from load align stage"] += i(lsu.b_o1) >> 1 & 1
-            seen["store address finds its data there"] += i(lsu.bs_done)
+            seen["store address finds its data there"] += i(lsu.sq_dv) >> i(lsu.bx) & 1
             seen["store address and data in one cycle"] += i(lsu.sd_v) and i(lsu.sd_ix) == i(lsu.bx)
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
             seen["store address during a special access"] += i(lsu.sp_busy)
-        assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == early, "loads that read too early, and no others"
         if n_w == 3 and not i(c.redirect):
             fe = c.u_fetch
             seen["fetch marker behind two instructions"] += i(fe.b_ok) and i(fe.g_c.lo_v) and i(fe.g_c.lo_fl) and i(c.n_stay) == 0
@@ -339,7 +341,7 @@ async def monitor(dut, seen: Counter) -> None:
         if i(dc.pf_hw) and i(lsu.am_asked):
             assert i(dc.alt_line) == i(lsu.am_line), "asks for another line than the atomic's"
         seen["atomic's line asked for ahead"] += i(dc.go) and not i(dc.go0) and i(dc.pf_hw) and i(lsu.am_asked)
-        if i(dc.state) == 5:
+        if i(dc.state) & 7 == 5:
             seen["atomic reads beside a refill"] += i(dc.m_v) != 0
             seen["atomic waits for the bank that a refill writes"] += i(dc.amo_clash)
         fenced = n_cmt if i(lsu.a_go_fn) else fenced

@@ -287,7 +287,7 @@ async def checkpoints_vs_model(dut):
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     # (the first fetch after reset knows nothing. A redirect starts the test proper)
-    dut.nx_valid.value, dut.nx_pc.value = 1, pc
+    dut.nx_valid.value, dut.nx_pc.value = 7, pc
     await RisingEdge(dut.clk)
     await FallingEdge(dut.clk)
     m.read(pc)
@@ -374,7 +374,7 @@ async def checkpoints_vs_model(dut):
             nx = blocks[nx // size % len(blocks)]
         moves = redirect or (fetch and what != "fault")
         dut.alloc.value, dut.spec_valid.value = fetch, fetch and follows
-        dut.nx_valid.value, dut.nx_pc.value, dut.nx_group.value = moves, nx, what != "2nd half"
+        dut.nx_valid.value, dut.nx_pc.value, dut.nx_group.value = 7 * bool(moves), nx, what != "2nd half"
         dut.spec_link.value = link
         await ReadOnly()
 
