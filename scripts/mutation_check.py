@@ -3964,6 +3964,163 @@ MUTATIONS = {
         "for (int i = 1; i < W; i++) if (commit[i]) hckn",
         "for (int i = 1; i < W; i++) hckn",
     ),
+    # ---- rv64_hub: two coherent D$s (docs/two-cores.md)
+    "hub_read_ignores_writes": (
+        "rv64_hub.sv",
+        "assign wait_w    = wf_same != '0;",
+        "assign wait_w    = 1'b0;"),
+    "hub_read_beside_confirmation": (
+        "rv64_hub.sv",
+        'wf_v[g] && wf_line[g] == sl_line;     // (',
+        'wf_v[g] && !b_now[g] && wf_line[g] == sl_line;     // ('),
+    "hub_writes_not_remembered": (
+        "rv64_hub.sv",
+        'e_wm[i]   <= wf_same & ~b_now;',
+        "e_wm[i]   <= '0;"),
+    "hub_line_free_before_refill": (
+        "rv64_hub.sv",
+        'assign same[g] = e_act[g] &&',
+        'assign same[g] = e_act[g] && !e_fill[g] &&'),
+    "hub_waits_for_one_only": (
+        "rv64_hub.sv",
+        'dep[i]    <= same;',
+        "dep[i]    <= same & ~(same - 1'b1);"),
+    "hub_new_one_overtakes": (
+        "rv64_hub.sv",
+        "assign blocked = sl_new && same != '0;",
+        "assign blocked = sl_new && (same & ~e_wait) != '0;"),
+    "hub_writes_wait_for_probes": (
+        "rv64_hub.sv",
+        'assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a];',
+        "assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a] && e_probe == '0;"),
+    "hub_always_exclusive": (
+        "rv64_hub.sv",
+        '(sl_ans ? !e_kept[sl_e] : !oth_any)',
+        "(sl_ans ? !e_kept[sl_e] : 1'b1)"),
+    "hub_exclusive_beside_kept_copy": (
+        "rv64_hub.sv",
+        '(sl_ans ? !e_kept[sl_e] : !oth_any)',
+        "(sl_ans ? 1'b1 : !oth_any)"),
+    "hub_never_exclusive": (
+        "rv64_hub.sv",
+        'assign excl      = sl_kind != SHARE || (',
+        "assign excl      = sl_kind != SHARE || 1'b0 && ("),
+    "hub_write_probes_only_exclusive": (
+        "rv64_hub.sv",
+        '(sl_kind == SHARE) ? oth_x : oth_any;',
+        '(sl_kind == SHARE || !sl_kind[2]) ? oth_x : oth_any;'),
+    "hub_own_without_probe": (
+        "rv64_hub.sv",
+        '(sl_kind == SHARE) ? oth_x : oth_any;',
+        '(sl_kind == SHARE) ? oth_x : oth_any && sl_kind != OWN;'),
+    "hub_share_without_probe": (
+        "rv64_hub.sv",
+        '(sl_kind == SHARE) ? oth_x : oth_any;',
+        "(sl_kind == SHARE) ? 1'b0 : oth_any;"),
+    "hub_code_ignores_own_dcache": (
+        "rv64_hub.sv",
+        '(sl_kind == CODE) ? (own_x || oth_x)',
+        '(sl_kind == CODE) ? oth_x'),
+    "hub_code_ignores_other_dcache": (
+        "rv64_hub.sv",
+        '(sl_kind == CODE) ? (own_x || oth_x)',
+        '(sl_kind == CODE) ? own_x'),
+    "hub_code_asks_the_other": (
+        "rv64_hub.sv",
+        'assign tgt       = (sl_kind == CODE && own_x) ? sl_c : other;',
+        'assign tgt       = other;'),
+    "hub_copy_stays_after_probe": (
+        "rv64_hub.sv",
+        'assign probed = commit && sl_ans &&',
+        "assign probed = 1'b0 && sl_ans &&"),
+    "hub_copy_stays_exclusive": (
+        "rv64_hub.sv",
+        'assign x      = put && excl;',
+        'assign x      = put && excl || probed && q[TW];'),
+    "hub_kept_copy_forgotten": (
+        "rv64_hub.sv",
+        'assign v      = put || (probed && e_kept[sl_e]);',
+        'assign v      = put;'),
+    "hub_copy_not_exclusive": (
+        "rv64_hub.sv",
+        'assign x      = put && excl;',
+        "assign x      = 1'b0;"),
+    "hub_listed_twice": (
+        "rv64_hub.sv",
+        " || (commit && listed && sl_c == 1'(c) && hit[c][w]);",
+        ';'),
+    "hub_wrong_way": (
+        "rv64_hub.sv",
+        "assign put    = commit && listed && sl_c == 1'(c) && sl_way == 2'(w);",
+        "assign put    = commit && listed && sl_c == 1'(c) && sl_way[0] == 1'(w) && w < 2;"),
+    "hub_share_takes": (
+        "rv64_hub.sv",
+        'e_take[i] <= sl_kind != SHARE && sl_kind != CODE;',
+        'e_take[i] <= sl_kind != CODE;'),
+    "hub_write_shares": (
+        "rv64_hub.sv",
+        'e_take[i] <= sl_kind != SHARE && sl_kind != CODE;',
+        'e_take[i] <= sl_kind[2];'),
+    "hub_probe_sent_twice": (
+        "rv64_hub.sv",
+        "p_pick[c] == 4'(i)) e_psent[i] <= 1'b1;",
+        "p_pick[c] == 4'(i)) e_psent[i] <= 1'b0;"),
+    "hub_probe_dropped": (
+        "rv64_hub.sv",
+        'end else if (!p_valid[c] || p_ready[c]) begin',
+        'end else begin'),
+    "hub_address_changes_on_offer": (
+        "rv64_hub.sv",
+        'held     <= m_arvalid && !m_arready;',
+        "held     <= 1'b0;"),
+    "hub_held_plain_lost": (
+        "rv64_hub.sv",
+        'held_new <= plain;',
+        "held_new <= 1'b0;"),
+    "hub_refill_flag_of_other": (
+        "rv64_hub.sv",
+        'assign s_rexcl  = e_excl[{m_rid[4:3], m_rid[1:0]}];',
+        "assign s_rexcl  = e_excl[{m_rid[4:3], 2'b00}];"),
+    "hub_end_wakes_nobody": (
+        "rv64_hub.sv",
+        'dep[i]  <= dep[i]  & ~freed;',
+        'dep[i]  <= dep[i];'),
+    "hub_slot_end_wakes_nobody": (
+        "rv64_hub.sv",
+        "for (int i = 0; i < E; i++) dep[i][sl_e] <= 1'b0;",
+        ';'),
+    "hub_plain_waits_like_others": (
+        "rv64_hub.sv",
+        's_arready = {sl_c, !sl_c} & {2{sl_v && sl_new && (!plain || m_arready)}};',
+        's_arready = {sl_c, !sl_c} & {2{sl_v && sl_new}};'),
+    "hub_starts_before_cleared": (
+        "rv64_hub.sv",
+        'sl_v = !init && (',
+        'sl_v = ('),
+    "hub_data_of_other_core": (
+        "rv64_hub.sv",
+        'assign w_sel     = w_open ? wf_who[wf_w] : aw_sel;',
+        'assign w_sel     = aw_sel;'),
+    "hub_confirmation_to_other": (
+        "rv64_hub.sv",
+        'assign s_bvalid  = {wf_who[wf_b], !wf_who[wf_b]}',
+        'assign s_bvalid  = {wf_who[wf_a], !wf_who[wf_a]}'),
+    "hub_write_ring_overflows": (
+        "rv64_hub.sv",
+        'assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a];',
+        'assign m_awvalid = s_awvalid[aw_sel];'),
+    "hub_write_address_changes": (
+        "rv64_hub.sv",
+        'aw_held  <= m_awvalid && !m_awready;',
+        "aw_held  <= 1'b0;"),
+    "hub_core0_reads_first": (
+        "rv64_hub.sv",
+        '(!s_arvalid[0] || !ar_last);',
+        '!s_arvalid[0];'),
+    "hub_core0_writes_first": (
+        "rv64_hub.sv",
+        '(!s_awvalid[0] || !aw_last));',
+        '!s_awvalid[0]);'),
 }
 
 
@@ -4028,6 +4185,8 @@ def tests_for(name: str) -> list[str]:
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
+    if name.startswith("hub_"):
+        return [t for t in TESTS if "test_unit[rv64_hub]" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):

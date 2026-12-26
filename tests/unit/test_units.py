@@ -33,6 +33,7 @@ UNITS = [                                   # (toplevel, module, test filter)
     ("rv64_tlb", "tb_tlb", None),
     ("rv64_uart", "tb_uart", None),
     ("rv64_plic", "tb_plic", None),
+    ("rv64_hub", "tb_hub", None),
 ]
 
 
@@ -65,6 +66,17 @@ def test_rvc_expand_with_fp():
     """The same exhaustive check with the compressed FP loads and stores."""
     sim.run_test("rv64_rvc_expand", "tb_rvc", sim.BUILD / "unit" / "rv64_rvc_expand_fp",
                  extra_env={"RVC_FPU": "1"}, params=(("FPU", 1),))
+
+
+# What the D$ models must do for the hub to work (tb_hub.RULES). The test has to notice if they don't
+HUB_RULES = ["answer-after-wb", "request-after-aw", "miss-after-own-wb", "answer-beside-request", "first-use", "use-by-owner", "store-by-grant",
+             "reservation-probe", "reservation-evict", "lr-window", "lr-pinned", "window-ends", "window-once", "special-lets-probes",
+             "own-until-written"]
+
+
+@pytest.mark.parametrize("rule", HUB_RULES)
+def test_hub_rules(rule):
+    sim.run_test("rv64_hub", "tb_hub", sim.BUILD / "unit" / f"rv64_hub_{rule}", extra_env={"BREAK": rule})
 
 
 L2_RUNS = {                                 # (cache, memory latency: random up to, fixed; what can't happen)

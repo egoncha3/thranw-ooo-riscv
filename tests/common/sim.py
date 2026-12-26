@@ -101,6 +101,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_plic.sv",
     "rv64_axi_merge.sv",
     "rv64_l2.sv",
+    "rv64_hub.sv",
     "rv64_axi_check.sv",
     "rv64_axi_mem_sim.sv",
     "rv64_axi_copy.sv",
