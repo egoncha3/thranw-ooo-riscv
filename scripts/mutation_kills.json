@@ -972,5 +972,6 @@
  "btb_kill_other_half": "tests/unit/test_units.py::test_bpu_sizes[16byte_small]",
  "btb_trains_lower_half": "tests/unit/test_units.py::test_bpu_sizes[16byte_small]",
  "ooo_icache_half_a_block_early": "tests/core/test_ooo.py::test_ooo_groups_of_three",
- "ooo_release_too_early": "tests/core/test_core.py::test_random_order[0]"
+ "ooo_release_too_early": "tests/core/test_core.py::test_random_order[0]",
+ "ooo_fetch_head_places_differ": "tests/core/test_ooo.py::test_ooo_wrong_path[exceptions]"
 }
