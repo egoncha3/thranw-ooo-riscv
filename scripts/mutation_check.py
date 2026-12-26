@@ -1096,10 +1096,9 @@ MUTATIONS = {
         "rv64_dcache.sv",
         "assign rd_req = m_v & ~m_sent & ~m_wb;",
         "assign rd_req = m_v & ~m_sent;"),
-    "dc_store_reads_line_being_written_back": (
-        'rv64_dcache.sv',
-        "!p1_wbh && !(st_soon",
-        "!(st_soon"),
+    # (No bug: a store's miss, or a whole line, that starts while the line's old copy is still in the write-back queue. The
+    # read waits for that anyway (dc_reads_line_being_written_back), and writes go to memory in the order of the queue.
+    # checks.sv has both halves as invariants, test_ooo_whole_lines[again] brings the case about)
     "dc_writeback_buffer_overwritten": (
         "rv64_dcache.sv",
         "(p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full);",

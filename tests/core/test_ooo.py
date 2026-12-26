@@ -337,6 +337,22 @@ WHOLE_LINES["order"] = "        li   x10, -1\n        li   x11, 1\n" + "".join("
 """
 
 
+# Five lines of one set in turn: each one drives out the next one to be written, which so comes while its old copy is on
+# its way to memory. The new line may not be written back before the old one, nor the old one be what is read at the end
+WHOLE_LINES["again"] = "\n".join(f"{_LINE}        addi x1, x1, 7\n        addi x4, x4, 9\n        {'li   x21, -16384' if k % 5 == 4 else 'lui  x21, 1'}\n        add  x20, x20, x21"
+                                 for k in range(60)) + """
+        mv   x20, x19
+        li   x21, 5
+        lui  x22, 1
+1:      ld   x5, 0(x20)
+        ld   x6, 24(x20)
+        xor  x7, x5, x6
+        add  x20, x20, x22
+        addi x21, x21, -1
+        bnez x21, 1b
+"""
+
+
 @pytest.mark.parametrize("kind", list(WHOLE_LINES))
 def test_ooo_whole_lines(kind):
     """Lines that four stores overwrite completely aren't read first."""
@@ -344,7 +360,7 @@ def test_ooo_whole_lines(kind):
                         bp_check=True, mem_check=True, mem_minlat=20, mem_maxlat=3)["ooo_seen"]
     want = {"copy": [], "busy": ["line that isn't read, no free MSHR"],
             "one_set": ["load in a new line that isn't all written", "line that isn't read replaces a dirty one"],
-            "order": [], "between": ["store has waited long enough for the rest of the line"],
+            "order": [], "again": ["whole line written again while its old copy goes to memory"], "between": ["store has waited long enough for the rest of the line"],
             "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
     for what in want + ["line that isn't read"] * (kind != "between"):
         assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})

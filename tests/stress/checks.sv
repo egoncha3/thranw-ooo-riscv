@@ -65,7 +65,7 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   `WAITS(w_st, "a committed store", st_req && !sq_pop)
 endmodule
 
-module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
+module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2, WBS = 2) (
   input logic clk, rst_n, ld_req, st_ack, amo_write, fill_valid, go, go0, go_new, p1_mm, st_req, pf_turn, wb_push, wb_full, sp_req,
   input logic [2:0] state,
   input logic [MW-1:0] fill_mshr, free_id,
@@ -75,11 +75,19 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   input logic [4*MSHRS-1:0] m_got,
   input logic [MSHRS-1:0][26:0] m_line,
   input logic [MSHRS-1:0][WAYS-1:0] m_way,
+  input logic [MSHRS-1:0] rd_sent,
+  input logic [WBS-1:0] wb_v,
+  input logic [WBS-1:0][26:0] wb_line,
+  input logic [26:0] wb_new,
   input logic [7:0] SETBITS
 );
-  logic twice, way2;
+  logic twice, way2, early, back;
   always_comb begin
-    twice = 1'b0;  way2 = 1'b0;
+    twice = 1'b0;  way2 = 1'b0;  early = 1'b0;  back = 1'b0;
+    for (int i = 0; i < MSHRS; i++) begin
+      for (int j = 0; j < WBS; j++) early |= rd_sent[i] && m_v[i] && wb_v[j] && wb_line[j] == m_line[i];
+      back |= wb_push && m_v[i] && wb_new == m_line[i];
+    end
     for (int i = 0; i < MSHRS; i++)
       for (int j = 0; j < i; j++) begin
         twice |= m_v[i] && m_v[j] && m_line[i] == m_line[j];
@@ -94,6 +102,9 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `NEVER("a new line that is there or on its way", go && go_new && (p1_h != '0 || p1_mm))
   `NEVER("a new line for something other than a store", go && go_new && !(st_req && state == 3'd0 && !pf_turn))
   `NEVER("the write-back queue runs over", wb_push && wb_full)
+  // Together: no read, whoever wants the line, overtakes the write of the same line
+  `NEVER("a line is read while it is being written back", early)
+  `NEVER("a line is written back while it is being fetched", back)
   `NEVER("a refill during a flush, a CBO or an uncached access", go && state != 3'd0 && state != 3'd4)
   `NEVER("an atomic and a store write in one cycle", amo_write && st_ack)
   `NEVER("a load beside a special operation", ld_req && state != 3'd0)
@@ -238,7 +249,7 @@ bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR))
 `else
 bind rv64_core chk_core u_chk (.*);
 `endif
-bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
+bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW), .WBS(WBS)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
 bind rv64_fetch chk_fetch u_chk (.*);
 bind rv64_csr chk_csr u_chk (.*);
 bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS), .FB(FB), .PAGES(PAGES)) u_chk (.*);
