@@ -266,7 +266,7 @@ The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 3
 With a second memory port for store addresses: **41.83**, IPC 1.08.
 With 512 KiB: 39.33. There, letting instructions run behind CSR instructions, atomics pass stores, and not reading
 lines that are about to be overwritten (page copies) bring it to 35.48, IPC 1.27 (`docs/ooo.md`, "Lost commit slots on Ubuntu").
-The cuts for the clock (`fpga/README.md`) cost 0.4% of that: **35.63** (37.99 with 256 KiB).
+The cuts for the clock (`fpga/README.md`) cost about 0.5% of that (35.43 -> 35.63 in runs side by side): **35.63** (37.99 with 256 KiB).
 
 There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
 first-level caches and run without translation: within 0.4% of the cycles they took before.

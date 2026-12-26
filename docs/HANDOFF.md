@@ -74,7 +74,7 @@ Verilator comes first on `PATH`.
   lines that are overwritten completely aren't read. Ubuntu's user part with 512 KiB L2: 39.33 -> 35.48 million cycles. `scripts/profile/run.sh` shows what each lost commit slot waited for. Measure before choosing: the
   biggest item hid behind a wrong label at first.
 - Cuts for the clock of the out-of-order core (`fpga/README.md`, "From 131.8 towards 150 MHz"): 131.8 -> 137.0 MHz in Vivado (commit
-  7285c09), for 0.4 to 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
+  7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
   cycles with 512 KiB); that hasn't been through Vivado yet.
 - The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
   before the second memory port), 5.2 billion two wide.
