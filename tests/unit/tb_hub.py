@@ -20,6 +20,8 @@ SETS, WAYS, WBS = 128, 4, 6                             # (6: together more than
 
 BREAK = os.environ.get("BREAK", "")
 L2 = os.environ.get("HUB_L2", "") == "1"                 # behind the hub: the real L2 (hdl/rv64_hub_tb.sv), not `Memory`
+PORT = os.environ.get("HUB_L2", "") == "port"             # ... and real memory ports in front of it (hdl/rv64_hub_port_tb.sv)
+L2 = L2 or PORT
 OLD = 0x0000_0013_0000_0013 if L2 else 0                  # memory that nobody has written
 CYCLES = int(os.environ.get("CYCLES", "80000" if BREAK else "40000"))
 TRACE = int(os.environ.get("TRACE", "0"), 0)                   # prints what happens to this line
@@ -233,7 +235,7 @@ class Dcache:
             if not self.busy():
                 self.store_conditional(op, y, may)
         elif k == "code":
-            free = [n for n in range(8, 11 if L2 else 12) if n not in self.miss]
+            free = [n for n in range(8, 11 if L2 and not PORT else 12) if n not in self.miss]
             if op["ph"] == 0 and free:
                 op["ph"] = 1
                 self.miss[free[0]] = {"line": line, "kind": CODE, "way": 0, "op": op, "after": None, "sent": False, "data": [],
@@ -356,6 +358,29 @@ def i(h):
     return int(h.value)
 
 
+def port_inputs(d, wd):
+    """What the caches tell their rv64_biu's: levels, until it says that something was sent."""
+    sig = {n: [] for n in "d_req d_addr d_kind d_way i_req i_addr u_req u_addr w_req w_burst w_addr w_line".split()}
+    for x, b in zip(d, wd):
+        ok = {k: m for k, m in x.miss.items() if not m["sent"] and not (m["after"] is not None and x.wbs(m["after"], aw=True))}
+        dm, im = [x.miss.get(k) for k in range(4)], [x.miss.get(8 + k) for k in range(4)]
+        sig["d_req"].append(pack([k in ok for k in range(4)], 1))
+        sig["d_addr"].append(pack([m["line"] << 5 if m else 0 for m in dm], 32))
+        sig["d_kind"].append(pack([m["kind"] - SHARE if m else 0 for m in dm], 2))
+        sig["d_way"].append(pack([1 << m["way"] if m else 0 for m in dm], 4))
+        sig["i_req"].append(pack([8 + k in ok for k in range(4)], 1))
+        sig["i_addr"].append(pack([m["line"] << 5 if m else 0 for m in im], 32))
+        u = x.miss.get(15)
+        sig["u_req"].append(u is not None)
+        sig["u_addr"].append(u["line"] << 5 | u["dw"] << 3 if u else 0)
+        sig["w_req"].append(b is not None)
+        sig["w_burst"].append(bool(b) and b["nc"] is None)
+        sig["w_addr"].append(b["line"] << 5 | (b["nc"] or 0) << 3 if b else 0)
+        sig["w_line"].append(pack((b["data"] * 4)[:4] if b else [0] * 4, 64))
+    width = {"d_req": 4, "d_addr": 128, "d_kind": 8, "d_way": 16, "i_req": 4, "i_addr": 128, "u_addr": 32, "w_addr": 32, "w_line": 256}
+    return {n: pack(v, width.get(n, 1)) for n, v in sig.items()}
+
+
 def pack(v, width):
     return sum((x & (1 << width) - 1) << width * k for k, x in enumerate(v))
 
@@ -383,7 +408,8 @@ async def run(dut, seen):
     w.d = d = [Dcache(w, 0), Dcache(w, 1)]
     mem = Memory(w)
     for s in ("rst_n s_arvalid s_araddr s_arlen s_arid s_arkind s_arway s_rready s_awaddr s_awlen s_awvalid s_wdata s_wstrb s_wlast s_wvalid s_bready "
-              "p_ready a_valid a_id a_kept m_arready m_rvalid m_rid m_rdata m_rlast m_awready m_wready m_bvalid").split():
+              "p_ready a_valid a_id a_kept m_arready m_rvalid m_rid m_rdata m_rlast m_awready m_wready m_bvalid").split() if not PORT else \
+            "rst_n d_req d_addr d_kind d_way i_req i_addr u_req u_addr w_req w_burst w_addr w_line p_ready a_valid a_id a_kept".split():
         getattr(dut, s).value = 0
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
@@ -446,7 +472,7 @@ async def run(dut, seen):
                     assert w.now - op["at"] < PATIENCE, f"core {x.c}: a {op['kind']} of line {op['line']:#x} waits for ever"
             ready = x.probe_step()
             x.a = rng.choice(ready) if ready and rng.random() < .6 else None
-            if x.ar is None:
+            if x.ar is None and not PORT:
                 can = [k for k, m in x.miss.items() if not m["sent"] and not (m["after"] is not None and x.wbs(m["after"], aw=True))]
                 if can and rng.random() < .8:
                     x.ar = rng.choice(can)
@@ -462,23 +488,27 @@ async def run(dut, seen):
                     assert ok, f"core {x.c} holds line {y['line']:#x}, the hub doesn't know"
         # ---- drive
         q = [x.miss.get(x.ar) for x in d]
-        dut.s_arvalid.value = pack([m is not None for m in q], 1)
-        dut.s_araddr.value = pack([(m["line"] << 5 | (m.get("dw", 0) << 3)) if m else 0 for m in q], 32)
-        dut.s_arlen.value = pack([(0 if m["kind"] in (PLAIN, OWN) else 3) if m else 0 for m in q], 8)
-        dut.s_arid.value = pack([x.ar or 0 for x in d], 4)
-        dut.s_arkind.value = pack([m["kind"] if m else 0 for m in q], 3)
-        dut.s_arway.value = pack([m["way"] if m else 0 for m in q], 2)
         aw = [next((b for b in x.wb if not b["aw"]), None) for x in d]
         wd = [next((b for b in x.wb if b["w"] < len(b["data"])), None) for x in d]
-        for c in (0, 1):
-            aw_on[c] = aw[c] is not None and (aw_on[c] or rng.random() < (.05 if w.mode in ("write-backs", "clean") else .5))
-            w_on[c] = wd[c] is not None and (w_on[c] or rng.random() < .5)
-        dut.s_awvalid.value, dut.s_wvalid.value = pack(aw_on, 1), pack(w_on, 1)
-        dut.s_awaddr.value = pack([(b["line"] << 5 | (b["nc"] or 0) << 3) if b else 0 for b in aw], 32)
-        dut.s_awlen.value = pack([len(b["data"]) - 1 if b else 0 for b in aw], 8)
-        dut.s_wdata.value = pack([b["data"][b["w"]] if b else 0 for b in wd], 64)
-        dut.s_wlast.value = pack([bool(b) and b["w"] == len(b["data"]) - 1 for b in wd], 1)
-        dut.s_wstrb.value, dut.s_rready.value, dut.s_bready.value = 0xFFFF, 3, 3
+        if PORT:
+            for name, value in port_inputs(d, wd).items():
+                getattr(dut, name).value = value
+        else:
+            dut.s_arvalid.value = pack([m is not None for m in q], 1)
+            dut.s_araddr.value = pack([(m["line"] << 5 | (m.get("dw", 0) << 3)) if m else 0 for m in q], 32)
+            dut.s_arlen.value = pack([(0 if m["kind"] in (PLAIN, OWN) else 3) if m else 0 for m in q], 8)
+            dut.s_arid.value = pack([x.ar or 0 for x in d], 4)
+            dut.s_arkind.value = pack([m["kind"] if m else 0 for m in q], 3)
+            dut.s_arway.value = pack([m["way"] if m else 0 for m in q], 2)
+            for c in (0, 1):
+                aw_on[c] = aw[c] is not None and (aw_on[c] or rng.random() < (.05 if w.mode in ("write-backs", "clean") else .5))
+                w_on[c] = wd[c] is not None and (w_on[c] or rng.random() < .5)
+            dut.s_awvalid.value, dut.s_wvalid.value = pack(aw_on, 1), pack(w_on, 1)
+            dut.s_awaddr.value = pack([(b["line"] << 5 | (b["nc"] or 0) << 3) if b else 0 for b in aw], 32)
+            dut.s_awlen.value = pack([len(b["data"]) - 1 if b else 0 for b in aw], 8)
+            dut.s_wdata.value = pack([b["data"][b["w"]] if b else 0 for b in wd], 64)
+            dut.s_wlast.value = pack([bool(b) and b["w"] == len(b["data"]) - 1 for b in wd], 1)
+            dut.s_wstrb.value, dut.s_rready.value, dut.s_bready.value = 0xFFFF, 3, 3
         pr = [rng.random() < .5 and len(x.probes) < 2 for x in d]
         dut.p_ready.value = pack(pr, 1)
         dut.a_valid.value = pack([x.a is not None for x in d], 1)
@@ -487,18 +517,27 @@ async def run(dut, seen):
         if not L2:
             mem.offer()
         r = mem.r
-        dut.m_rvalid.value = r is not None
+        if not L2:
+            dut.m_rvalid.value = r is not None
         if r:
             dut.m_rid.value, dut.m_rdata.value, dut.m_rlast.value = r["id"], r["data"][r["dw"] + r["beat"]], r["beat"] == r["len"] - 1
         ar_ready, aw_ready, w_ready = (rng.random() >= calm for _ in range(3))
-        dut.m_arready.value, dut.m_awready.value, dut.m_wready.value = ar_ready, aw_ready, w_ready
+        if not L2:
+            dut.m_arready.value, dut.m_awready.value, dut.m_wready.value = ar_ready, aw_ready, w_ready
         b_on = bool(mem.writes) and mem.writes[0]["w"] == mem.writes[0]["len"] and (b_on or rng.random() < (.04 if w.mode in ("write-backs", "many writes") else .3))
-        dut.m_bvalid.value = b_on
+        if not L2:
+            dut.m_bvalid.value = b_on
         # ---- the edge: what was accepted?
         await Timer(1, unit="ns")
         await ReadOnly()
-        got = {s: i(getattr(dut, s)) for s in ("s_arready", "s_awready", "s_wready", "s_bvalid", "s_rvalid", "s_rexcl", "s_ownvalid", "p_valid",
-                                               "m_arvalid", "m_awvalid", "m_wvalid")}
+        got = {s: i(getattr(dut, s)) for s in ("s_rvalid", "s_rexcl", "s_ownvalid", "p_valid", "m_arvalid", "m_awvalid", "m_wvalid")}
+        got.update({s: i(getattr(dut, t if PORT else s)) for s, t in (("s_arready", "x_arready"), ("s_awready", "aw_go"), ("s_wready", "w_sent"), ("s_bvalid", "w_ack"))})
+        if PORT:
+            got["s_arready"] = 0
+            aw_on = [bool(got["s_awready"] >> c & 1) for c in (0, 1)]
+            w_on = [bool(got["s_wready"] >> c & 1) for c in (0, 1)]
+            sent = i(dut.d_sent), i(dut.i_sent)
+            beats = i(dut.d_rvalid), i(dut.d_rbeat), i(dut.i_rvalid), i(dut.i_rbeat), i(dut.u_rvalid)
         if L2:
             ar_ready, aw_ready, w_ready = i(dut.x_arready), i(dut.x_awready), i(dut.x_wready)
             r, b_on = None, bool(got["s_bvalid"])
@@ -513,7 +552,7 @@ async def run(dut, seen):
             assert offer.get(ch) in (None, what), f"{ch.upper()} channel: {offer[ch]} was offered, now {what}"
             offer[ch] = what if valid and not ready else None
         for c in (0, 1):                                  # the cores' write addresses in turn
-            if got["s_awready"] >> c & 1 and aw_on[c]:
+            if got["s_awready"] >> c & 1 and aw_on[c] and not PORT:
                 passed[c] = 0
                 passed[1 - c] += aw_on[1 - c]
                 assert passed[1 - c] < 3, f"core {1 - c}'s write address isn't taken"
@@ -527,7 +566,7 @@ async def run(dut, seen):
             addr = i(dut.m_araddr)
             new = {"line": addr >> 5, "dw": addr >> 3 & 3, "len": i(dut.m_arlen) + 1, "id": i(dut.m_arid), "beat": 0, "data": None}
             assert all(q["id"] != new["id"] for q in mem.reads), "two reads with one ID"
-        if got["m_arvalid"] and got["s_arready"]:
+        if got["m_arvalid"] and (got["s_arready"] or PORT and any(sent)):
             seen["request passes in its first cycle"] += 1
         if got["s_ownvalid"]:
             c, k = got["s_ownvalid"] >> 1, i(dut.s_ownid)
@@ -541,6 +580,11 @@ async def run(dut, seen):
         if r:
             c = r["id"] >> 4
             assert got["s_rvalid"] == 1 << c
+            if PORT:                                      # the biu says which beat of whose refill it is
+                k, n = r["id"] & 15, len(d[c].miss[r["id"] & 15]["data"])
+                want = (0, 0, 0, 0, 1 << c) if k == 15 else (0, None, 1 << c, n, 0) if k > 7 else (1 << c, n, 0, None, 0)
+                have = beats[0], beats[1] >> 2 * c & 3, beats[2], beats[3] >> 2 * c & 3, beats[4]
+                assert all(a in (None, b) for a, b in zip(want, have) if k != 15 or a) and have[4] == want[4], (want, have)
             d[c].refill(r["id"] & 15, r["data"][r["dw"] + r["beat"]], r["beat"] == r["len"] - 1, got["s_rexcl"])
             if not L2:
                 mem.done()
@@ -566,6 +610,11 @@ async def run(dut, seen):
             c = None
         for x in d:
             k = x.c
+            if PORT:
+                for n in range(4):
+                    for on, m in ((sent[0] >> 4 * k + n & 1, x.miss.get(n)), (sent[1] >> 4 * k + n & 1, x.miss.get(8 + n))):
+                        if on:
+                            m["sent"] = True
             if x.ar is not None and got["s_arready"] >> k & 1:
                 if x.ar in x.miss:
                     x.miss[x.ar]["sent"] = True
@@ -575,7 +624,7 @@ async def run(dut, seen):
                 aw[k]["aw"], aw_on[k] = True, False
                 w.tell(aw[k]["line"], f"core {k} write address accepted")
             if w_on[k] and got["s_wready"] >> k & 1:
-                wd[k]["w"] += 1
+                wd[k]["w"] = len(wd[k]["data"]) if PORT else wd[k]["w"] + 1
                 w_on[k] = False
             if x.a:
                 w.tell(x.a["line"], f"core {k} answers {x.a}, kept", bool(x.find(x.a["line"])))

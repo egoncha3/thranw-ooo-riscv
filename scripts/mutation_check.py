@@ -4142,6 +4142,38 @@ MUTATIONS = {
         "rv64_csr.sv",
         "12'hF14: rdata = 64'(HARTID);",
         "12'hF14: rdata = 64'b0;"),
+    "hubport_kind_of_first_miss": (
+        "rv64_hub_port.sv",
+        'kind = d_kind[i];',
+        'kind = d_kind[0];'),
+    "hubport_way_of_first_miss": (
+        "rv64_hub_port.sv",
+        'if (d_way[i][w])',
+        'if (d_way[0][w])'),
+    "hubport_code_is_plain": (
+        "rv64_hub_port.sv",
+        "arid[3] ? 3'd1 :",
+        "arid[3] ? 3'd0 :"),
+    "hubport_uncached_is_code": (
+        "rv64_hub_port.sv",
+        "(arid == 4'd15) ? 3'd0 :",
+        "1'b0 ? 3'd0 :"),
+    "hubport_write_as_share": (
+        "rv64_hub_port.sv",
+        "3'd2 + {1'b0, kind};",
+        "3'd2 + {1'b0, kind[1], 1'b0};"),
+    "hubport_own_with_data": (
+        "rv64_hub_port.sv",
+        "3'd2 + {1'b0, kind};",
+        "(kind == 2'd2 ? 3'd3 : 3'd2 + {1'b0, kind});"),
+    "hubport_l2_miss_loses_core": (
+        "rv64_l2.sv",
+        'ms_id[ms_free]   <= op_id;',
+        "ms_id[ms_free]   <= IDW'(op_id[3:0]);"),
+    "hubport_l2_queue_loses_core": (
+        "rv64_l2.sv",
+        'rq_id[rq_at[1:0]]   <= s_arid;',
+        "rq_id[rq_at[1:0]]   <= IDW'(s_arid[3:0]);"),
     "hub_core0_reads_first": (
         "rv64_hub.sv",
         '(!s_arvalid[0] || !ar_last);',
@@ -4214,6 +4246,8 @@ def tests_for(name: str) -> list[str]:
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
+    if name.startswith("hubport_"):
+        return [t for t in TESTS if "hub_with_ports" in t]
     if name.startswith("smp_"):
         return [t for t in TESTS if "two_harts" in t or "hart_id" in t]
     if name.startswith("hub_"):

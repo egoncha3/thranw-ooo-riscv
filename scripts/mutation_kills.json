@@ -985,6 +985,14 @@
  "smp_plic_context_of_first_hart": "tests/unit/test_units.py::test_two_harts[plic]",
  "smp_plic_interrupts_first_hart": "tests/unit/test_units.py::test_two_harts[plic]",
  "smp_hart_id_zero": "tests/unit/test_units.py::test_hart_id[1]",
+ "hubport_kind_of_first_miss": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
+ "hubport_way_of_first_miss": "tests/unit/test_units.py::test_hub_with_ports[1-0-0]",
+ "hubport_code_is_plain": "tests/unit/test_units.py::test_hub_with_ports[1-0-0]",
+ "hubport_uncached_is_code": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
+ "hubport_write_as_share": "tests/unit/test_units.py::test_hub_with_ports[1-0-0]",
+ "hubport_own_with_data": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
+ "hubport_l2_miss_loses_core": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
+ "hubport_l2_queue_loses_core": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
  "hub_core0_reads_first": "tests/unit/test_units.py::test_hub_more[2]",
  "hub_core0_writes_first": "tests/unit/test_units.py::test_hub_more[2]"
 }

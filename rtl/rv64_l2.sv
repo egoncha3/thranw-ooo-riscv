@@ -40,7 +40,8 @@ module rv64_l2 #(
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
   parameter int PREFETCH = 4,                    // lines ahead (0..7; 0: none)
-  parameter int PF_GOOD  = 4                     // it pays if one line in so many gets read
+  parameter int PF_GOOD  = 4,                    // it pays if one line in so many gets read
+  parameter int IDW      = 4                     // width of the slave port's read IDs
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -60,14 +61,14 @@ module rv64_l2 #(
   output logic [1:0]  s_bresp,
   output logic        s_bvalid,
   input  logic        s_bready,
-  input  logic [3:0]  s_arid,
+  input  logic [IDW-1:0] s_arid,
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [31:0] s_araddr,
   input  logic [7:0]  s_arlen,                   // 0..3
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic        s_arvalid,
   output logic        s_arready,
-  output logic [3:0]  s_rid,
+  output logic [IDW-1:0] s_rid,
   output logic [63:0] s_rdata,
   output logic [1:0]  s_rresp,
   output logic        s_rlast,
@@ -155,7 +156,7 @@ module rv64_l2 #(
   // ============================================================ read queue
   // [0] is the oldest. `rq_w`: tried in vain, waits for `rel`
   logic [2:0]  rq_n;
-  logic [3:0]  rq_id   [RQ];
+  logic [IDW-1:0] rq_id [RQ];
   logic [26:0] rq_line [RQ];
   logic [1:0]  rq_off  [RQ];
   logic [1:0]  rq_len  [RQ];
@@ -196,7 +197,7 @@ module rv64_l2 #(
   logic [MSHRS-1:0] ms_v, ms_sent, ms_dem;       // in use; address sent; somebody waits for it
   logic [26:0]      ms_line [MSHRS];
   logic [WW-1:0]    ms_way  [MSHRS];
-  logic [3:0]       ms_id   [MSHRS];
+  logic [IDW-1:0]   ms_id   [MSHRS];
   logic [1:0]       ms_off  [MSHRS];
   logic [1:0]       ms_len  [MSHRS];
   logic [1:0]       ms_cnt  [MSHRS];             // beats written
@@ -223,7 +224,7 @@ module rv64_l2 #(
   logic [1:0]  op_kind;
   logic [26:0] op_line;
   logic [1:0]  op_off, op_len;
-  logic [3:0]  op_id;
+  logic [IDW-1:0] op_id;
   logic        can_rd, can_wr, wr_urgent, w_first;
   logic        start, behind;
   logic [1:0]  st_kind;
@@ -367,7 +368,7 @@ module rv64_l2 #(
   logic            b_last_q;                     // the fourth one comes while the next operation starts
   assign b_n     = b_last_q ? 2'd3 : ph - 2'd1;
   logic [1:0]      off_q, len_q;
-  logic [3:0]      id_q;
+  logic [IDW-1:0]  id_q;
   assign b_way   = dec ? use_w : way_q;
   assign b_read  = dec ? go_read  : b_read_q  && (b_v || b_last_q);
   assign b_evict = dec ? go_evict : b_evict_q && (b_v || b_last_q);
@@ -419,10 +420,10 @@ module rv64_l2 #(
 
   // ================================================================ output
   // Beats of hits that find the output register taken wait in a queue
-  logic [68:0] of_data [8];
+  logic [IDW+64:0] of_data [8];
   logic [2:0]  of_rd, of_wr;
   logic        of_push, of_pop, h_v, turn;       // turn: the memory's beat goes first
-  logic [68:0] h_beat, b_beat;                   // {last, ID, data}
+  logic [IDW+64:0] h_beat, b_beat;                   // {last, ID, data}
   assign b_beat  = {b_n == len_q, id_q, b_data};
   assign h_beat  = (of_n != 4'd0) ? of_data[of_rd] : b_beat;
   logic        b_out, h_may;                     // (h_may: before it is known whether a read hits)

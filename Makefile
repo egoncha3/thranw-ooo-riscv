@@ -34,7 +34,7 @@ RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
       rtl/rv64_ooo_table.sv rtl/rv64_ooo_rename.sv rtl/rv64_ooo_prf.sv rtl/rv64_ooo_iq.sv rtl/rv64_ooo_lsu.sv \
       rtl/rv64_ooo_core.sv \
       rtl/rv64_core.sv rtl/rv64_clint.sv rtl/rv64_axi_regs.sv rtl/rv64_axi_xbar.sv rtl/rv64_uart.sv rtl/rv64_plic.sv \
-      rtl/rv64_axi_merge.sv rtl/rv64_l2.sv rtl/rv64_hub.sv \
+      rtl/rv64_axi_merge.sv rtl/rv64_l2.sv rtl/rv64_hub.sv rtl/rv64_hub_port.sv \
       rtl/rv64_axi_check.sv rtl/rv64_axi_mem_sim.sv rtl/rv64_axi_copy.sv rtl/rv64_soc.sv
 
 # The RFSoC 4x2 (docs/board.md): the synthesizable part, and the simulation top around it

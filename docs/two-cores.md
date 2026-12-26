@@ -49,8 +49,9 @@ sees the latest value; the tag copies miss nothing; SC never succeeds wrongly; n
 | **Progress** | The hub accepts writes whatever else waits | deadlock |
 | | A D$ answers a probe although its own request for that line waits, or an atomic or CBO waits for older misses | deadlock |
 | | A CBO doesn't clean a line that a probe waits for: both need the write-back queue | waits for ever |
-| | The hub serves the cores in turn, per line | waits for ever |
+| | The hub serves the cores in turn, per line; a D$ serves its probes one after the other | waits for ever |
 | | A line that arrives is used once before a probe or a miss takes it, **but only by the instruction that missed**: if that was squashed, nobody is waited for | two cores take it from each other; deadlock |
+| | In the store queue only the head counts as that instruction, even if a later store had asked for the line. **A line fetched ahead for a later store is never protected** | deadlock: core 0 holds X and wants Y, core 1 the other way round |
 | **LR/SC** | Probe, replacement and fetching again to write end the reservation | SC succeeds wrongly |
 | | Between LR and SC probes wait and the line isn't replaced, for a limited time | loops starve each other |
 | | LR lets a waiting probe go first, unless the line has just arrived for it | LR after LR starves the other |
@@ -76,7 +77,7 @@ and the rare clean victim with an open write-back, which the trial doesn't hold 
 
 **Searched completely, no fault:** 3.0 million states (smallest machine), 5.9 (two write-backs), 18.3 (two memory instructions in core 0), 0.9 (2 ways, 3 lines, core 1 idle).
 Only without the check for waiting for ever: 49.7 (2 words per line), 81.8 (3 lines). **Not completely:** 2 ways, 3 lines and both cores busy, 100 million states without a fault.
-The default run takes 20 seconds, `--full` 9 minutes.
+With a store queue in each core (2 ways): 0.3 million states with 2 lines, 42.3 with 3. The default run takes 20 seconds, `--full` 15 minutes.
 
 **Not covered:** devices, uncached accesses, I$ misses, page-table walks, CBO.INVAL and FLUSH, fences, prefetchers, more than 2 ways or 2 misses at a time, more than one memory instruction
 in the second core, the inside of the L2 and its memory side. Time is not modelled: the LR/SC window counts as "long enough", and every event that stays possible happens some time.
