@@ -320,6 +320,9 @@ What was done about it, one after the other, in million cycles:
 | lines that are overwritten completely aren't read | 35.78 | -6.8% |
 | atomics start a cycle earlier, their line is asked for ahead | **35.48** | -0.9% |
 
+Tried since and not kept: handing on an atomic's result a cycle earlier, when the D$ has read the old value. Atomics then lose
+0.6% fewer slots, but the whole takes only 0.08% fewer cycles (35.50 -> 35.47 million): the instructions behind wait for something else.
+
 The first 45 million instructions of the kernel starting: 27.08 -> 25.64 million (-5.3%). CoreMark and the C kernels: unchanged.
 Cost, by the ECP5 estimate without placement, load/store unit alone: longest path 21.3 ns as before, 56 more flip-flops, no more LUTs. The
 clock in Vivado hasn't been measured. Software note: a CSR read is no longer a barrier for what follows it (it never had to be one).
@@ -342,9 +345,27 @@ the memory kernels, 2.8% on Linux starting. Its gains in instructions per cycle,
 "Linux starting" is the first 45 million instructions of the Ubuntu image, all of them the kernel's; "user mode"
 the 45 million from the first program on. Both with a 256 KiB second-level cache and a memory 30 cycles away.
 
-Not built: a second branch port (1%), fusion of instruction pairs (GCC schedules them apart: 1 in
-1000 on CoreMark), ports chosen at dispatch (costs 2 to 4%; the fallback if picking the third-oldest ALU
+Not built: a second branch port (1%), fusion of instruction pairs (next table), ports chosen at dispatch (costs 2 to 4%; the fallback if picking the third-oldest ALU
 op ever limits the clock).
+
+Neighbouring instructions that run as one, on today's core (gain in instructions per cycle by the model: `fuse=`, `cheap=`, `sq2=`):
+
+| | pairs per 1000 instructions, Ubuntu | Ubuntu, user part | CoreMark |
+|---|---:|---:|---:|
+| `lui`/`auipc` + `addi` | 8.4 | +0.3% | 0 |
+| `slli` by 1..3 + `add` | 4.2 | +0.2% | 0 |
+| `slli` + `srli` by 32, shift + `andi` | 6.7 | +0.3% | 0 |
+| `andi` + `beqz`/`bnez` | 9.2 | +0.6% | +0.3% |
+| all of these: hardware that exists does them in one go | 32.7 | **+1.2%** | **+0.3%** |
+| any two ALU operations, the second overwriting the first (a longer ALU) | about 36 | +1.8% | 0 |
+| two `ld` of one 16-byte block (two results per load) | 31.9 | +1.9% | +0.1% |
+| two `sd` of one 16-byte block, in one 16-byte store-queue entry | 33.2 | +2.4% | +0.1% |
+| ... in two entries | 33.2 | +0.2% | - |
+| for comparison: a store queue of 24, no pairs | | +1.6% | - |
+
+Too little for what it takes: two instructions per ROB entry (traps, commit trace, counters), and a commit checker that would
+have to skip results that never exist. What stores gain is the room in the queue. (The model reads lines that are overwritten completely,
+which the core doesn't do any more, so it overrates that.)
 
 ## The second memory port
 
