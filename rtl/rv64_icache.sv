@@ -35,7 +35,7 @@
 
 module rv64_icache #(
   parameter int SETS     = 128,                  // 128 sets x 4 ways x 32 B = 16 KiB
-  parameter int WAYS     = 4,                    // 2 or 4
+  parameter int WAYS     = 4,                    // 2, 4 or 8
   parameter int MSHRS    = 4,                    // refills in flight (2..4)
   parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)
   parameter int JUMP_ENTRIES = 1024,             // jump prefetch: table entries (0: none)
