@@ -216,7 +216,7 @@ async def monitor(dut, seen: Counter) -> None:
                 seen["early read in lookup found by the store port"] += 1
             early |= set(hits)
             seen["load and store address in one cycle"] += i(lsu.a_go_ld)
-            seen["store's base from load align stage"] += i(lsu.b_op1_ld)
+            seen["store's base from load align stage"] += i(lsu.b_o1) >> 1 & 1
             seen["store address finds its data there"] += i(lsu.bs_done)
             seen["store address and data in one cycle"] += i(lsu.sd_v) and i(lsu.sd_ix) == i(lsu.bx)
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
@@ -234,7 +234,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["retry after store data"] += i(lsu.m1_retry)
         seen["older exception replaces younger"] += i(c.lsu_exc) and i(c.ex_v) and i(c.ag_age) < i(c.ex_age) \
             and not (kill and i(c.ex_age) > i(c.kill_age))
-        seen["store data from load align stage"] += i(lsu.sd_v) and i(lsu.sd_ld)
+        seen["store data from load align stage"] += i(lsu.sd_v) and i(lsu.sd_o) >> 1 & 1
         seen["store data before its address"] += i(lsu.sd_v) and not i(lsu.sd_done)
         seen["two committed"] += commit == 3
         seen["three committed"] += commit == 7

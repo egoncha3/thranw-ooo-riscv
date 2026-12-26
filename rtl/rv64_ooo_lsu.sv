@@ -102,7 +102,9 @@ module rv64_ooo_lsu
   input  logic [63:0]   i_op1,
   input  logic [63:0]   i_op2,
   input  logic [IXW-1:0] i_ix,                   // issue-queue entry
-  input  logic          i_op1_ld,                // operand comes from the align stage
+  input  logic [W+3:0]  i_o1,                    // which operand it is, one-hot: {write registers, align stage, i_op1}
+  input  logic [W+3:0]  i_o2,
+  input  logic [W+1:0][63:0] wr,                 // the register file's write registers
   input  logic [63:0]   i_imm,
   input  logic [2:0]    i_funct3,
   input  logic          i_box,                   // FLW: NaN-box the word
@@ -118,7 +120,7 @@ module rv64_ooo_lsu
   input  logic          b_valid,
   input  logic [RW-1:0] b_i_rob,
   input  logic [63:0]   b_i_op1,
-  input  logic          b_i_op1_ld,
+  input  logic [W+3:0]  b_i_o1,
   input  logic [IXW-1:0] b_i_ix,
   input  logic [63:0]   b_i_imm,
   input  logic [1:0]    b_i_size,
@@ -146,7 +148,7 @@ module rv64_ooo_lsu
   input  logic [SW-1:0] s_sq,
   input  logic [1:0]    s_size,
   input  logic [63:0]   s_op,
-  input  logic          s_op_ld,                 // comes from the align stage
+  input  logic [W+3:0]  s_o,
 
   // The load in the lookup stage, for early wakeup
   output logic [PW-1:0]    lk_tag,
@@ -233,13 +235,13 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_we, a_amo, a_rl, a_old, a_retry, a_box, a_fence;
+  logic          a_v, a_we, a_amo, a_rl, a_old, a_retry, a_box, a_fence;
   logic [1:0]    a_cbo;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
   logic [4:0]    a_amo_op;
   logic [PW-1:0]    a_d;
-  logic [63:0]   a_op1, a_imm;
+  logic [63:0]   a_imm;
   logic [2:0]    a_f3;
   logic [SW:0]   a_sq;
   logic          a_kill, a_leave;
@@ -248,7 +250,6 @@ module rv64_ooo_lsu
   assign a_age  = a_rob - rob_head;
   assign a_old  = old_v && (old_rob == a_rob);
   assign a_kill = a_sq_k[rp];
-  assign op1    = a_op1_ld ? ld_val : a_op1;
   assign va     = op1 + a_imm;
 
   // ---- translation
@@ -342,8 +343,8 @@ module rv64_ooo_lsu
   logic [1:0]         as_v, a_sq_k;              // valid; squashed now
   logic [1:0][AC-1:0] as_c;
   logic [1:0][63:0]   as_1, as_2;
-  logic [1:0]         as_1l;                     // operand: from the align stage, in this cycle only. (The
-                                                 // second is an atomic's data: that waits for older loads anyway)
+  logic [1:0][W+3:0]  as_o1, as_o2;              // where the operands come from in this cycle: in the first one only
+  logic [1:0][63:0]   as_v1, as_v2;              // the operands
   assign i_ready = !as_v[wp];
   assign a_gone  = a_v && (a_leave || a_kill);
   assign ot_kill = as_v[!rp] && a_sq_k[!rp];
@@ -353,20 +354,31 @@ module rv64_ooo_lsu
     assign as_c[g]   = {rob, c};
     assign age       = rob - rob_head;
     assign a_sq_k[g] = flush || (kill && age > kill_age);
+    always_comb begin
+      as_v1[g] = (as_1[g] & {64{as_o1[g][0]}}) | (ld_val & {64{as_o1[g][1]}});
+      as_v2[g] = (as_2[g] & {64{as_o2[g][0]}}) | (ld_val & {64{as_o2[g][1]}});
+      for (int w = 0; w < W + 2; w++) begin
+        as_v1[g] = as_v1[g] | (wr[w] & {64{as_o1[g][2+w]}});
+        as_v2[g] = as_v2[g] | (wr[w] & {64{as_o2[g][2+w]}});
+      end
+    end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
-        as_v[g] <= 1'b0;  rob <= '0;  c <= '0;  as_1[g] <= 64'b0;  as_2[g] <= 64'b0;  as_1l[g] <= 1'b0;
+        as_v[g] <= 1'b0;  rob <= '0;  c <= '0;  as_1[g] <= 64'b0;  as_2[g] <= 64'b0;  as_o1[g] <= '0;  as_o2[g] <= '0;
       end else if (!as_v[g] && wp == 1'(g)) begin        // (free: may take anything)
         as_v[g]  <= i_valid;                     // (the issue queue has applied the squash)
         rob      <= i_rob;
         c        <= {i_d, i_ix, i_imm, i_funct3, i_box, i_we, i_amo, i_rl, i_amo_op, i_cbo, i_fence, i_sq};
         as_1[g]  <= i_op1;
         as_2[g]  <= i_op2;
-        as_1l[g] <= i_op1_ld;
+        as_o1[g] <= i_o1;
+        as_o2[g] <= i_o2;
       end else begin
         if ((rp == 1'(g)) ? a_gone : a_sq_k[g]) as_v[g] <= 1'b0;
-        if (as_1l[g]) as_1[g] <= ld_val;         // the bypass is there for one cycle
-        as_1l[g] <= 1'b0;
+        as_1[g]  <= as_v1[g];                    // the bypass is there for one cycle
+        as_2[g]  <= as_v2[g];
+        as_o1[g] <= (W+4)'(1);
+        as_o2[g] <= (W+4)'(1);
       end
     end
   end
@@ -381,9 +393,8 @@ module rv64_ooo_lsu
   end
   assign a_v = as_v[rp];
   assign {a_rob, a_d, a_ix, a_imm, a_f3, a_box, a_we, a_amo, a_rl, a_amo_op, a_cbo, a_fence, a_sq} = as_c[rp];
-  assign a_op1    = as_1[rp];
-  assign op2      = as_2[rp];
-  assign a_op1_ld = as_1l[rp];
+  assign op1      = as_v1[rp];
+  assign op2      = as_v2[rp];
 
   // ---- store formatting
   logic [63:0] st_wdata;
@@ -398,9 +409,10 @@ module rv64_ooo_lsu
   // It takes ordinary stores: aligned, cached, page in the D-TLB, allowed. All others go back to the issue
   // queue after a cycle and then through the first AGU: faults, walks and devices start in one place only.
   // Its TLB is a copy: the contents depend on fills and flushes alone.
-  logic           b_v, b_op1_ld, b_ok, b_go, b_mis, b_canon;
+  logic           b_v, b_ok, b_go, b_mis, b_canon;
   logic [RW-1:0]  b_rob, b_age;
-  logic [63:0]    b_op1, b_imm, b_va;
+  logic [63:0]    b_op1, b_imm, b_va, b_base;
+  logic [W+3:0]   b_o1;
   logic [IXW-1:0] b_ix;
   logic [1:0]     b_size;
   logic [SW-1:0]  bx;
@@ -411,7 +423,11 @@ module rv64_ooo_lsu
   logic           bt_hit, bt_r, bt_w, bt_x, bt_u, bt_d, bt_nc, b_perm;
   logic [19:0]    bt_ppn;
   assign b_age  = b_rob - rob_head;
-  assign b_va   = (b_op1_ld ? ld_val : b_op1) + b_imm;
+  always_comb begin
+    b_base = (b_op1 & {64{b_o1[0]}}) | (ld_val & {64{b_o1[1]}});
+    for (int w = 0; w < W + 2; w++) b_base = b_base | (wr[w] & {64{b_o1[2+w]}});
+  end
+  assign b_va   = b_base + b_imm;
   rv64_tlb #(.ENTRIES(8)) u_btlb (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -456,13 +472,13 @@ module rv64_ooo_lsu
   assign bs_rob     = b_rob;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      b_v <= 1'b0;  b_rob <= '0;  b_op1 <= 64'b0;  b_op1_ld <= 1'b0;  b_ix <= '0;  b_imm <= 64'b0;
+      b_v <= 1'b0;  b_rob <= '0;  b_op1 <= 64'b0;  b_o1 <= '0;  b_ix <= '0;  b_imm <= 64'b0;
       b_size <= 2'd0;  bx <= '0;
     end else begin
       b_v      <= b_valid;                       // (the issue queue has applied the squash)
       b_rob    <= b_i_rob;
       b_op1    <= b_i_op1;
-      b_op1_ld <= b_i_op1_ld;
+      b_o1     <= b_i_o1;
       b_ix     <= b_i_ix;
       b_imm    <= b_i_imm;
       b_size   <= b_i_size;
@@ -717,11 +733,15 @@ module rv64_ooo_lsu
   end
 
   // ---- store data: registered with the operand, written the next cycle
-  logic          sd_v, sd_ld;
+  logic          sd_v;
+  logic [W+3:0]  sd_o;
   logic [SW-1:0] sd_ix;
   logic [1:0]    sd_size;
   logic [63:0]   sd_val, sd_op, sd_data;
-  assign sd_op   = sd_ld ? ld_val : sd_val;
+  always_comb begin
+    sd_op = (sd_val & {64{sd_o[0]}}) | (ld_val & {64{sd_o[1]}});
+    for (int w = 0; w < W + 2; w++) sd_op = sd_op | (wr[w] & {64{sd_o[2+w]}});
+  end
   assign iq_st_data = sd_v;
   assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix) || (b_go && bx == sd_ix));
   always_comb begin                              // aligned, so copies in every lane will do
@@ -734,10 +754,10 @@ module rv64_ooo_lsu
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      sd_v <= 1'b0;  sd_ld <= 1'b0;  sd_ix <= '0;  sd_size <= 2'd0;  sd_val <= 64'b0;  sd_rob <= '0;
+      sd_v <= 1'b0;  sd_o <= '0;  sd_ix <= '0;  sd_size <= 2'd0;  sd_val <= 64'b0;  sd_rob <= '0;
     end else begin
       sd_v    <= s_valid;                        // (a squashed one does no harm: its entry is
-      sd_ld   <= s_op_ld;                        //  not handed out again this soon)
+      sd_o    <= s_o;                            //  not handed out again this soon)
       sd_ix   <= s_sq;
       sd_size <= s_size;
       sd_val  <= s_op;
