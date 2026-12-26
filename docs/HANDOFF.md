@@ -78,7 +78,7 @@ Verilator comes first on `PATH`.
   cycles with 512 KiB); that hasn't been through Vivado yet.
 - The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
   before the second memory port), 5.2 billion two wide.
-- 922 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
+- 995 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 

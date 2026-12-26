@@ -1,6 +1,7 @@
 # Two cores: a design study
 
-No RTL of this exists yet, only a model of the protocol (`scripts/cohmodel/`, section 1). *(m)* = measured in this project, *(e)* = estimate.
+Built so far, in no SoC: a model of the protocol (`scripts/cohmodel/`, section 1), the hub (`rtl/rv64_hub.sv`, section 5), and CLINT, PLIC
+and hart ID for two harts. The cores and D$s are untouched (section 6). *(m)* = measured in this project, *(e)* = estimate.
 **The design:** two out-of-order cores; the D$s stay write-back and become coherent (MESI) through a small **hub in front of the L2**
 that keeps a copy of their tags. Built in steps that each pay off, or at least cost nothing, with one core.
 
@@ -146,8 +147,8 @@ Work *(e)*: hours of one session including simulations. For comparison: data pre
 | | Step | Hours | With one core |
 |---|---|---:|---|
 | 1 | Protocol model; the rules above settled: **done** | 3 | nothing changes |
-| 2 | `mhartid`, CLINT, PLIC, IDs for N harts; FENCE complete | 4 | merge early; measure the FENCE |
-| 3 | Hub, D$ with probes; **devices coherent** | 14 | merge early: Ubuntu's disk and network then test every probe. Must cost at most 1% |
+| 2 | `mhartid`, CLINT, PLIC for N harts: **done** (parameters `HARTID`, `HARTS`). Left: IDs at the L2, FENCE complete | 4 | merge early; measure the FENCE |
+| 3 | Hub: **done**, by itself. Left: D$ with probes; **devices coherent** | 14 | merge early: Ubuntu's disk and network then test every probe. Must cost at most 1% |
 | 4 | I$ misses through the hub, FENCE.I without flush | 4 | merge early: faster |
 | 5 | Checker with golden memory, invariants, litmus tests | 10 | the checker can run with one |
 | 6 | Two in-order cores in simulation, stress, Linux SMP | 12 | `HARTS=1` stays the default |
@@ -156,3 +157,69 @@ Work *(e)*: hours of one session including simulations. For comparison: data pre
 
 About 65 to 70 hours, half of it before a second core exists. The riskiest are 3 and 7. Steps 2 to 4 are worth having alone. In Vivado the
 hub should stay off the slowest paths, as the L2 does; two cores on half the chip may cost some MHz in wiring. Neither is known.
+
+## 5. The hub
+
+`rtl/rv64_hub.sv`, between the cores' memory ports and `rv64_l2`; its header explains it. What it does with a request depends on its kind: `PLAIN` (uncached), `CODE`
+(I$: gets dirty lines from the D$s, the own one too, and isn't listed), `SHARE`, `WRITE`, and `OWN` (exclusive without data, for whole-line stores).
+
+- **Speed:** a request that meets no other core passes in the cycle in which it comes, so an L2 hit costs no cycle more. One that needs a probe: the probe is out 2 cycles
+  later, and the read goes to the L2 2 cycles after the answer.
+- **Size** *(m, Yosys)*: 2,900 LUTs including 352 for the tag copies, about 1,500 flip-flops. **Longest path** with the L2 behind it: 19.6 ns by the estimate of `fpga/paths.py`; the L2
+  alone has 16.2, the cores 23 to 28. In a real SoC the D$'s request and the crossbar come before it: not measured.
+- **Tested** (`tests/unit/tb_hub.py`): two D$ models that follow the rules of section 1 with random delays, against a golden memory; behind the hub a memory that does everything the
+  L2's promises allow, or the real L2. All 40 injected bugs are caught. 15 of the D$'s rules are switched off one by one, and the test notices each. `probe-before-cbo` it can't see: that
+  takes a D$ that looks at probes less than every cycle. The rules for the load queue have only their model.
+- **Two things that the model didn't have:** a read must not leave in the very cycle in which a write to its line is confirmed, as the L2's promise starts after it. And the way in which
+  the hub lists a line twice (dropped quietly, fetched again into another way) does no harm.
+- **Left for the SoC:** `rv64_l2` needs IDs of 5 bits; `rv64_biu` and the crossbar must pass kind, way and "exclusive" along; requests per core only from IDs 0..3, 8..11 and 15.
+- **CLINT and PLIC:** with one hart Yosys proves both equal to the ones before. **Reset:** the second hart needs no logic of its own. Both start together, and OpenSBI chooses.
+  But cores and hub may only be reset *together*, once every core's `rv64_axi_halt` is idle: the hub would wait for ever for an answer from a D$ in reset.
+
+## 6. The D$'s side, on paper
+
+Nothing of this is built or tested. It follows `rv64_dcache` as of 8da6edb.
+
+**State.** One more bit per line, `excl`; `dirty` implies it. A refill sets it from the hub's `rexcl`. New per miss register: kind, `own` (no data comes), and which write-back it waits for.
+
+**Ports.** `pb_valid / ready, line, take, id` in; `ans_valid, id, kept` out; `lost_valid, line` to the load/store unit; kind and way with each read request, `own_valid / id` back.
+
+**What changes for each user of the cache**
+
+| | Change |
+|---|---|
+| Load hit, load miss | none; the miss asks for `SHARE`. Its data is taken from the refill beats, so a waiting load has had its use before a probe can come |
+| Store | hits only if `excl`. A shared line is a miss into the same way (`go_way` = the way that hits, valid bit cleared), kind `WRITE` |
+| Refill for a later store (`pf`), stride prefetcher (`hp`) | `WRITE` and `SHARE` |
+| Whole-line store (`st_full`) | `OWN` instead of a line that is valid at once: some 3 cycles more. Probes and replacement wait until all four are written |
+| Atomic, LR | need `excl` in `S_LOOK`, else `WRITE`. SC also fails if the line isn't exclusive any more |
+| CBO.FLUSH and INVAL; CLEAN | first get the line with `WRITE`, or `SHARE`: that empties the other D$. Then as today. No new operation in the hub |
+| FENCE.I | only waits for the stores; no flush of the D$ |
+| Replacement | a request waits until the address of its victim's write-back is accepted (measured above). Cleaned lines: simply until no CBO's write-back has its address open |
+
+**A probe,** one at a time in a register `pb`:
+1. *Look.* It gets port 1 as `pf` and `hp` do, chosen a cycle ahead (`alt_line`), before both of them, and between two sets of a flush. It also gets every second cycle of an atomic that waits
+   in `S_LOOK` for its miss. It never waits for `m_v` or a request of its own for the line.
+2. *Act.* Dirty: into the write-back queue, when there is a place and no load uses the data read port. After 7 cycles of loads it takes the port, and the load looks up again, which the
+   users can handle today. Then `valid` or `excl` and `dirty` are cleared. Not in a cycle in which a load's miss replaces a line: then one `lost` port is enough.
+3. *Answer,* once no entry of the write-back queue has the line (the comparators `p1_wbh` exist).
+
+**When a probe has to wait:** only for (a) the line that the store at the *head* of the queue, or an atomic, has just received: one register `keep`, set with the last beat, cleared by the store,
+or after 16 cycles; (b) a whole line half written; (c) the line of an LR, up to 60 cycles after it, and once per arrival: an LR that finds a probe waiting lets it go first. The line isn't replaced
+either in these cases. **Not for lines that `pf` has fetched for later stores:** core 0 could hold X until its older store to Y is done, and core 1 the other way round, for ever.
+Stores have committed and atomics can't be squashed, so nobody keeps a line for an instruction that is gone.
+
+**Reservation:** ends with `take`, and with every miss that replaces or refetches its line, besides SC.
+
+**Load queue (OOO).** The load table has address and bytes of every load in flight. New: a bit `lost` per entry, set when `lost_line` matches (32 comparisons of 27 bits), also for loads that got their value from the
+store queue, and for the one in the lookup stage in that very cycle. When a load has looked up, it is compared with the younger entries as a store is today, but only those with `lost`; they
+go into `viol`. A cycle later is early enough, as nothing younger commits before it. A load that misses is compared at its lookup, too: from then on the line is on its way, and younger loads get the same data.
+
+**FENCE:** `a_go_fn` also waits for `drained` if the fence orders writes before reads; in `rv64_dmem` for the empty store buffer.
+
+**With one core** (`HARTS = 1`): `excl` constant 1, no probe, no waiting for write addresses, `OWN` at once. All of it falls away in synthesis, and cycles stay as they are.
+
+**Order of work:** (1) `excl`, kinds and the wait, with the hub and *one* core in the SoC: the cycles must match but for the measured 0.2 to 0.4% and the whole-line stores; (2) probes, in a unit test of
+the real D$ against the hub, with `tb_hub.py`'s other D$ as the partner; (3) reservation and CBOs; (4) load queue; (5) two in-order cores.
+
+**Estimates** *(e)*: D$ 700 LUTs and 600 flip-flops, load/store unit 1,000 LUTs. Risk for the clock: `excl` in the store's hit path, and the comparison of loads with the load table.
