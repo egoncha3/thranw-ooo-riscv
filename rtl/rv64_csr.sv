@@ -36,7 +36,8 @@ module rv64_csr
   import rv64_pkg::*;
 #(
   parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
-  parameter logic        FPU         = 1'b0
+  parameter logic        FPU         = 1'b0,
+  parameter int          HARTID      = 0         // mhartid
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -227,7 +228,8 @@ module rv64_csr
         if (!addr[0]) rdata = {61'b0, frm};
       end
       12'h301: rdata = MISA;
-      12'hF11, 12'hF12, 12'hF13, 12'hF14, 12'hF15: rdata = 64'b0;
+      12'hF11, 12'hF12, 12'hF13, 12'hF15: rdata = 64'b0;
+      12'hF14: rdata = 64'(HARTID);
       12'h300: rdata = mstatus_r;
       12'h302: rdata = {48'b0, medeleg};
       12'h303: rdata = {52'b0, mideleg};

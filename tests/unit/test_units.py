@@ -33,6 +33,7 @@ UNITS = [                                   # (toplevel, module, test filter)
     ("rv64_tlb", "tb_tlb", None),
     ("rv64_uart", "tb_uart", None),
     ("rv64_plic", "tb_plic", None),
+    ("rv64_clint", "tb_clint", None),
     ("rv64_hub", "tb_hub", None),
 ]
 
@@ -66,6 +67,16 @@ def test_rvc_expand_with_fp():
     """The same exhaustive check with the compressed FP loads and stores."""
     sim.run_test("rv64_rvc_expand", "tb_rvc", sim.BUILD / "unit" / "rv64_rvc_expand_fp",
                  extra_env={"RVC_FPU": "1"}, params=(("FPU", 1),))
+
+
+@pytest.mark.parametrize("unit", ["plic", "clint"])
+def test_two_harts(unit):
+    sim.run_test(f"rv64_{unit}", f"tb_{unit}", sim.BUILD / "unit" / f"rv64_{unit}_2", params=(("HARTS", 2),), extra_env={"HARTS": "2"})
+
+
+@pytest.mark.parametrize("hart", [0, 1])
+def test_hart_id(hart):
+    sim.run_test("rv64_csr", "tb_hartid", sim.BUILD / "unit" / f"rv64_csr_{hart}", params=(("HARTID", hart),), extra_env={"HART": str(hart)})
 
 
 @pytest.mark.parametrize("seed", [2, 5])

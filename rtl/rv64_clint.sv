@@ -1,7 +1,7 @@
 // rv64_clint.sv - core-local interruptor (SiFive-compatible layout)
 //
-//   base + 0x0000  msip       bit 0 = machine software interrupt pending
-//   base + 0x4000  mtimecmp   64-bit (reset: all ones = never)
+//   base + 0x0000 + 4*h  msip       bit 0 = machine software interrupt pending, hart h
+//   base + 0x4000 + 8*h  mtimecmp   64-bit (reset: all ones = never)
 //   base + 0xBFF8  mtime      64-bit (read/write)
 // Registers are accessed as doublewords; byte enables allow 32-bit halves.
 //
@@ -9,7 +9,8 @@
 // Timer interrupt: mtip = (mtime >= mtimecmp).
 
 module rv64_clint #(
-  parameter int TICK_DIV = 1
+  parameter int TICK_DIV = 1,
+  parameter int HARTS    = 1
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -24,12 +25,12 @@ module rv64_clint #(
   output logic [63:0] rdata,
 
   output logic [63:0] mtime,
-  output logic        msip,
-  output logic        mtip
+  output logic [HARTS-1:0] msip,
+  output logic [HARTS-1:0] mtip
 );
 
-  logic [63:0] mtimecmp;
-  logic        msip_r;
+  logic [HARTS-1:0][63:0] mtimecmp;
+  logic [HARTS-1:0]       msip_r;
   logic        tick;
 
   // Optional prescaler
@@ -59,30 +60,30 @@ module rv64_clint #(
     if (!rst_n) begin
       mtime    <= 64'b0;
       mtimecmp <= '1;
-      msip_r   <= 1'b0;
+      msip_r   <= '0;
     end else begin
       if (tick) mtime <= mtime + 64'd1;
       if (wr) begin
-        case ({addr[15:3], 3'b000})
-          16'h0000: if (be[0]) msip_r <= wdata[0];
-          16'h4000: mtimecmp <= merge(mtimecmp, wdata, be);
-          16'hBFF8: mtime    <= merge(mtime,    wdata, be);
-          default: ;
-        endcase
+        for (int h = 0; h < HARTS; h++) begin
+          if (addr[15:3] == 13'(h / 2) && be[h % 2 * 4]) msip_r[h] <= wdata[h % 2 * 32];
+          if (addr[15:3] == 13'h0800 + 13'(h))           mtimecmp[h] <= merge(mtimecmp[h], wdata, be);
+        end
+        if (addr[15:3] == 13'h17FF) mtime <= merge(mtime, wdata, be);
       end
     end
   end
 
   always_comb begin
-    case ({addr[15:3], 3'b000})
-      16'h0000: rdata = {63'b0, msip_r};
-      16'h4000: rdata = mtimecmp;
-      16'hBFF8: rdata = mtime;
-      default:  rdata = 64'b0;
-    endcase
+    rdata = (addr[15:3] == 13'h17FF) ? mtime : 64'b0;
+    for (int h = 0; h < HARTS; h++) begin
+      if (addr[15:3] == 13'(h / 2))        rdata[h % 2 * 32] = msip_r[h];
+      if (addr[15:3] == 13'h0800 + 13'(h)) rdata = mtimecmp[h];
+    end
   end
 
   assign msip = msip_r;
-  assign mtip = (mtime >= mtimecmp);
+  for (genvar h = 0; h < HARTS; h++) begin : g_mtip
+    assign mtip[h] = (mtime >= mtimecmp[h]);
+  end
 
 endmodule
