@@ -125,7 +125,7 @@ async def monitor(dut, seen: Counter) -> None:
             # EX empty: the end of a walk, or a trap found earlier. Otherwise lane 0
             # unless only lane 1 redirects
             x = not i(core.ex0_valid)
-            one = not x and not i(core.lane0_redirect) and not i(core.x_fail)
+            one = not x and not i(core.lane0_redirect) and not i(core.x_fail0)
             pc, ck = (core.x_pc, core.x_ck) if x else (core.ex1_pc, core.ex1_ck) if one else \
                 (core.ex0_pc, core.ex0_ck)
             ck = i(ck)
@@ -133,10 +133,11 @@ async def monitor(dut, seen: Counter) -> None:
             if one and g.groups[ck][1][:3] != g.groups[i(core.ex0_ck)][1][:3]:   # (another state to go back to)
                 seen["lane 1 in another group"] += 1
             jump = None
-            if not one and i(core.mispredict0):
-                kind = "branch" if i(core.ex0_branch) else "jalr" if i(core.ex0_jalr) else \
-                    "jal" if i(core.ex0_jal) else None
-                jump = kind and (kind, i(core.jump_taken), i(core.ex0_rd), i(core.ex0_rs1), i(core.jump_target))
+            if (one and i(core.ex_c1)) or (not one and i(core.mispredict0)):
+                kind = "branch" if i(core.cc_branch) else "jalr" if i(core.cc_jalr) else \
+                    "jal" if i(core.cc_jal) else None
+                jump = kind and (kind, i(core.jump_taken), i(core.cc_rd), i(core.cc_rs1f), i(core.jump_target))
+                seen["lane 1's own branch or jump"] += one
             recovery = (g.recovered(ck, i(pc), jump, seen),
                         f"recovery at pc={i(pc):#x}")
         pushed = g.push(seen)

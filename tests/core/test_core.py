@@ -2628,8 +2628,8 @@ def test_timing_dual_issue_ipc():
 @in_order_only
 def test_timing_load_use_and_forwarding():
     # lw; add-using-it: the add can't pair with its producer and waits one
-    # cycle (load-use) -> 3 cycles per pair, vs 1 cycle when independent
-    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 3.0
+    # cycle (load-use) -> 2 cycles per pair (the next lw goes beside the add), vs 1 cycle when independent
+    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 2.0
     # ALU -> ALU dependence across cycles is forwarded with no stall
     assert slope("fwd_alu", "    add x1, x1, x2\n") == 1.0
 
@@ -2981,6 +2981,10 @@ def test_predictor_checkpoints(kind):
         .align 3
 3:      addi x17, x5, -20
         seqz x17, x17
+        divu x16, x19, x18      # (long enough for fetch to get there)
+        nop
+        nop
+        nop
 4:      divu x14, x5, x18
         bnez x14, 5f            # always taken
         addi x6, x6, 1

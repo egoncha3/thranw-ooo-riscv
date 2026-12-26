@@ -92,6 +92,16 @@ async def monitor(dut, seen: Counter) -> None:
                 seen["lane 1: branch or jump beside MUL or DIV"] += i(core.commit1) and i(core.ex0_muldiv)
                 seen["lane 1: mispredicted, but the load or store beside it traps"] += i(core.mispredict1) and i(core.x_exc)
                 seen["lane 1: mispredicted, but the load or store beside it needs a page walk"] += i(core.mispredict1) and i(core.x_walk)
+            if i(core.ex_s2):
+                seen["two SD"] += i(core.commit1)
+                seen["two SD: in two pages, or uncached"] += i(core.x_split)
+                assert not i(core.commit1) or i(core.mem_va) >> 12 == i(core.alu1_y) >> 12, "two SD with one address check in two pages"
+        if i(m.sb_push) and i(m.m1_st2):
+            seen["two SD: store buffer had two places left"] += i(m.sb_cnt) == len(m.sb_line) - 2
+            seen["two SD in two lines"] += not i(m.same_line2)
+            for n in (2, 3):
+                seen[f"two SD: line complete after {n}"] += i(m.run_n) == n and ((n == 3 and i(m.run_on)) or (n == 2 and i(m.run_on) and i(m.run_on2)))
+        seen["two SD: only one place left in the store buffer"] += i(m.m1_st) and i(m.m1_st2) and i(m.sb_cnt) == len(m.sb_line) - 1
         seen["operand wait"] += i(core.ex_opwait)
         seen["late write, lane 0"] += i(core.take0)
         seen["late write, lane 1"] += i(core.take1)

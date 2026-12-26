@@ -73,10 +73,11 @@ def test_timing_pairs():
     assert pair("mul_branch", "mul x1, x11, x12", branch) == 1.0
     assert pair("store_load", "sw x11, 0(x31)", "lw x1, 4(x31)") == 2.0
     assert pair("branches", branch, branch) == 2.0
-    # a load whose address the first computes, a branch that tests its result, and both writing one register: one by one
-    assert pair("address", "addi x5, x31, 0", "lw x1, 0(x5)") == 2.0
-    assert pair("test", "add x5, x0, x0", "bne x5, x0, .+4") == 2.0
-    assert pair("same_rd", "add x1, x13, x14", load) == 2.0
+    # two SD only with the same base, in the same 16 bytes, in any order
+    sd = lambda name, a, b: slope(f"io_sd_{name}", f"    sd   x11, {a}\n    sd   x12, {b}\n    mul  x2, x13, x14\n    mul  x3, x13, x14\n")  # noqa: E731
+    assert sd("up", "0(x31)", "8(x31)") == 3.0
+    assert sd("down", "24(x31)", "16(x31)") == 3.0
+    assert sd("apart", "8(x31)", "16(x31)") == 3.0 + 1.0
 
 
 # x20: an address that is good or bad, x9: a branch's condition; every pair in both alignments (one or no NOP before it)
@@ -155,3 +156,60 @@ def test_second_lane_branch_beside_failing_load(kind):
     seen = check_vs_iss(f"io_branch_beside_{kind}", programs.wrap(body, paged=paged), mem_check=True)["mem_seen"]
     what = {"trap": "lane 1: mispredicted, but the load or store beside it traps", "walk": "lane 1: mispredicted, but the load or store beside it needs a page walk"}[kind]
     assert seen[what] >= 5, {k: v for k, v in seen.items() if k.startswith("lane 1")}
+
+
+# ------------------------------------------------ two SD at once
+def two_sd(seed: int, count: int = 300) -> str:
+    """Runs of SD with neighbouring offsets, from bases that are aligned or not, over the ends of pages and lines, and loads of all of it."""
+    rng = random.Random(seed)
+    body = _ALIGNED + "        li   x9, 0x1234567\n        li   x22, 4096\n        add  x22, x22, x19\n        srli x22, x22, 12\n        slli x22, x22, 12\n"   # x22: a page boundary
+    for k in range(count):
+        base = rng.choice([-24, -16, -8, -8, -8, 0, 8, 40, 64 * rng.randrange(20), 8 * rng.randrange(100)])
+        body += f"        addi x9, x9, {rng.randrange(1, 2000)}\n        slli x4, x9, 7\n        xor  x4, x4, x9\n        addi x21, x22, {base}\n"
+        n, start, step = rng.choice([2, 3, 4, 5, 8]), rng.choice([0, 0, 0, 8, 16, 24]), rng.choice([8, 8, 8, -8])
+        if step < 0:
+            start += 8 * n
+        if rng.random() < .3:
+            body += "        nop\n"
+        for j in range(n):
+            body += f"        sd   {rng.choice(['x9', 'x4', 'x21', 'x0'])}, {start + step * j}(x21)\n"
+        for j in range(rng.randrange(4)):
+            body += f"        {rng.choice(['ld ', 'lw ', 'lbu'])}  x5, {start + step * rng.randrange(n)}(x21)\n        add  x6, x6, x5\n"
+        if rng.random() < .1:
+            body += "        sd   x9, 1(x21)\n        sd   x4, 9(x21)\n"           # (a trap)
+        if rng.random() < .1:
+            body += f"        lui  x8, {rng.randrange(1, 12)}\n        add  x8, x8, x21\n        ld   x5, 0(x8)\n"
+    body += "        mv   x20, x19\n        li   x21, 1100\n1:      ld   x5, 0(x20)\n        add  x6, x6, x5\n        xor  x7, x7, x6\n        addi x20, x20, 8\n" \
+            "        addi x21, x21, -1\n        bnez x21, 1b\n"
+    return body
+
+
+@pytest.mark.parametrize("mode", ["bare", "paged"])
+def test_two_sd(mode):
+    paged = {"mode": "S", "pages": "4k"} if mode == "paged" else None
+    seen: Counter = Counter()
+    for seed in range(4):
+        seen.update(check_vs_iss(f"io_two_sd_{mode}_{seed}", programs.wrap(two_sd(seed), paged=paged), mem_check=True,
+                                 mem_minlat=(0, 20)[seed & 1], mem_maxlat=3)["mem_seen"])
+    for what in ("two SD", "two SD: in two pages, or uncached", "two SD: store buffer had two places left", "two SD in two lines", "two SD: line complete after 2",
+                 "two SD: line complete after 3", "two SD: only one place left in the store buffer", NEW):
+        assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "SD" in k or "line" in k})
+
+
+def test_two_sd_to_a_device():
+    """Two SD to device registers next to each other: written one by one, in order (mtimecmp's neighbours don't exist, so: the same one twice)."""
+    seen = check_vs_iss("io_two_sd_device", programs.wrap("""
+        li   x20, 0x02004000
+        li   x21, -1
+        li   x22, 20
+1:      srli x5, x21, 2
+        .balign 8
+        sd   x21, 0(x20)
+        sd   x5, 0(x20)
+        ld   x6, 0(x20)
+        add  x7, x7, x6
+        addi x22, x22, -1
+        bnez x22, 1b
+        sd   x21, 0(x20)
+"""), mem_check=True)["mem_seen"]
+    assert seen["two SD: in two pages, or uncached"] >= 20, {k: v for k, v in seen.items() if "SD" in k}

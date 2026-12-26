@@ -202,16 +202,14 @@ module rv64_soc #(
       .retire_st_data (retire_st_data), .retire_pc1 (retire_pc1), .retire_we1 (retire_we1),
       .retire_rd1 (retire_rd1[4:0]), .retire_wdata1 (retire_wdata1),
       .retire_inst1 (retire_inst1), .retire_swap (retire_swap),
+      .retire_st1 (retire_st1), .retire_st_addr1 (retire_st_addr1), .retire_st_data1 (retire_st_data1),
       .trap_valid (trap_valid), .trap_cause (trap_cause), .trap_pc (trap_pc),
       .trap_instret (trap_instret), .bp_mispredict (bp_mispredict),
       .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1] || plic_m),
       .irq_external_s (plic_s),
       .mtime (mtime)
     );
-    assign retire_st1      = 1'b0;
-    assign retire_st_addr1 = 32'b0;
-    assign retire_st_be1   = 8'b0;
-    assign retire_st_data1 = 64'b0;
+    assign retire_st_be1   = 8'hFF;              // (lane 1 stores doublewords only)
     assign {retire_valid2, retire_pc2, retire_inst2, retire_we2, retire_rd2, retire_fflags2,
             retire_wdata2, retire_st2, retire_st_addr2, retire_st_be2, retire_st_data2} = '0;
   end

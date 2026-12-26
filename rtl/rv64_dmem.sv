@@ -44,6 +44,9 @@ module rv64_dmem #(
   input  logic          m1_ptw,                  // a page-table walk
   input  logic [63:0]   m1_wdata,                // already in byte lanes
   input  logic [7:0]    m1_be,                   // bytes accessed (loads too)
+  input  logic          m1_st2,                  // a second store behind this one, both to the cache: a doubleword ...
+  input  logic [11:3]   m1_addr2,                // ... in the same page
+  input  logic [63:0]   m1_wdata2,
   input  logic          m1_flush,                // FENCE.I
   input  logic          m1_fence,                // FENCE that later loads wait for
   input  logic          m1_nc,                   // RAM, but not through the cache
@@ -130,8 +133,15 @@ module rv64_dmem #(
   logic                      sb_push, sb_pop;
   logic [SW-1:0]             sb_tail;
   assign sb_tail = sb_head + sb_cnt[SW-1:0];
-  assign sb_full = (sb_cnt == (SW+1)'(SB_DEPTH));
+  assign sb_full = (sb_cnt == (SW+1)'(SB_DEPTH)) || (m1_st2 && sb_cnt == (SW+1)'(SB_DEPTH - 1));
   assign sb_push = m1_st && !stall;
+  // (two at once: the second goes behind the first)
+  logic                      sb_push2;
+  logic [SW-1:0]             sb_tail2;
+  logic [28:0]               addr2;
+  assign sb_push2 = sb_push && m1_st2;
+  assign sb_tail2 = sb_tail + 1'b1;
+  assign addr2    = {m1_addr[31:12], m1_addr2};
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -147,9 +157,13 @@ module rv64_dmem #(
           sb_addr[i] <= m1_addr[31:3];
           sb_data[i] <= m1_wdata;
           sb_be[i]   <= m1_be;
+        end else if (sb_push2 && sb_tail2 == SW'(i)) begin
+          sb_addr[i] <= addr2;
+          sb_data[i] <= m1_wdata2;
+          sb_be[i]   <= 8'hFF;
         end
       if (sb_pop) sb_head <= sb_head + 1'b1;
-      sb_cnt <= sb_cnt + (SW+1)'(sb_push) - (SW+1)'(sb_pop);
+      sb_cnt <= sb_cnt + (SW+1)'(sb_push) + (SW+1)'(sb_push2) - (SW+1)'(sb_pop);
     end
   end
 
@@ -160,9 +174,14 @@ module rv64_dmem #(
   logic [1:0]          run_n;
   logic [26:0]         last_line;                // of the youngest store
   logic                run_on, same_line, st_full, st_soon;
+  logic [1:0]          run_1;                    // `run_n` after the first of two
+  logic                run_on2, same_line2;
   logic [2:0]          st_late;
   assign same_line = (m1_addr[31:5] == last_line);
   assign run_on    = (m1_be == 8'hFF) && (m1_addr[4:3] == run_n) && (run_n == 2'd0 || same_line);
+  assign run_1     = run_on ? run_n + 2'd1 : {1'b0, (m1_be == 8'hFF) && (m1_addr[4:3] == 2'd0)};
+  assign same_line2 = (m1_addr2[11:5] == m1_addr[11:5]);
+  assign run_on2   = (addr2[1:0] == run_1) && (run_1 == 2'd0 || same_line2);
   assign st_full   = sb_line[sb_head];
   assign st_soon   = (run_n != 2'd0) && (sb_cnt == (SW+1)'(run_n)) && !m2_sp && (st_late != 3'd7);
   always_ff @(posedge clk or negedge rst_n) begin
@@ -174,13 +193,21 @@ module rv64_dmem #(
       st_late   <= '0;
     end else begin
       if (sb_push) begin
-        last_line        <= m1_addr[31:5];
-        run_n            <= run_on ? run_n + 2'd1 : {1'b0, (m1_be == 8'hFF) && (m1_addr[4:3] == 2'd0)};
+        last_line        <= m1_st2 ? addr2[28:2] : m1_addr[31:5];
+        run_n            <= !m1_st2 ? run_1 : run_on2 ? run_1 + 2'd1 : {1'b0, addr2[1:0] == 2'd0};
         sb_line[sb_tail] <= 1'b0;
         sb_skip[sb_tail] <= same_line;
+        if (m1_st2) begin
+          sb_line[sb_tail2] <= 1'b0;
+          sb_skip[sb_tail2] <= same_line2;
+        end
         if (run_on && run_n == 2'd3) begin
           sb_line[sb_tail - SW'(3)] <= 1'b1;
           sb_skip[sb_tail - SW'(3)] <= 1'b1;
+        end
+        if (m1_st2 && run_on2 && run_1 == 2'd3) begin
+          sb_line[sb_tail2 - SW'(3)] <= 1'b1;
+          sb_skip[sb_tail2 - SW'(3)] <= 1'b1;
         end
       end
       st_late <= (st_soon && !sb_pop) ? st_late + 3'd1 : (run_n != 2'd0 && !sb_pop && !sb_push) ? st_late : 3'd0;

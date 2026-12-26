@@ -136,6 +136,9 @@ module rv64_core
   output logic [63:0] retire_pc1,    // lane 1
   output logic [31:0] retire_inst1,
   output logic        retire_swap,   // lane 1's is the older of the two
+  output logic        retire_st1,    // lane 1 wrote a doubleword
+  output logic [31:0] retire_st_addr1,
+  output logic [63:0] retire_st_data1,
   output logic        retire_we1,
   output logic [4:0]  retire_rd1,
   output logic [63:0] retire_wdata1,
@@ -430,7 +433,12 @@ module rv64_core
   // What lane 1 takes besides ALU work, as there is one memory pipe and one branch unit: a load or store behind ALU
   // work, a branch or a jump; a branch or jump behind ALU work, MUL / DIV, a load or a store. Not beside a stale
   // prediction (one of an instruction that doesn't jump) that would need the other's checks
-  logic a_cf, a_mem, b_cf, b_mem, b_waw, pair_mem, pair_cf;
+  // Two SD with the same base and offsets in the same 16 bytes go together: one address check for both. If the base isn't
+  // aligned to 16 bytes, the second may still be in the next page (or before the first): see `s2_fail`
+  logic a_cf, a_mem, b_cf, b_mem, b_waw, pair_mem, pair_cf, pair_sd, no_sd2;
+  assign pair_sd  = (q_inst0[6:0] == 7'h23) && (q_inst1[6:0] == 7'h23) && (q_inst0[14:12] == 3'd3) && (q_inst1[14:12] == 3'd3) &&
+                    (a_rs1 == b_rs1) && (q_inst0[31:25] == q_inst1[31:25]) && (q_inst0[11] == q_inst1[11]) &&
+                    (q_inst0[9:7] == 3'd0) && (q_inst1[9:7] == 3'd0) && !q_pt0 && !q_pt1 && !no_sd2;
   assign a_cf     = a_branch || a_jal || a_jalr;
   assign a_mem    = (a_mem_re || a_mem_we) && !a_amo && !a_cbo;
   assign b_cf     = b_branch || b_jal || b_jalr;
@@ -439,7 +447,7 @@ module rv64_core
   assign pair_mem = b_mem && (a_pipe1 || a_cf) && !q_pt1 && !b_waw;
   assign pair_cf  = b_cf && (a_pipe1 || a_muldiv || a_mem) && !q_pt0;
   assign pop_a   = q_valid0 && !a_load_use && !ex_hold && !walking && !fp_wait;
-  assign pop_b   = pop_a && q_valid1 && ((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf) && !b_raw_on_a && !b_load_use && !a_serial;
+  assign pop_b   = pop_a && q_valid1 && ((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;
   // A redirect is only seen in the cycle after EX found it: what issued
   // meanwhile is in EX then and is dropped there, along with ID and fetch
   assign issue_a   = pop_a && !redirect_q;
@@ -474,6 +482,7 @@ module rv64_core
   logic [7:0]  ex1_alu_op;
   logic [1:0]  ex1_src_a;
   logic        ex_m1, ex_c1;                     // the load or store / the branch or jump is in lane 1
+  logic        ex_s2;                            // both lanes: SD
   logic        ex1_branch, ex1_jal, ex1_jalr;
   logic [2:0]  ex1_funct3;
   logic [63:0] ex1_ptgt;
@@ -510,7 +519,7 @@ module rv64_core
       ex1_rs1_data <= 64'b0; ex1_rs2_data <= 64'b0; ex1_imm <= 64'b0;
       ex1_alu_op <= {2'b00, ALU_ADD}; ex1_src_a <= SRC_A_RS1; ex1_src_b <= SRC_B_IMM;
       ex0_rs1_late <= 1'b0; ex0_rs2_late <= 1'b0; ex1_rs1_late <= 1'b0; ex1_rs2_late <= 1'b0;
-      ex_m1 <= 1'b0;      ex_c1 <= 1'b0;       ex1_mem_re <= 1'b0;  ex1_mem_we <= 1'b0; exl_rd <= 5'd0;
+      ex_m1 <= 1'b0;      ex_c1 <= 1'b0;       ex_s2 <= 1'b0;       ex1_mem_re <= 1'b0;  ex1_mem_we <= 1'b0; exl_rd <= 5'd0;
       ex1_branch <= 1'b0; ex1_jal <= 1'b0;     ex1_jalr <= 1'b0;    ex1_funct3 <= 3'b0;
       ex1_ptgt <= 64'b0;  ex1_raw <= NOP;
     end else if (ex_hold) begin
@@ -603,10 +612,11 @@ module rv64_core
       ex1_alu_op   <= b_alu_op;
       ex1_src_a    <= b_cf ? SRC_A_PC : b_src_a;          // (a jump: the ALU makes the link)
       ex1_src_b    <= b_src_b;
-      ex_m1        <= issue_b && b_mem;
+      ex_m1        <= issue_b && b_mem && !a_mem;
+      ex_s2        <= issue_b && b_mem && a_mem;
       ex_c1        <= issue_b && b_cf;
       ex1_mem_re   <= issue_b && b_mem_re;
-      ex1_mem_we   <= issue_b && b_mem_we;
+      ex1_mem_we   <= issue_b && b_mem_we && !a_mem;      // (the memory pipe's one)
       ex1_branch   <= issue_b && b_branch;
       ex1_jal      <= issue_b && b_jal;
       ex1_jalr     <= issue_b && b_jalr;
@@ -640,6 +650,9 @@ module rv64_core
   logic [63:0] m1b_result, m1b_pc;
   logic [31:0] m1b_raw, m2b_raw, mw1_raw;        // (trace)
   logic        m1_swap, m2_swap, mw_swap;        // (trace) the first is the younger one
+  logic        m1_st2, m2_st2, mw_st2;           // a store in lane 1: SD, beside another (from M2 on: trace)
+  logic [63:0] m1b_store_data, m2b_st_data, mw1_st_data;
+  logic [31:0] m2b_st_addr, mw1_st_addr;
   logic [4:0]  m1b_rd;
   // M1/M2
   logic        m2a_valid, m2a_reg_we, m2a_mem_re, m2a_fencei;
@@ -829,7 +842,7 @@ module rv64_core
   logic [31:0] paddr;
 
   logic        ptw_fill_nc;
-  rv64_tlb #(.ENTRIES(8)) u_dtlb (
+  rv64_tlb #(.ENTRIES(16)) u_dtlb (
     .clk        (clk),
     .rst_n      (rst_n),
     .flush      (tlb_flush),
@@ -979,6 +992,11 @@ module rv64_core
   // A load or store in lane 1 that fails leaves lane 0 alone. A branch in lane 1 beside a load or store doesn't know in
   // time whether that one passes: it redirects as if it did, and if not, `refail_q` does so again a cycle later.
   logic div_wait, chk_wait, chk_q, go, go_c1, x_exc, x_walk, x_fail, x_fail0, x_sq, refail_q, walking;
+  // Two SD whose second is in another page than the first (then its address is all zeros or all ones where the first's
+  // is the opposite), or that don't go to the cache: both are fetched again, and go one by one
+  logic s2_fail, x_split;
+  assign s2_fail  = (mem_va[11:4] == {8{!alu1_y[4]}} && alu1_y[11:4] == {8{alu1_y[4]}}) || !paddr[31] || paddr[31:28] == 4'hF || (dtrans && dt_nc);
+  assign x_split  = ex_adv && ex0_valid && !irq_take && ex_s2 && s2_fail;
   assign div_wait = ex0_div && !div_ready;
   assign chk_wait = ex0_mem && !chk_q && (ex0_pt || (ex1_valid && ex1_pt && !ex_c1));
   assign ex_busy  = ex0_valid && (div_wait || chk_wait) && !irq_take;
@@ -988,7 +1006,7 @@ module rv64_core
   assign x_sq     = ex_m1 && mispredict0;                 // the load or store is on the wrong path
   assign x_exc    = ex_adv && ex0_valid && !irq_take && exc && !x_sq;
   assign x_walk   = ex_adv && ex0_valid && !irq_take && (d_miss || ex0_itlb) && !x_sq;
-  assign x_fail   = x_exc || x_walk;
+  assign x_fail   = x_exc || x_walk || x_split;
   assign x_fail0  = x_fail && !ex_m1;
   assign walking  = walk_q || ptw_busy || ptw_done;       // ID waits
 
@@ -998,6 +1016,7 @@ module rv64_core
       walk_q  <= 1'b0;
       chk_q   <= 1'b0;
       refail_q <= 1'b0;
+      no_sd2  <= 1'b0;
       x_fetch <= 1'b0;
       x_store <= 1'b0;
       x_cbo   <= 1'b0;
@@ -1010,6 +1029,7 @@ module rv64_core
       exc_q  <= x_exc || (ptw_done && ptw_fault != 2'd0);
       walk_q <= x_walk;
       refail_q <= x_walk && ex_c1;
+      no_sd2 <= x_split || (no_sd2 && !issue_a);
       chk_q  <= ex_adv && ex0_valid && chk_wait;    // (if it failed, EX is empty then)
       if (ex0_valid) begin
         x_fetch <= ex0_itlb;
@@ -1315,7 +1335,7 @@ module rv64_core
       m1a_pc <= 64'b0; m1a_amo_op <= 5'b0; m1a_raw <= NOP;
       m1a_cbo <= 2'b0; m1a_fence <= 1'b0; m1a_nc <= 1'b0;
       m1b_valid <= 1'b0; m1b_reg_we <= 1'b0; m1b_rd <= 5'd0; m1b_result <= 64'b0;
-      m1b_pc <= 64'b0; m1b_raw <= NOP; m1_swap <= 1'b0;
+      m1b_pc <= 64'b0; m1b_raw <= NOP; m1_swap <= 1'b0; m1_st2 <= 1'b0; m1b_store_data <= 64'b0;
       m1a_fp <= 1'b0; m1a_fi <= 1'b0; m1a_fld <= 1'b0; m1a_fd <= 1'b0; m1a_fid <= 5'd0;
     end else if (!mem_stall) begin
       // (a load or store always takes the first of the two: with one from lane 1, they swap)
@@ -1350,6 +1370,8 @@ module rv64_core
       m1b_pc         <= ex_m1 ? ex0_pc  : ex1_pc;
       m1b_raw        <= ex_m1 ? ex0_raw : ex1_raw;
       m1_swap        <= ex_m1;
+      m1_st2         <= commit1 && ex_s2;
+      m1b_store_data <= ex1_rs2_val;
       // The walker's PTE read takes the slot: nothing commits from EX while
       // a walk is in progress
       m1a_ptw        <= ptw_mem_req;
@@ -1425,6 +1447,9 @@ module rv64_core
     .m1_ptw       (m1a_ptw),
     .m1_wdata     (st_wdata),
     .m1_be        (st_be),
+    .m1_st2       (m1_st2),
+    .m1_addr2     (m1b_result[11:3]),
+    .m1_wdata2    (m1b_store_data),
     .m1_flush     (m1a_valid && m1a_fencei),
     .m1_nc        (m1a_nc && !m1a_ptw),
     .m1_fence     (m1a_valid && m1a_fence),
@@ -1477,7 +1502,7 @@ module rv64_core
       m2a_rd <= 5'd0; m2a_funct3 <= 3'b0; m2a_addr_lo <= 3'b0; m2a_result <= 64'b0;
       m2a_pc <= 64'b0; m2a_inst <= NOP; m2a_ptw <= 1'b0;
       m2b_valid <= 1'b0; m2b_reg_we <= 1'b0; m2b_rd <= 5'd0; m2b_result <= 64'b0;
-      m2b_pc <= 64'b0; m2b_raw <= NOP; m2_swap <= 1'b0; m2a_st <= 1'b0; m2a_st_addr <= 32'b0; m2a_st_be <= 8'b0;
+      m2b_pc <= 64'b0; m2b_raw <= NOP; m2_swap <= 1'b0; m2_st2 <= 1'b0; m2b_st_addr <= 32'b0; m2b_st_data <= 64'b0; m2a_st <= 1'b0; m2a_st_addr <= 32'b0; m2a_st_be <= 8'b0;
       m2a_st_data <= 64'b0;
       m2a_fp <= 1'b0; m2a_fi <= 1'b0; m2a_fld <= 1'b0; m2a_fd <= 1'b0; m2a_fid <= 5'd0;
     end else if (!mem_stall) begin
@@ -1504,6 +1529,9 @@ module rv64_core
       m2b_pc      <= m1b_pc;
       m2b_raw     <= m1b_raw;
       m2_swap     <= m1_swap;
+      m2_st2      <= m1_st2;
+      m2b_st_addr <= {m1a_result[31:12], m1b_result[11:3], 3'b000};
+      m2b_st_data <= m1b_store_data;
       m2a_st      <= m1a_valid && m1a_mem_we && !m1a_amo;
       m2a_st_addr <= {m1a_result[31:3], 3'b000};
       m2a_st_be   <= st_be;
@@ -1595,7 +1623,7 @@ module rv64_core
       mw1_valid <= 1'b0; mw1_reg_we <= 1'b0; mw1_rd <= 5'd0; mw1_data <= 64'b0;
       mw0_own <= 1'b0; mw1_own <= 1'b0; mw0_late <= 1'b0; mw0_lid <= 2'd0; mw0_lrd <= 5'd0;
       late_wb_valid <= 1'b0; late_wb_lid <= 2'd0; late_wb_data <= 64'b0;
-      mw1_pc <= 64'b0; mw1_raw <= NOP; mw_swap <= 1'b0; mw0_st <= 1'b0; mw0_st_addr <= 32'b0; mw0_st_be <= 8'b0;
+      mw1_pc <= 64'b0; mw1_raw <= NOP; mw_swap <= 1'b0; mw_st2 <= 1'b0; mw1_st_addr <= 32'b0; mw1_st_data <= 64'b0; mw0_st <= 1'b0; mw0_st_addr <= 32'b0; mw0_st_be <= 8'b0;
       mw0_st_data <= 64'b0;
       mw0_fp <= 1'b0; mw0_fi <= 1'b0; mw0_fld <= 1'b0; mw0_fd <= 1'b0; mw0_fid <= 5'd0;
       mw0_fdata <= 64'b0;
@@ -1627,6 +1655,9 @@ module rv64_core
       mw1_pc     <= m2b_pc;
       mw1_raw    <= m2b_raw;
       mw_swap    <= m2_swap;
+      mw_st2     <= m2_st2;
+      mw1_st_addr <= m2b_st_addr;
+      mw1_st_data <= m2b_st_data;
       mw0_st     <= m2a_st || (m2a_valid && m2_amo_wrote);
       mw0_st_addr <= m2a_st_addr;
       mw0_st_be  <= m2a_st_be;
@@ -1709,6 +1740,9 @@ module rv64_core
   assign retire_pc1    = mw1_pc;
   assign retire_inst1  = mw1_raw;
   assign retire_swap   = mw_swap;
+  assign retire_st1    = mw1_valid && mw_st2;
+  assign retire_st_addr1 = mw1_st_addr;
+  assign retire_st_data1 = mw1_st_data;
   assign retire_we1    = mw1_valid && mw1_own && wb1_rd != 5'd0;
   assign retire_rd1    = wb1_rd;
   assign retire_wdata1 = wb1_data;
