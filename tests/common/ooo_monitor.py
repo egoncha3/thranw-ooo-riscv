@@ -66,6 +66,7 @@ WIDE_EVENTS = [                        # with three instructions per cycle
     "third instruction needs the first's result", "third instruction needs the second's result",
     "third writes the register the first two write", "only the first two of three decoded instructions dispatched",
     "second branch waits for the next cycle", "two arrive behind one that stays", "one arrives behind two that stay",
+    "fetch marker behind two instructions",
     "third commit behind the last checkpoint", "mispredict keeps an older instruction of the same three",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
@@ -221,6 +222,9 @@ async def monitor(dut, seen: Counter) -> None:
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
             seen["store address during a special access"] += i(lsu.sp_busy)
         assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == early, "loads that read too early, and no others"
+        if n_w == 3 and not i(c.redirect):
+            fe = c.u_fetch
+            seen["fetch marker behind two instructions"] += i(fe.b_ok) and i(fe.g_c.lo_v) and i(fe.g_c.lo_fl) and i(c.n_stay) == 0
         seen["store goes back to the first port"] += i(lsu.iq_b_retry)
         seen["load run again"] += i(c.rp_take)
         todo = i(iq.todo) & i(iq.ready) & ~i(iq.fl) & ~i(iq.may)

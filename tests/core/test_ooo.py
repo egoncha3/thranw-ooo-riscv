@@ -1144,6 +1144,8 @@ def test_ooo_corner_cases():
     cbo = {"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}
     run("walk_special", programs.wrap(_walk_beside_special(SPECIAL["device"], rounds=12), paged=cbo), mem_minlat=20)
     run("walk_flush", programs.wrap(_walk_beside_flush(rounds=8), paged=cbo), mem_minlat=20)
+    from test_core import _into_a_page_without_x
+    run("fault_behind", _into_a_page_without_x())
     run("covered_late", programs.wrap(_order(_COVERED_LATE)), mem_minlat=60, mem_maxlat=0)
     for name, body, lat in (("lookup", _FIRST_PORT, 0), ("data", _FIRST_PORT_DATA, 0), ("stays", _FIRST_PORT_STAYS, 60)):
         run(f"first_port_{name}", programs.wrap(_order(body), paged={"mode": "S", "pages": "4k"}), mem_minlat=lat, mem_maxlat=0)

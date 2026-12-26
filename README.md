@@ -825,7 +825,7 @@ cycle that the rename table is the architectural one plus the instructions
 in flight, that each of the 64 physical registers is in exactly one place,
 that queue and checkpoint counts match, and that every redirect restores the
 right predictor state. A finished store must have its address and data, and a store that gets its address must
-report exactly the younger loads that read its bytes too early. It also counts 115 corner cases that the tests must
+report exactly the younger loads that read its bytes too early. It also counts 116 corner cases that the tests must
 reach. A hung program is stopped after 20000 cycles without a commit and the
 core's state is printed (`ooo_debug.py`).
 

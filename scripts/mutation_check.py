@@ -1760,10 +1760,11 @@ MUTATIONS = {
         "rv64_core.sv",
         "!x_fail && !ex0_refetch;",
         "!x_exc && !ex0_refetch;"),
-    "mcountinhibit_write_drops_lane1": (
+    # (nor one for lane 1 beside a write of mcountinhibit, for the same reason as minstret's)
+    "mcountinhibit_writer_not_counted": (
         "rv64_csr.sv",
-        "2'b11:   minstret <= minstret_p2;",
-        "2'b11:   minstret <= minstret_p1;"),
+        "default: minstret <= minstret_p1;\n            endcase\n            inhibit_h3",
+        "default: minstret <= minstret;\n            endcase\n            inhibit_h3"),
     "fencei_no_flush": (
         "rv64_core.sv",
         "assign fencei_take = go && ex0_fencei;",
