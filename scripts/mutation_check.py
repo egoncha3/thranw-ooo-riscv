@@ -4126,7 +4126,7 @@ MUTATIONS = {
         "rv64_ooo_lsu.sv",
         "else if (nx_sel)   sq_same",
         "else if (nx_sel && !m1_back)   sq_same"),
-    "fetch_head_places_differ": (
+    "ooo_fetch_head_places_differ": (     # (only three instructions can be 5 parcels)
         "rv64_fetch.sv",
         "hp[i] <= hp[i] + BW'(ppop);",
         "hp[i] <= hp[i] + BW'(i == 4 && ppop == 4'd5 ? 4'd4 : ppop);"),
