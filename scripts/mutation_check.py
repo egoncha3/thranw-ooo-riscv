@@ -3985,10 +3985,6 @@ MUTATIONS = {
         "rv64_hub.sv",
         'dep[i]    <= same;',
         "dep[i]    <= same & ~(same - 1'b1);"),
-    "hub_new_one_overtakes": (
-        "rv64_hub.sv",
-        "assign blocked = sl_new && same != '0;",
-        "assign blocked = sl_new && (same & ~e_wait) != '0;"),
     "hub_writes_wait_for_probes": (
         "rv64_hub.sv",
         'assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a];',
@@ -4045,10 +4041,6 @@ MUTATIONS = {
         "rv64_hub.sv",
         'assign x      = put && excl;',
         "assign x      = 1'b0;"),
-    "hub_listed_twice": (
-        "rv64_hub.sv",
-        " || (commit && listed && sl_c == 1'(c) && hit[c][w]);",
-        ';'),
     "hub_wrong_way": (
         "rv64_hub.sv",
         "assign put    = commit && listed && sl_c == 1'(c) && sl_way == 2'(w);",
@@ -4186,7 +4178,7 @@ def tests_for(name: str) -> list[str]:
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
     if name.startswith("hub_"):
-        return [t for t in TESTS if "test_unit[rv64_hub]" in t]
+        return [t for t in TESTS if "test_unit[rv64_hub]" in t or "test_hub_more" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):

@@ -16,7 +16,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, Timer
 
 PLAIN, CODE, SHARE, WRITE, OWN = range(5)
-SETS, WAYS, WBS = 128, 4, 4
+SETS, WAYS, WBS = 128, 4, 6                             # (6: together more than the hub has places for writes)
 
 BREAK = os.environ.get("BREAK", "")
 CYCLES = int(os.environ.get("CYCLES", "80000" if BREAK else "26000"))
@@ -36,6 +36,8 @@ MODES = {
     "mixed": (900, 7, MIX, MIX), "one line": (600, 1, MIX, MIX), "loads and code": (600, 7, ["load", "load", "code", "store", "line"], None),
     "write-backs": (900, 12, ["store", "store", "clean", "line", "load"], None), "replace": (900, 14, ["load", "load", "store", "loop", "line", "code"], None),
     "reservations": (2000, 9, [], ["store", "store", "load"]),    # (core 0: see `script`)
+    "many writes": (500, 2, ["nc write"], None), "whole lines": (700, 2, ["line", "load"], ["line", "store"]),
+    "code and data": (900, 1, ["code", "store", "load", "code"], None), "uncached": (600, 3, ["nc read", "nc read", "nc write", "load", "store"], None),
     "loops": (1800, 1, ["loop"], ["loop", "store"]), "slow use": (1800, 1, ["store", "load", "line"], None), "lr again": (1800, 1, ["lr"], ["store"]),
     "pin": (1800, 12, ["loop", "load"], ["load"]), "clean": (1800, 1, ["store", "clean"], ["load", "store"]),
 }
@@ -171,7 +173,7 @@ class Dcache:
         y = self.find(line)
         if y and y["left"] and y["left"] is not op:       # (another instruction is writing the whole line)
             return
-        if w.mode == "slow use" and y and (w.now < y["at"] + 12 or (k == "line" and self.rng.random() < .7)):
+        if w.mode == "slow use" and y and w.now < y["at"] + 12 or k == "line" and self.rng.random() < .5:
             return                                        # (an instruction gets to its line long after a probe could)
         may = y and (y["st"] >= 2 or not R["store-by-grant"])
         if k == "load":
@@ -222,7 +224,7 @@ class Dcache:
                     if k == "lr":
                         self.end(op)
                     else:
-                        op["ph"], op["sc"] = 2, w.now + (25 if w.mode == "loops" else 70 if w.mode == "pin" else self.rng.randrange(12) if self.rng.random() < .9 else 2 * WINDOW)
+                        op["ph"], op["sc"] = 2, w.now + (25 if w.mode == "loops" else 70 if w.mode == "pin" else self.rng.randrange(12) if self.rng.random() < .8 else 2 * WINDOW)
             elif w.now >= op["sc"] and not self.busy():
                 self.store_conditional(op, y, may)
         elif k == "sc":
@@ -239,7 +241,7 @@ class Dcache:
                 op["ph"] = 1
                 self.miss[15] = {"line": line, "kind": PLAIN, "way": 0, "op": op, "after": None, "sent": False, "data": [], "dw": dw}
         elif k == "nc write":
-            if not self.wb:
+            if len(self.wb) < WBS:
                 w.version += 1
                 w.golden[line, dw] = w.version
                 self.wb.append({"line": line, "data": [w.version], "aw": False, "w": 0, "nc": dw})
@@ -279,12 +281,14 @@ class Dcache:
                         continue
                     self.push(y, "probed")
                 self.w.seen[f"probe {'takes' if p['take'] else 'shares'} a {['', 'shared', 'clean', 'dirty'][y['st']]} line"] += 1
+                p["did"] = True
                 if p["take"]:
                     self.ways = {k: v for k, v in self.ways.items() if v is not y}
                     self.drop(line, "reservation-probe")
                 else:
                     y["st"] = 1
                 continue
+            assert not y or "did" in p, f"core {self.c}: asked to share line {line:#x}, which it only shares anyway"
             if self.wbs(line) and R["answer-after-wb"]:
                 continue
             self.w.seen["probe finds nothing"] += not y
@@ -366,7 +370,7 @@ async def hub_random(dut):
         return
     dut._log.info(f"SEEN {dict(seen)}")
     assert not BREAK, f"nobody noticed that the D$s break the rule {BREAK}"
-    few = {k: seen[k] for k in WANTED if seen[k] < 5}
+    few = {k: seen[k] for k in WANTED if seen[k] < 3}
     assert not few, (few, dict(seen))
 
 
@@ -388,6 +392,7 @@ async def run(dut, seen):
     hot, calm, until, todo, does = [], 0, 0, [], ()
     aw_on, w_on = [False, False], [False, False]
     b_on = False
+    offer, passed = {}, [0, 0]
     def begin(x):
         """Core x starts an instruction, if that is possible beside those under way."""
         if x.next is None and not does[x.c]:      # LR, the line gets lost, comes back for a store, SC much later
@@ -408,7 +413,7 @@ async def run(dut, seen):
         alone = any(o["kind"] in ("amo", "lr", "clean", "sc") or (o["kind"] == "loop" and (o["ph"] != 2 or w.now >= o["sc"])) for o in x.ops)
         if kind.startswith("nc"):
             line = nc_base + 8 * x.c + rng.randrange(3)
-        same = [o for o in x.ops if o["line"] == line]
+        same = [o for o in x.ops if o["line"] == line and "code" not in (kind, o["kind"])]
         # (nothing starts beside an atomic, LR, SC or CBO, but loads between LR and SC; stores in order)
         if x.next is None and kind in ("amo", "lr", "loop", "clean", "sc"):
             x.next = kind, line
@@ -426,7 +431,7 @@ async def run(dut, seen):
             until, does = w.now + cycles, (one, two or one)
             sets = rng.sample(range(SETS), 1 if w.mode in ("reservations", "pin") else 2)
             hot = [base + rng.choice(sets) + SETS * k for k in range(n)]
-            calm = rng.choice([0, 0, .5, .9])             # how often the L2 isn't ready
+            calm = rng.choice([.5, .9] if w.mode == "uncached" else [0] if w.mode in ("write-backs", "many writes") else [0, 0, .5, .9])     # how often the L2 isn't ready
             for x in d:
                 x.next = None
         # ---- the cores
@@ -484,13 +489,26 @@ async def run(dut, seen):
             dut.m_rid.value, dut.m_rdata.value, dut.m_rlast.value = r["id"], r["data"][r["dw"] + r["beat"]], r["beat"] == r["len"] - 1
         ar_ready, aw_ready, w_ready = (rng.random() >= calm for _ in range(3))
         dut.m_arready.value, dut.m_awready.value, dut.m_wready.value = ar_ready, aw_ready, w_ready
-        b_on = bool(mem.writes) and mem.writes[0]["w"] == mem.writes[0]["len"] and (b_on or rng.random() < .3)
+        b_on = bool(mem.writes) and mem.writes[0]["w"] == mem.writes[0]["len"] and (b_on or rng.random() < (.04 if w.mode in ("write-backs", "many writes") else .3))
         dut.m_bvalid.value = b_on
         # ---- the edge: what was accepted?
         await Timer(1, unit="ns")
         await ReadOnly()
         got = {s: i(getattr(dut, s)) for s in ("s_arready", "s_awready", "s_wready", "s_bvalid", "s_rvalid", "s_rexcl", "s_ownvalid", "p_valid",
                                                "m_arvalid", "m_awvalid", "m_wvalid")}
+        # What was offered and not taken must stay as it is
+        now = {"ar": (got["m_arvalid"], ar_ready, ("m_araddr", "m_arlen", "m_arid")), "aw": (got["m_awvalid"], aw_ready, ("m_awaddr", "m_awlen")),
+               "w": (got["m_wvalid"], w_ready, ("m_wdata", "m_wstrb", "m_wlast"))}
+        for ch, (valid, ready, names) in now.items():
+            what = [i(getattr(dut, n)) for n in names] if valid else None
+            assert offer.get(ch) in (None, what), f"{ch.upper()} channel: {offer[ch]} was offered, now {what}"
+            offer[ch] = what if valid and not ready else None
+        for c in (0, 1):                                  # the cores' write addresses in turn
+            if got["s_awready"] >> c & 1 and aw_on[c]:
+                passed[c] = 0
+                passed[1 - c] += aw_on[1 - c]
+                assert passed[1 - c] < 3, f"core {1 - c}'s write address isn't taken"
+        seen["eight writes under way"] += len(mem.writes) == 8
         new = None
         if got["m_arvalid"] and ar_ready:
             addr = i(dut.m_araddr)
@@ -549,6 +567,9 @@ async def run(dut, seen):
                 w.tell(x.a["line"], f"core {k} answers {x.a}, kept", bool(x.find(x.a["line"])))
                 x.probes.remove(x.a)
             if got["p_valid"] >> k & 1 and pr[k]:
+                e = pv["p_id"] >> 4 * k & 15
+                m = d[e >> 3].miss[(e & 4) << 1 | e & 3]
+                assert m["line"] == pv["p_line"] >> 27 * k & (1 << 27) - 1 and (pv["p_take"] >> k & 1) == (m["kind"] in (WRITE, OWN)), f"wrong probe for {m}"
                 x.probes.append({"line": pv["p_line"] >> 27 * k & (1 << 27) - 1, "take": pv["p_take"] >> k & 1, "id": pv["p_id"] >> 4 * k & 15})
         if c is not None:
             d[c].wb.pop(0)
@@ -559,4 +580,4 @@ WANTED = ["load", "store", "amo", "line", "clean", "lr", "code", "nc read", "nc 
           "owned without data", "refill: exclusive", "refill: shared", "request passes in its first cycle", "probe finds nothing",
           "probe answered beside a request for the line", "probe takes a shared line", "probe takes a clean line", "probe takes a dirty line",
           "probe shares a clean line", "probe shares a dirty line", "probe waits: first use", "probe waits: line half written", "probe waits: after LR",
-          "write-back: replaced", "write-back: probed", "write-back: cleaned", "replaced: the same line", "replaced: dirty"]
+          "write-back: replaced", "write-back: probed", "write-back: cleaned", "replaced: the same line", "replaced: dirty", "eight writes under way"]

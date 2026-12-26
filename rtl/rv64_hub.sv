@@ -4,7 +4,7 @@
 // so a request that finds no other core in its way costs no extra cycle.
 //
 // The hub holds a copy of the tags of every D$ (`g_copy`: valid, exclusive, tag). It may list a line that a D$ has dropped
-// quietly, but never misses one that a D$ holds. A request (`arkind`) says what it is for:
+// quietly (or the same line in two ways), but never misses one that a D$ holds. A request (`arkind`) says what it is for:
 //   PLAIN   uncached: goes through, the hub looks at nothing
 //   CODE    an I$ refill: gets the latest data, isn't listed. A D$ that may have changed the line is asked first, the own one too
 //   SHARE   a D$ refill for loads. Exclusive if no other D$ holds the line (`rexcl`)
@@ -242,9 +242,9 @@ module rv64_hub #(
       assign hit[c][w]   = q[TW+1] && q[TW-1:0] == sl_line[26:IW];
       assign hit_x[c][w] = hit[c][w] && q[TW];
       assign put    = commit && listed && sl_c == 1'(c) && sl_way == 2'(w);
-      // answered: taken away, or shared from now on. And a line that this D$ gets again may be listed in another way
+      // answered: taken away, or shared from now on
       assign probed = commit && sl_ans && e_tgt[sl_e] == 1'(c) && hit[c][w];
-      assign we     = init || put || probed || (commit && listed && sl_c == 1'(c) && hit[c][w]);
+      assign we     = init || put || probed;
       assign v      = put || (probed && e_kept[sl_e]);
       assign x      = put && excl;
       always_ff @(posedge clk) if (we) mem[idx] <= init ? '0 : {v, x, sl_line[26:IW]};

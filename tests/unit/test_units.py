@@ -68,6 +68,11 @@ def test_rvc_expand_with_fp():
                  extra_env={"RVC_FPU": "1"}, params=(("FPU", 1),))
 
 
+@pytest.mark.parametrize("seed", [2, 5])
+def test_hub_more(seed):
+    sim.run_test("rv64_hub", "tb_hub", sim.BUILD / "unit" / f"rv64_hub_seed{seed}", extra_env={"SEED": str(seed)})
+
+
 # What the D$ models must do for the hub to work (tb_hub.RULES). The test has to notice if they don't
 HUB_RULES = ["answer-after-wb", "request-after-aw", "miss-after-own-wb", "answer-beside-request", "first-use", "use-by-owner", "store-by-grant",
              "reservation-probe", "reservation-evict", "lr-window", "lr-pinned", "window-ends", "window-once", "special-lets-probes",
