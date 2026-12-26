@@ -31,9 +31,9 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1257 | 93 |
+| In-order | 1308 | 135 |
 | Out-of-order | 1279 | 79 |
-| In-order, `L2_KB=256`, `tests/core` | 419 | 63 |
+| In-order, `L2_KB=256`, `tests/core` | 469 | 105 |
 | Out-of-order, `L2_KB=256`, `tests/core` + `tests/unit` | 510 | 85 |
 | Out-of-order, `ROB=64`, `tests/core` | 450 | 36 |
 | Out-of-order, `WIDTH=2`, `tests/core` | 448 | 38 |
