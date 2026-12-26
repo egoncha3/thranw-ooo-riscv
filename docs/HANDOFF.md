@@ -78,7 +78,8 @@ Verilator comes first on `PATH`.
   cycles with 512 KiB); that hasn't been through Vivado yet.
 - Fewer cycles in the in-order core: loads, stores, branches and jumps in lane 1 as well, whole lines not read, two neighbouring SD
   at once, a D-TLB of 16 entries. Ubuntu's user part with 512 KiB L2: 54.53 -> 46.36 million cycles (-15%). `CORE=inorder
-  scripts/profile/run.sh` shows what each lost issue slot waited for. Not through Vivado yet.
+  scripts/profile/run.sh` shows what each lost issue slot waited for. CoreMark 3.75 -> 4.14 per MHz. Slower: membench's scatter (4.5%) and copy (2.5%).
+  Not through Vivado yet (`fpga/README.md`, "The second lane").
   Tried and not kept: 8 entries in the load-miss queue (0.1%), atomics that start before the store buffer is empty (0.5%).
 - The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
   before the second memory port), 5.2 billion two wide.
