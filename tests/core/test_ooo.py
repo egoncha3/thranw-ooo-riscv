@@ -1194,6 +1194,7 @@ def test_ooo_corner_cases():
     run("branches", programs.wrap(_wrong_path("nop", "".join(
         f"beq x13, x{1 + k % 3}, 2f\n    addi x{5 + k % 3}, x5, 1\n2:  " for k in range(12)) + "nop")))
     run("pair", programs.wrap(_BRANCH_PAIR))
+    run("copies", programs.wrap(_copies(0, 900)))
     # a younger divide starts first and is squashed while it runs
     run("divide", programs.wrap("    li x5, -1\n    li x6, 1\n" + """
         mul  x7, x5, x6

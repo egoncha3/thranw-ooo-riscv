@@ -56,7 +56,15 @@ decided at dispatch: the instruction before it in the decode register may still 
   writes the *replaced* register into the slot at `chead` and advances it. An
   entry between `chead` and `head` belongs to an instruction in flight, so
   moving `head` back is all it takes to give registers back.
-- **Branch recovery:** each control-flow instruction saves the RAT (after its
+- **Copies** (`mv`, `li 0`): the copy runs and has a register of its own, but later readers take the source's register
+  and don't wait for the copy. A second map (`rd_q`) says which register readers take, `of_q` whose that is. When the source
+  is written again, readers go back to the copy's own register, which nearly always has the value by then. So no register
+  ever has two owners, and there is nothing to count: a source's register is freed when the instruction that replaces it
+  commits, and everybody who reads it by way of the copy is older than that one.
+  A reader decoded together with the copy gets the source's number from the decoder already (`x_rs1`, `x_rs2`; from instruction
+  bits only, that stage is a long one). That is true for any two instructions with nothing between them that writes one of the two
+  registers, whether they dispatch together or not. One case still waits: decoded in two bundles, dispatched in one group.
+- **Branch recovery:** each control-flow instruction saves the maps (after its
   own rename) and `head`. A mispredict restores both in one cycle.
 - **Flush at commit** (traps, interrupts): RAT <- ARAT, `head` <- `chead`.
 
@@ -360,6 +368,19 @@ second: a few dozen times in a random program with paging, never without. What h
 data in the same cycle, a load that stays in lookup) is hardly ever tested by accident any more. `test_ooo_first_port_*` do it on
 purpose, and `ooo_monitor.py` counts it ("first port: ...").
 
+Copies (`mv`, `li 0`), million cycles, L2 of 512 KiB, memory 30 cycles away:
+
+| | before | every copy done by rename (upper bound) | **readers take the source** | only those outside the copy's group |
+|---|---:|---:|---:|---:|
+| CoreMark | 12.325 | 11.802 | **11.861** (-3.8%) | 12.189 |
+| Ubuntu, user part | 35.71 | 35.64 (-0.2%) | 35.71 | - |
+| C kernels | 0.3756 | 0.3753 | 0.3762 (+0.15%) | 0.3756 |
+
+Ubuntu gains 0.6% from another small change of the same day: the first store of a whole line waits for the others from
+its commit on, not from the moment it reaches the head of the queue (35.71 -> 35.50 with both;
+the 35.71 in the table is from a prototype of the copies alone).
+`rv64_ooo_rename` alone, for ECP5: 9,381 -> 12,741 LUT4, 588 -> 940 flip-flops, 50 -> 138 LUTRAM cells.
+
 Measured in the RTL on top and not kept: 8 D$ misses in flight +0.3%, with a store queue of 32 as well +1.6% (the queue is on one
 of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4 to 7 are the devices' (`rv64_axi_merge`).
 
@@ -371,7 +392,7 @@ of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4
    only 6% of all mispredicts). Direct jumps alone, from the decode register: about 0.3% of the cycles (an estimate). All of
    them: 0.7 to 1%, but then the return stack and the branch history have to be put right at decode too.
    Restoring the whole return stack after a mispredict, not only its top, was measured: 0.04%.
-3. Register copies that rename does by itself, without an ALU: +4.3% on CoreMark, +0.2% on Ubuntu by the model. A register may
-   then have two names, so freeing needs a count.
+3. Copies that take no ALU at all (now they run, but nobody waits for them): another 0.5% on CoreMark. A register may
+   then have two owners, so freeing needs a count.
 4. Clock speed: next a stage between select and register read. `fpga/README.md` lists the
    longest paths.
