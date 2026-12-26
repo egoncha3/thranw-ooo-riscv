@@ -79,8 +79,10 @@ decided at dispatch: the instruction before it in the decode register may still 
   group is the one with no older one in it.
 - **Stores are split:** address and data issue separately, each as soon as its
   register is ready.
-- Results are written at the end of EX through a write-through register file,
-  so a dependent selected in the producer's EX cycle gets the value.
+- **Results stop in a write register** at the end of EX, one per write port of the register file, and go into its bank a
+  cycle later. A dependent that was selected in the producer's EX cycle takes the value from there at the start of its own
+  EX (`x0_o1` ..: a one-hot choice made at issue). So the end of an operation is one short way, not one to every operand in the
+  core. Only the multiplier takes a fresh result directly: its operands go into the DSPs' registers at issue.
 - **Load hits** wake dependents a cycle early: while a load is in the D$
   lookup its register counts as ready. If the lookup misses, the selection of
   that dependent is cancelled at the end of the same cycle and it stays in the
@@ -89,8 +91,11 @@ decided at dispatch: the instruction before it in the decode register may still 
 - **The select starts from registers.** Whether an entry's operands are ready (`rq`) is worked out as the wakeups
   arrive, a cycle ahead. Whether a memory instruction has nothing older in its way (`clr`) comes from the cycle before, too:
   that may let it go a cycle late, never too early, as what is older only gets less. A retry clears it.
-- **Every operand knows where it is** (`b1` .. `b3`): the register file's bank, and whether it is being written in this
-  very cycle. The wakeup says so, or the register file's table at dispatch. So a read needs no lookup and no compare
+- **A squash is known late, so little looks at it.** A free entry takes whatever dispatch offers, only its valid bit waits
+  for whether that really goes. The store queue does the same with addresses (`sq_av`). A wakeup doesn't ask whether
+  its instruction is being squashed: who waits for it is younger and is squashed, too, and nothing dispatches in the next cycle.
+- **Every operand knows where it is** (`b1` .. `b3`): the register file's bank, and whether the value is only being
+  worked out or still stands in the write register. The wakeup says so, or the register file's table at dispatch. So a read needs no lookup and no compare
   with the write ports. `checks.sv` compares every read with what that would have said.
 
 ## Floating point
@@ -135,9 +140,9 @@ go somewhere else, and is run again if that was wrong.
 - **A refill may start** only if no older store has the load's doubleword, or a cycle later if they didn't have all of it:
   how much they have is known too late for the D$.
 - **Load table:** address and bytes of every load that has read, by ROB number.
-  A store that gets its address compares it with all younger loads, and with
-  the one in the lookup stage in that cycle. A match means the load read too
-  early: a **violation**.
+  A store that got its address compares it with all younger loads in the next cycle, from registers (`vq_*`): the load that
+  was in the lookup stage beside it is in the table by then. Only with that look the store is finished, so no load behind it
+  can commit before. A match means the load read too early: a **violation**.
 - **Repair:** the load is marked. When it is the oldest instruction, everything
   is squashed and fetch restarts at the load itself. By then all older stores
   have committed, so it can't go wrong twice.
