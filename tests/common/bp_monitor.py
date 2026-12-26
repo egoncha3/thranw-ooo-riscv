@@ -129,6 +129,8 @@ async def monitor(dut, seen: Counter) -> None:
             pc, ck = (core.x_pc, core.x_ck) if x else (core.ex1_pc, core.ex1_ck) if one else \
                 (core.ex0_pc, core.ex0_ck)
             ck = i(ck)
+            if x:
+                g.check(i(pc), ck, "trap or walk")
             seen["redirect lane 1" if one else "redirect lane 0"] += 1
             if one and g.groups[ck][1][:3] != g.groups[i(core.ex0_ck)][1][:3]:   # (another state to go back to)
                 seen["lane 1 in another group"] += 1

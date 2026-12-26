@@ -84,7 +84,7 @@ def test_timing_pairs():
 FIRST = {"alu": "addi x4, x4, 3", "lui": "lui  x4, 5", "branch": "beq  x9, x0, 8f", "jal": "jal  x5, 9f\n9:", "load": "lw   x6, 0(x8)", "store": "sw   x4, 4(x8)",
          "alu, same rd": "addi x7, x4, 5", "jal, same rd": "jal  x7, 9f\n9:", "mul": "mul  x6, x4, x11", "div": "divu x6, x4, x11"}
 SECOND = {"load": "lw   x7, 0(x20)", "store": "sw   x4, 8(x20)", "loadb": "lb   x7, 3(x20)", "branch": "bne  x9, x0, 8f", "jal": "jal  x1, 7f\n7:", "jump": "j    8f",
-          "jalr": "jalr x1, 0(x12)", "branch, rs2": "bltu x9, x6, 8f", "branch, rs1": "bltu x6, x9, 8f"}
+          "jalr": "jalr x1, 0(x12)", "c.jalr": "c.jalr x12", "branch, rs2": "bltu x9, x6, 8f", "branch, rs1": "bltu x6, x9, 8f"}
 
 
 def second_lane(seed: int, count: int = 330, bad: bool = True) -> str:
@@ -101,11 +101,11 @@ def second_lane(seed: int, count: int = 330, bad: bool = True) -> str:
         mul  x10, x10, x3
         srli x9, x10, 40
         andi x9, x9, 1
-        li   x20, {off}
+        li   x20, {off if not bad or rng.random() < .85 else 1 << 37}
         add  x20, x20, x19
         la   x12, 8f
         .balign 8
-        {rng.choice(['nop', '', '', 'lw   x6, 4(x8)', 'lw   x6, 4(x8)\n        nop'])}
+        {rng.choice(['nop', '', '', 'lw   x6, 4(x8)', 'lw   x6, 4(x8)\n        nop', 'lw   x6, 4(x8)\n        nop\n        nop', 'lw   x6, 4(x8)\n        nop\n        nop\n        nop'])}
         {first}
         {second}
         {rng.choice(['add  x4, x4, x7', 'add  x4, x4, x6', 'add  x13, x13, x1', 'lw   x7, 4(x8)', 'nop'])}

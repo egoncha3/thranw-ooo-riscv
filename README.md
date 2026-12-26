@@ -148,38 +148,39 @@ zero-wait memory. Cycles:
 
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup | OOO, two wide |
 |---|---:|---:|---:|---:|---:|---:|
-| matmul 16×16 | 30921 | 1.04 | 11111 | 2.90 | 2.78x | 16181 |
-| quicksort 512 | 50938 | 1.15 | 40941 | 1.43 | 1.24x | 42102 |
-| CRC32 2 KiB | 98341 | 1.54 | 88102 | 1.72 | 1.12x | 90141 |
-| sieve 4096 | 56733 | 1.20 | 34802 | 1.96 | 1.63x | 37982 |
+| matmul 16×16 | 26310 | 1.22 | 11111 | 2.90 | 2.37x | 16181 |
+| quicksort 512 | 45061 | 1.30 | 40941 | 1.43 | 1.10x | 42102 |
+| CRC32 2 KiB | 96288 | 1.57 | 88102 | 1.72 | 1.09x | 90141 |
+| sieve 4096 | 43588 | 1.57 | 34802 | 1.96 | 1.25x | 37982 |
 
 "Two wide", here and below: the out-of-order core before it took three instructions per cycle, with one or two
 pipeline registers fewer (those cost it 0.4% on CoreMark and 3.9% on small kernels).
+In order, before loads, stores and branches could use the second lane: 30921, 50938, 98341, 56733.
 
 CoreMark per MHz (`bench/coremark/run.sh`, GCC 13.2, everything in the caches):
 
 | | rv64gc | with Zba, Zbb, Zbs | IPC |
 |---|---:|---:|---:|
-| In-order | 3.75 | 4.16 | 1.28, 1.25 |
+| In-order | 4.14 | 4.67 | 1.42, 1.40 |
+| the same, second lane for ALU work only | 3.75 | 4.16 | 1.28, 1.25 |
 | **Out-of-order** | **6.49** | **7.30** | 2.22, 2.19 |
 | the same, two wide | 5.25 | 6.02 | 1.80, 1.81 |
 
 With the gshare predictor before it was 3.63 / 4.02 and (two wide) 4.96 / 5.60.
 
-Branch-heavy kernels (`bench/branchbench.c`). "Before", in order: bimodal and gshare counters with a chooser, a
-256-entry BTB:
+Branch-heavy kernels (`bench/branchbench.c`). "Before", in order: the second lane for ALU work only:
 
 | Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| lexer | 15059 | 17576 | 8525 | 11223 |
-| interpreter | 29091 | 29074 | 15538 | 22499 |
-| binary search | 42676 | 43762 | 34886 | 35220 |
-| binary tree | 19393 | 19513 | 13994 | 14215 |
-| recursion | 11143 | 11450 | 5822 | 8392 |
-| string match | 29358 | 29361 | 13814 | 19838 |
-| LZ decoder | 44188 | 44655 | 27273 | 30771 |
-| small calls | 7537 | 8522 | 4805 | 6159 |
-| mispredicts, whole program | 8655 | 10207 | 8934 | 8846 |
+| lexer | 12938 | 15059 | 8525 | 11223 |
+| interpreter | 28086 | 29091 | 15538 | 22499 |
+| binary search | 42020 | 42676 | 34886 | 35220 |
+| binary tree | 16298 | 19393 | 13994 | 14215 |
+| recursion | 9802 | 11143 | 5822 | 8392 |
+| string match | 22971 | 29358 | 13814 | 19838 |
+| LZ decoder | 39739 | 44188 | 27273 | 30771 |
+| small calls | 7416 | 7537 | 4805 | 6159 |
+| mispredicts, whole program | 8656 | 8655 | 8934 | 8846 |
 
 Linux starting: the first 45 million instructions of an Ubuntu 24.04 session. All of them are the
 kernel's (earlier versions of this file wrongly called them `ls`, `perl` and `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
@@ -250,8 +251,12 @@ misses. 256 KiB of L2, million cycles, each row on top of the one before:
 | + jump targets and one next line prefetched into the I$ | 57.6 | 48.0 | | |
 | + fetch's own second-level I-TLB | **57.3** | **47.3** | **67.8** | **57.6** |
 | the same with 512 KiB of L2 | **54.5** | **44.9** | **62.1** | **52.4** |
+| + in order: whole lines not read | 51.6 | | | |
+| + loads, stores, branches and jumps in the second lane | 48.2 | | | |
+| + a D-TLB of 16 entries | 47.1 | | | |
+| + two neighbouring SD at once | **46.4** | | | |
 
-From the first row to the last with 256 KiB that is 12% fewer cycles in order and 14% out of order, at 60 cycles 11% and 13%.
+From the first row to the one with a second-level I-TLB that is 12% fewer cycles in order and 14% out of order, at 60 cycles 11% and 13%.
 Two second levels for fetch look like one too many: alone, the I-TLB one was worth 1.8% out of order. Beside the shared one
 it is still worth 0.6% in order and 1.3% out of order, because it saves the wait until the walk is the oldest instruction.
 Without SFENCE.VMA for one page in it, it was 0.5% and 0.9%.
@@ -272,27 +277,29 @@ There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. 
 first-level caches and run without translation: within 0.4% of the cycles they took before.
 
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
-30 cycles before each read reaches the bus). "Before", in order: 16 KiB caches, but one write-back at a time
-and a refill for a store only when it is its turn:
+30 cycles before each read reaches the bus). "Before", in order: the second lane for ALU work only, and lines
+that are overwritten completely were read all the same:
 
 | Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| triad | 33419 | 38557 | 24207 | 24160 |
-| copy | 25764 | 25766 | 11401 | 16265 |
-| stride | 42572 | 43623 | 19074 | 19071 |
+| triad | 17811 | 19241 | 24207 | 24160 |
+| copy | 11922 | 11635 | 11401 | 16265 |
+| stride | 24023 | 24292 | 19074 | 19071 |
 | chase | 35231 | 35231 | 36127 | 36125 |
-| update | 42197 | 42234 | 14332 | 14391 |
-| histogram | 35082 | 35082 | 23815 | 23833 |
-| scatter | 31992 | 90814 | 26947 | 26958 |
+| update | 41172 | 42197 | 14332 | 14391 |
+| histogram | 16287 | 18337 | 23815 | 23833 |
+| scatter | 27504 | 26316 | 26947 | 26958 |
 
 With 256 KiB of second-level cache, which holds all their data (so this shows what a hit is worth, not what a program gains):
 
 | | triad | copy | stride | chase | update | histogram | scatter |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| In-order | 18522 | 10808 | 13875 | 9829 | 17951 | 19222 | 17811 |
+| In-order | 12570 | 8336 | 8837 | 9829 | 16960 | 14714 | 17479 |
+| In-order, before | 14623 | 8327 | 9006 | 9829 | 17985 | 16764 | 17507 |
 | Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
-The kernels start with a clean D$. `triad` got 4% slower out of order: early refills for its stores
+The kernels start with a clean D$. In order, `scatter` got 4.5% and `copy` 2.5% slower with the changes of the second lane and the
+whole lines; the whole program, which also fills the arrays, takes 21% fewer cycles. `triad` got 4% slower out of order: early refills for its stores
 take MSHRs that its loads could use. Three instructions per cycle bring nothing here; the store queue of 16
 entries helps `copy`, and the whole program (which also fills the arrays): 577,000 -> 416,000 cycles.
 
