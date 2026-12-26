@@ -273,6 +273,10 @@ rows below the second one are hacks for simulation only, with 16 KiB unless it s
 | two next lines prefetched instead of one | 36.18 (+1.4%) | |
 | ... with 32 KiB, 8-way | 34.99 (-1.9%) | |
 
+With the changes for the clock merged afterwards: 35.50 -> 34.62, -2.5% again. Path estimates (Yosys, `rv64_fetch` alone, two builds)
+show no clear loss: longest path 20.4 / 21.6 -> 19.6 / 21.6 ns, longest one starting in a register 17.8 / 18.0 -> 19.0 / 18.4 (noise 3 to 7%).
+Not checked in Vivado yet.
+
 Waiting for the I$ still costs 6.0% of the commit slots in the programs (6.5% before): twice the size removes only a part, so most of
 what is left are lines not used for long, or never before.
 
