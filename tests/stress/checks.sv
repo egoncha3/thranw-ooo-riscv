@@ -102,6 +102,7 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2, WBS = 2) (
   `NEVER("a new line that is there or on its way", go && go_new && (p1_h != '0 || p1_mm))
   `NEVER("a new line for something other than a store", go && go_new && !(st_req && state == 3'd0 && !pf_turn))
   `NEVER("the write-back queue runs over", wb_push && wb_full)
+  `NEVER("a refill for an atomic that didn't come", go && !go0 && state == 3'd4 && !sp_req)
   // Together: no read, whoever wants the line, overtakes the write of the same line
   `NEVER("a line is read while it is being written back", early)
   `NEVER("a line is written back while it is being fetched", back)

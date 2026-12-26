@@ -4094,10 +4094,12 @@ MUTATIONS = {
         "rv64_dcache.sv",
         "          if (!sp_soon) state <= S_IDLE;\n",
         ""),
-    "ooo_atomic_guess_looks_anyway": (
+    # (Not: `sp_req` left out of look_hit. The state machine asks for it itself, so only the LRU bits would see the
+    # old address: another replacement, never other data)
+    "ooo_atomic_guess_starts_a_miss": (
         "rv64_dcache.sv",
-        "look_hit = (state == S_LOOK) && sp_req && p1_h",
-        "look_hit = (state == S_LOOK) && p1_h"),
+        "(state == S_LOOK && sp_req)",
+        "(state == S_LOOK)"),
     "ooo_store_address_valid_too_early": (
         "rv64_ooo_lsu.sv",
         "sq_av[i]   <= a_go_st || (sp_busy && sp_done);",
@@ -4110,7 +4112,7 @@ MUTATIONS = {
         "rv64_ooo_lsu.sv",
         "else if (nx_sel)   sq_same",
         "else if (nx_sel && !m1_back)   sq_same"),
-    "fetch_head_places_differ": (
+    "ooo_fetch_head_places_differ": (     # (only three instructions can be 5 parcels)
         "rv64_fetch.sv",
         "hp[i] <= hp[i] + BW'(ppop);",
         "hp[i] <= hp[i] + BW'(i == 4 && ppop == 4'd5 ? 4'd4 : ppop);"),
