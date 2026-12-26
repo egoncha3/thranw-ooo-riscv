@@ -68,6 +68,7 @@ module rv64_l2 #(
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic        s_arvalid,
   output logic        s_arready,
+  input  logic        s_arkill,                  // the read accepted in the cycle before is void: no answer (rv64_hub; else 0)
   output logic [IDW-1:0] s_rid,
   output logic [63:0] s_rdata,
   output logic [1:0]  s_rresp,
@@ -166,6 +167,13 @@ module rv64_l2 #(
   logic [1:0]  rq_sel, op_src;                   // chosen now; of the operation under way
   logic [2:0]  rq_at;                            // where a new one goes
   assign s_arready = !rq_n[2] && !init;
+  // Called back: taken out by an operation that does nothing. It can't have begun to do anything yet
+  logic [RQ-1:0] rq_dead, dead_now;
+  logic          op_dead, new_v;
+  logic [1:0]    new_at;                         // where the last one went
+  for (genvar g = 0; g < RQ; g++) begin : g_dead
+    assign dead_now[g] = rq_dead[g] || (s_arkill && new_v && new_at == 2'(g));
+  end
   assign rq_push   = s_arvalid && s_arready;
   assign rq_at     = rq_n - 3'(rq_pop);
 
@@ -319,7 +327,7 @@ module rv64_l2 #(
   assign hit      = hit_w != '0;                 // (also a line that is still coming)
   assign coming   = ms_same != '0;
   assign free     = !in_eq && ms_clash == '0 && !(vic_dirty && (eq_a - eq_b) == 3'd4) && (op_full || !ms_full);
-  assign take     = dec && !(op_kind == READ && in_wq);
+  assign take     = dec && !op_dead && !(op_kind == READ && in_wq);
   assign go_hit   = take && hit && !coming;
   assign go_miss  = take && !hit && free;
   assign go_join  = take && op_kind == READ && (ms_same & ~ms_dem & ~ms_begun) != '0;
@@ -353,7 +361,7 @@ module rv64_l2 #(
   assign go_read  = go_hit && op_kind == READ;
   assign go_write = (go_hit && op_kind == WRITE) || (go_miss && op_full);
   assign go_fetch = go_miss && !op_full;
-  assign retry    = dec && !(go_read || go_write || go_join || (go_miss && op_kind == READ));
+  assign retry    = dec && !op_dead && !(go_read || go_write || go_join || (go_miss && op_kind == READ));
   assign rq_pop   = dec && op_kind == READ && !retry;
 
   // ========================================== the beats of an operation (ph 1..3, 0)
@@ -503,6 +511,7 @@ module rv64_l2 #(
       t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_pf <= 1'b0;  t_tree <= '0;
       wr_v     <= 1'b0;  wr_way <= '0;  wr_addr <= '0;  wr_be <= '0;  wr_data <= '0;
       rq_n     <= '0;  rq_v <= '0;  rq_w <= '0;
+      rq_dead  <= '0;  op_dead <= 1'b0;  new_v <= 1'b0;  new_at <= '0;
       wq_aw    <= '0;  wq_w <= '0;  wq_ap <= '0;  wq_b <= '0;  wq_beat <= '0;
       wq_wait  <= 1'b0;  w_first <= 1'b0;
       eq_a     <= '0;  eq_f <= '0;  eq_aw <= '0;  eq_w <= '0;  eq_b <= '0;  eq_beat <= '0;
@@ -527,6 +536,7 @@ module rv64_l2 #(
       // --- the operation
       if (start) begin
         op_v <= 1'b1;  ph <= 2'd1;
+        op_dead <= st_kind == READ && dead_now[rq_sel];
         op_kind <= st_kind;  op_line <= st_line;  op_off <= st_off;
         op_len  <= rq_len[rq_sel];  op_id <= rq_id[rq_sel];  op_src <= rq_sel;
         line_q  <= st_line;  off_q <= st_off;  len_q <= rq_len[rq_sel];  id_q <= rq_id[rq_sel];
@@ -581,7 +591,14 @@ module rv64_l2 #(
         rq_off[rq_at[1:0]]  <= s_araddr[4:3];
         rq_len[rq_at[1:0]]  <= s_arlen[1:0];
       end
-      rq_n <= rq_at + 3'(rq_push);
+      rq_n   <= rq_at + 3'(rq_push);
+      new_v  <= rq_push;
+      new_at <= rq_at[1:0];
+      for (int i = 0; i < RQ; i++) begin
+        if (rq_push && rq_at[1:0] == 2'(i))   rq_dead[i] <= 1'b0;
+        else if (rq_pop && 2'(i) >= op_src)   rq_dead[i] <= (i < RQ - 1) && dead_now[(i + 1) % RQ];
+        else                                  rq_dead[i] <= dead_now[i];
+      end
       for (int i = 0; i < RQ; i++) begin
         rq_v[i] <= 3'(i) < rq_at + 3'(rq_push);
         if (rel) rq_w[i] <= 1'b0;

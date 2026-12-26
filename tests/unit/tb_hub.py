@@ -25,8 +25,8 @@ L2 = L2 or PORT
 OLD = 0x0000_0013_0000_0013 if L2 else 0                  # memory that nobody has written
 CYCLES = int(os.environ.get("CYCLES", "80000" if BREAK else "40000"))
 TRACE = int(os.environ.get("TRACE", "0"), 0)                   # prints what happens to this line
-PATIENCE = 1500                                           # cycles for one instruction
-WINDOW = 40                                               # after an LR
+PATIENCE = 5000 if L2 else 1500                          # cycles for one instruction
+WINDOW = 160 if L2 else 40                                # after an LR: longer than a miss, else a loop with a load in it never ends
 RULES = ["answer-after-wb", "request-after-aw", "miss-after-own-wb", "answer-beside-request", "first-use", "use-by-owner", "store-by-grant",
          "reservation-probe", "reservation-evict", "lr-window", "lr-pinned", "window-ends", "window-once", "special-lets-probes",
          "own-until-written"]                             # (probe-before-cbo: it takes a D$ that looks at probes less than every cycle)
@@ -333,6 +333,7 @@ class Memory:
     def __init__(self, world):
         self.w, self.rng = world, world.rng
         self.reads, self.writes, self.r = [], [], None
+        self.last = None                                  # the read accepted in the cycle before: it can still be called back
 
     def sample(self, q):
         q["data"] = [self.w.mem.get((q["line"], n), OLD) for n in range(4)]
@@ -341,8 +342,9 @@ class Memory:
         for q in self.reads:
             if not q["data"] and self.rng.random() < .3:
                 self.sample(q)
-        if self.r is None and self.reads and self.rng.random() < .7:
-            q = self.rng.choice(self.reads)
+        old = [q for q in self.reads if q is not self.last]
+        if self.r is None and old and self.rng.random() < .7:
+            q = self.rng.choice(old)
             if not q["data"]:
                 self.sample(q)
             self.r = q
@@ -391,6 +393,8 @@ async def hub_random(dut):
     try:
         await run(dut, seen)
     except AssertionError as e:                           # (one of the checks here, nothing else)
+        if not L2:
+            dut._log.info("entries: " + ", ".join(f"{n} {int(getattr(dut, n).value):#x}" for n in "e_new e_wait e_probe e_ans e_read e_fill e_psent e_wm held rd_v rd_e sl_v wf_v".split()))
         if not BREAK:
             raise
         dut._log.info(f"NOTICED: {e}")
@@ -530,7 +534,7 @@ async def run(dut, seen):
         # ---- the edge: what was accepted?
         await Timer(1, unit="ns")
         await ReadOnly()
-        got = {s: i(getattr(dut, s)) for s in ("s_rvalid", "s_rexcl", "s_ownvalid", "p_valid", "m_arvalid", "m_awvalid", "m_wvalid")}
+        got = {s: i(getattr(dut, s)) for s in ("s_rvalid", "s_rexcl", "s_ownvalid", "p_valid", "m_arvalid", "m_awvalid", "m_wvalid", "m_arkill")}
         got.update({s: i(getattr(dut, t if PORT else s)) for s, t in (("s_arready", "x_arready"), ("s_awready", "aw_go"), ("s_wready", "w_sent"), ("s_bvalid", "w_ack"))})
         if PORT:
             got["s_arready"] = 0
@@ -562,6 +566,11 @@ async def run(dut, seen):
                 assert passed_ar[1 - c] < 3, f"core {1 - c}'s request isn't taken"
         seen["eight writes under way"] += len(mem.writes) == 8
         new = None
+        if got["m_arkill"]:
+            seen["read called back"] += 1
+            if not L2:
+                assert mem.last, "nothing to call back"
+                mem.reads.remove(mem.last)
         if got["m_arvalid"] and ar_ready:
             addr = i(dut.m_araddr)
             new = {"line": addr >> 5, "dw": addr >> 3 & 3, "len": i(dut.m_arlen) + 1, "id": i(dut.m_arid), "beat": 0, "data": None}
@@ -588,6 +597,7 @@ async def run(dut, seen):
             d[c].refill(r["id"] & 15, r["data"][r["dw"] + r["beat"]], r["beat"] == r["len"] - 1, got["s_rexcl"])
             if not L2:
                 mem.done()
+        mem.last = new
         if new and not L2:
             mem.reads.append(new)
             if rng.random() < .5:
@@ -643,4 +653,4 @@ WANTED = ["load", "store", "amo", "line", "clean", "lr", "code", "nc read", "nc 
           "owned without data", "refill: exclusive", "refill: shared", "request passes in its first cycle", "probe finds nothing",
           "probe answered beside a request for the line", "probe takes a shared line", "probe takes a clean line", "probe takes a dirty line",
           "probe shares a clean line", "probe shares a dirty line", "probe waits: first use", "probe waits: line half written", "probe waits: after LR",
-          "write-back: replaced", "write-back: probed", "write-back: cleaned", "replaced: the same line", "replaced: dirty", "eight writes under way"]
+          "write-back: replaced", "write-back: probed", "write-back: cleaned", "replaced: the same line", "replaced: dirty", "eight writes under way", "read called back"]

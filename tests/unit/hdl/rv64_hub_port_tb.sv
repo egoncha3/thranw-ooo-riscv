@@ -42,6 +42,7 @@ module rv64_hub_port_tb #(
   output logic [31:0]           m_araddr, m_awaddr,
   output logic [7:0]            m_arlen, m_awlen, m_wstrb,
   output logic [4:0]            m_arid,
+  output logic                  m_arkill,
   output logic [63:0]           m_wdata,
   output logic                  x_arready, x_awready, x_wready
 );
@@ -126,7 +127,7 @@ module rv64_hub_port_tb #(
     .s_awaddr (m_awaddr), .s_awlen (m_awlen), .s_awvalid (m_awvalid), .s_awready (x_awready),
     .s_wdata (m_wdata), .s_wstrb (m_wstrb), .s_wlast (m_wlast), .s_wvalid (m_wvalid), .s_wready (x_wready),
     .s_bresp (bresp), .s_bvalid (x_bvalid), .s_bready (x_bready),
-    .s_arid (m_arid), .s_araddr (m_araddr), .s_arlen (m_arlen), .s_arvalid (m_arvalid), .s_arready (x_arready),
+    .s_arid (m_arid), .s_arkill (m_arkill), .s_araddr (m_araddr), .s_arlen (m_arlen), .s_arvalid (m_arvalid), .s_arready (x_arready),
     .s_rid (x_rid), .s_rdata (x_rdata), .s_rresp (rresp), .s_rlast (x_rlast), .s_rvalid (x_rvalid), .s_rready (x_rready),
     .m_awaddr (y_awaddr), .m_awlen (y_awlen), .m_awvalid (y_awvalid), .m_awready (y_awready),
     .m_wdata (y_wdata), .m_wstrb (y_wstrb), .m_wlast (y_wlast), .m_wvalid (y_wvalid), .m_wready (y_wready),
