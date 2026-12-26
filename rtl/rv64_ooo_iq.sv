@@ -161,7 +161,6 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]      clr;                  // memory: nothing older in the way
   logic [ENTRIES-1:0]      l1, l2, l3;           // source is the load in the lookup stage
   logic [ENTRIES-1:0][ENTRIES-1:0] older;        // [g][h]: h was there before g
-  logic [W-1:0][ENTRIES-1:0] take;               // entries for the dispatch slots
 
   // ------------------------------------------------------ per-entry status
   logic [ENTRIES-1:0]      ready;                // counts the load in lookup
@@ -344,9 +343,11 @@ module rv64_ooo_iq #(
     end
   end
   assign i_s3_ld = ((pk[0] & r3) == '0);
-  assign i_wk[1:0] = {i_valid[1] && (pk[1] & fast) != '0, i_valid[0] && (pk[0] & fast) != '0};
+  // (even if it is squashed in this cycle: who waits for it is younger and is squashed, too, and nothing dispatches
+  // in the cycle after. So no wakeup hangs on the late kill and flush)
+  assign i_wk[1:0] = {pk_v[1] && pk_ok[1] && (pk[1] & fast) != '0, pk_v[0] && pk_ok[0] && (pk[0] & fast) != '0};
   if (W == 3) begin : g_wk4
-    assign i_wk[2] = i_valid[4] && (pk[4] & fast) != '0;
+    assign i_wk[2] = pk_v[4] && pk_ok[4] && (pk[4] & fast) != '0;
   end
 
   // ---------------------------------------------------------------- leave
@@ -407,13 +408,13 @@ module rv64_ooo_iq #(
     assign dh3[k] = ln_hold && ld_tag == d_s3[k];
   end
 
-  // Slot k takes the k-th free entry (none is valid without those before it). A new entry comes
-  // after all that are there and after those of the slots before its own
+  // Slot k gets the k-th free entry (none is valid without those before it). Whether it really dispatches is known
+  // late (flush), and only the valid bit waits for that: a free entry may take anything, it is written again until
+  // it is used. A new entry comes after all that are there and after those of the slots before its own
   logic [W-1:0][ENTRIES-1:0] there;              // ... all those, for each slot
   for (genvar k = 0; k < W; k++) begin : g_take
-    assign take[k] = fr[k] & {ENTRIES{d_valid[k]}};
     if (k == 0) begin : g_f assign there[k] = v; end
-    else        begin : g_l assign there[k] = there[k-1] | take[k-1]; end
+    else        begin : g_l assign there[k] = there[k-1] | fr[k-1]; end
   end
   // May a new memory instruction go at once? As above, from what is there now and the slots before its own
   logic [W-1:0] d_clr;
@@ -425,7 +426,7 @@ module rv64_ooo_iq #(
     d_clr = '0;
     for (int k = 0; k < W; k++) begin
       d_clr[k] = !any || (!d_amo[k] && (d_st[k] || (!at && (!d_wait[k] || !sta))));
-      if (d_valid[k] && d_cls[k] == CLS_MEM) begin
+      if (d_cls[k] == CLS_MEM) begin           // (it counts only if this one goes; then the slots before went, too)
         any = 1'b1;
         at  = at  || d_amo[k];
         sta = sta || d_st[k];
@@ -433,11 +434,16 @@ module rv64_ooo_iq #(
     end
   end
   logic [W*ENTRIES-1:0] take_f;                  // (flat, for Icarus)
-  assign take_f = take;
+  logic [ENTRIES-1:0]   v_new;
+  assign take_f = fr;
+  always_comb begin
+    v_new = '0;
+    for (int k = 0; k < W; k++) v_new = v_new | (fr[k] & {ENTRIES{d_valid[k]}});
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) older <= '0;
     else for (int g = 0; g < ENTRIES; g++) begin
-      older[g] <= older[g] & ~(there[W-1] & ~v) & ~take[W-1];
+      older[g] <= older[g] & ~(there[W-1] & ~v) & ~fr[W-1];
       for (int k = 0; k < W; k++) if (take_f[ENTRIES*k+g]) older[g] <= there[k];
     end
   end
@@ -465,7 +471,7 @@ module rv64_ooo_iq #(
       r1 <= r1 | w1;
       r2 <= r2 | w2;
       r3 <= r3 | w3;
-      v  <= v & ~gone & ~(young & {ENTRIES{kill}}) & {ENTRIES{!flush}};
+      v  <= (v & ~gone & ~(young & {ENTRIES{kill}}) & {ENTRIES{!flush}}) | v_new;
       ad <= ad_n;
       dd <= dd_n;
       if (st_data)       hd        <= '0;
@@ -476,7 +482,7 @@ module rv64_ooo_iq #(
       for (int k = 0; k < W; k++) begin
         for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
           if (take_f[ENTRIES*k+i]) begin
-            v[i]   <= 1'b1;     rob[i] <= d_rob[k];
+            rob[i] <= d_rob[k];
             c_alu[i] <= (d_cls[k] == CLS_ALU);  c_p0[i] <= (d_cls[k] == CLS_P0);  c_mem[i] <= (d_cls[k] == CLS_MEM);
             s1[i]  <= d_s1[k];  s2[i]  <= d_s2[k];  d[i]   <= d_d[k];
             r1[i]  <= d_r1[k];  r2[i]  <= d_r2[k];

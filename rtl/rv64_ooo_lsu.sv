@@ -556,7 +556,7 @@ module rv64_ooo_lsu
   end
 
   // =============================================================== lookup
-  logic          m1_v, m1_ptw, m1_kill, m1_acc, m1_retry, m1_box;
+  logic          m1_v, m1_ptw, m1_kill, m1_acc, m1_retry, m1_back, m1_gone, m1_box;
   logic [IXW-1:0] m1_ix;
   logic [RW-1:0]    m1_rob, m1_age;
   logic [PW-1:0]    m1_d;
@@ -572,9 +572,11 @@ module rv64_ooo_lsu
   assign m1_age  = m1_rob - rob_head;
   assign m1_kill = !m1_ptw && (flush || (kill && m1_age > kill_age));
   assign m1_acc  = m1_v && (dc_hit || covered || dc_wait);
-  assign m1_retry = m1_v && !m1_ptw && !m1_kill && fw_block && !(old_v && old_rob == m1_rob);
-  assign m1_free = (!m1_v || m1_acc || m1_kill || m1_retry) && !pt_req;
-  assign pt_ack  = pt_req && (!m1_v || m1_acc || m1_kill || m1_retry);
+  assign m1_back  = m1_v && !m1_ptw && fw_block && !(old_v && old_rob == m1_rob);
+  assign m1_retry = m1_back && !m1_kill;
+  assign m1_gone = !m1_v || m1_acc || m1_back;           // (squashed: it is free in the next cycle)
+  assign m1_free = m1_gone && !pt_req;
+  assign pt_ack  = pt_req && m1_gone;
   assign iq_lk_done  = m1_acc && !m1_ptw && !m1_kill;
   assign iq_lk_retry = m1_retry;
   assign iq_lk_ix    = m1_ix;
@@ -706,13 +708,13 @@ module rv64_ooo_lsu
         if (sq_wr[i]) begin
           sq_addr[i] <= pa[31:3];
           sq_be[i]   <= a_be;
-          sq_nop[i]  <= !a_go_st;
-          sq_av[i]   <= 1'b1;
+          sq_nop[i]  <= sp_busy;                 // (then it goes when that is done)
+          sq_av[i]   <= a_go_st || (sp_busy && sp_done);
         end else if (sq_wb[i]) begin
           sq_addr[i] <= b_pa[31:3];
           sq_be[i]   <= b_be;
           sq_nop[i]  <= 1'b0;
-          sq_av[i]   <= 1'b1;
+          sq_av[i]   <= b_go;
         end
       if (sd_v) begin
         sq_data[sd_ix] <= sd_data;
@@ -783,7 +785,7 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       sq_old <= '0;  sq_yng <= '0;
     end else begin
-      sq_old <= nx_in ? (pt_req ? old_c : old_a) : m1_ptw ? old_c : old_m;
+      sq_old <= nx_sel ? (pt_req ? old_c : old_a) : m1_ptw ? old_c : old_m;
       for (int i = 0; i < SQ; i++)
         for (int j = 0; j < SQ; j++)
           sq_yng[i][j] <= (sq_past[i] == sq_past[j]) ? (j > i) : sq_past[i];
@@ -791,21 +793,21 @@ module rv64_ooo_lsu
   end
   // sq_same: the entry has the load's doubleword (sq_addr == m1_addr). Found a cycle
   // ahead, as either address arrives
-  logic [SQ-1:0]    sq_same, sq_wr, sq_wb;       // sq_wr, sq_wb: gets its address now, first / second AGU
-  logic             nx_in, wr_same, wb_same;
+  logic [SQ-1:0]    sq_same, sq_wr, sq_wb;       // sq_wr, sq_wb: may get its address now, first / second AGU (it counts with sq_av)
+  logic             nx_sel, wr_same, wb_same;    // for what may enter now, not for what is in lookup
   logic [28:0]      nx_dw;                       // what is looked up next
-  assign nx_in   = pt_ack || a_go_ld;
+  assign nx_sel  = m1_gone;            // (without a load in lookup the answer doesn't matter)
   assign nx_dw   = pt_req ? pt_addr[31:3] : pa[31:3];
-  assign wr_same = !nx_in ? (pa[31:3] == m1_addr[31:3]) : (!pt_req || pa[31:3] == pt_addr[31:3]);
-  assign wb_same = (b_pa[31:3] == (nx_in ? nx_dw : m1_addr[31:3]));
+  assign wr_same = !nx_sel ? (pa[31:3] == m1_addr[31:3]) : (!pt_req || pa[31:3] == pt_addr[31:3]);
+  assign wb_same = (b_pa[31:3] == (nx_sel ? nx_dw : m1_addr[31:3]));
   for (genvar g = 0; g < SQ; g++) begin : g_same
-    assign sq_wb[g] = b_go && (bx == SW'(g));
-    assign sq_wr[g] = (a_go_st || (sp_busy && sp_done && a_we && !a_amo)) && (ax == SW'(g));
+    assign sq_wb[g] = b_v && (bx == SW'(g));
+    assign sq_wr[g] = a_v && a_we && !a_amo && !a_fence && (ax == SW'(g));
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n)        sq_same[g] <= 1'b1;     // (both addresses are 0)
       else if (sq_wr[g]) sq_same[g] <= wr_same;
       else if (sq_wb[g]) sq_same[g] <= wb_same;
-      else if (nx_in)    sq_same[g] <= (sq_addr[g] == nx_dw);
+      else if (nx_sel)   sq_same[g] <= (sq_addr[g] == nx_dw);
     end
   end
   for (genvar g = 0; g < SQ; g++) begin : g_fw
@@ -857,7 +859,7 @@ module rv64_ooo_lsu
   assign lk_hit = dc_hit || covered;
   assign ln_go   = a_go_ld && (a_d != '0);
   assign ln_tag  = a_d;
-  assign ln_hold = lk_v && !(m1_acc || m1_kill || m1_retry);
+  assign ln_hold = lk_v && !(m1_acc || m1_back);     // (whether it is squashed doesn't matter: its readers are, too)
 
   // =========================================================== load table
   // What each load in flight has read. A store that has got its address looks there in the next cycle, from
@@ -1087,9 +1089,12 @@ module rv64_ooo_lsu
   // beside it: an atomic would read the PTE, the align stage has one place for both results, and a
   // PTE's miss during a flush would lose the dirty line it evicts. Nor in the cycle in which a walk ends:
   // its translation may evict the special access's own one, which then would walk beside itself
-  assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
-                   (drained || am_pass) && !m1_v && !m2_v && !pt_busy && !pt_done &&
-                   (a_amo || !a_we || sq_dv[ax]);
+  logic sp_turn, sp_soon;
+  assign sp_turn = !sp_busy && head_valid && (a_rob == rob_head) && (drained || am_pass) && !m1_v && !m2_v && !pt_busy && !pt_done;
+  assign a_go_sp = a_ready && a_sp && !a_fence && sp_turn && (a_amo || !a_we || sq_dv[ax]);
+  // The D$ hears of an atomic before its address is translated and checked: nearly always it starts now. If
+  // not, the D$ has looked for nothing
+  assign sp_soon = a_v && a_amo && !a_fence && a_cbo == '0 && sp_turn;
   assign fl_done = fl_busy && sp_done;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -1208,7 +1213,7 @@ module rv64_ooo_lsu
     .fill_beat  (fl_beat),
     .fill_data  (fl_data),
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
-    .sp_soon    (a_go_sp && a_amo && a_cbo == '0),
+    .sp_soon    (sp_soon),
     .sp_flush   (fl_busy),
     .sp_amo     (sp_amo),
     .sp_cbo     (sp_cbo),                        // (sp_flush goes first)

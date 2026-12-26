@@ -161,9 +161,10 @@ async def monitor(dut, seen: Counter) -> None:
             assert (i(bits) ^ now) & v == 0, "sources that wait for the load in the lookup stage"
             waits |= now & v
         same = [a == i(lsu.m1_addr) >> 3 for a in fields(i(lsu.sq_addr), 29, n_sq)]
-        assert i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
-        stays = i(lsu.m1_v) and not i(lsu.nx_in) and not i(lsu.m1_acc)
-        seen["store gets its address while a load stays in lookup"] += stays and (i(lsu.sq_wr) | i(lsu.sq_wb)) != 0
+        # (without a load in the lookup stage nobody looks at the answer)
+        assert not i(lsu.m1_v) or i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
+        stays = i(lsu.m1_v) and not i(lsu.m1_gone)
+        seen["store gets its address while a load stays in lookup"] += stays and bool(i(lsu.a_go_st) or i(lsu.b_go))
         seen["load stays in lookup, its result wanted"] += i(lsu.ln_hold) and waits != 0
 
         # -------------------------------------------- what this cycle will do
@@ -370,7 +371,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["decoded before the CSR instruction that decides if it is legal"] += i(c.sy_v) and i(c.sy_csr) \
                 and i(c.q_valid) & 1 and (i(c.d_fst) | i(c.d_frm)) & 1
             seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
-            seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
+            seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_o3) >> 1 & 1
             seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)
             seen["two FP instructions committed"] += commit & 3 == 3 and i(c.rb_fp) >> h0 & 1 and \
                 i(c.rb_fp) >> (h0 + 1) % n_rob & 1

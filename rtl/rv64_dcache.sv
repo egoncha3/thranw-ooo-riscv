@@ -106,7 +106,7 @@ module rv64_dcache #(
   input  logic [7:0]    sp_be,
   input  logic [4:0]    sp_amo_op,               // inst[31:27]
   input  logic          sp_amo_d,                // .D (else .W)
-  input  logic          sp_soon,                 // an atomic, sp_req comes in the next cycle: may start already
+  input  logic          sp_soon,                 // an atomic, sp_req probably comes in the next cycle: may start already
   output logic          sp_done,                 // one-cycle pulse, results valid
   output logic [63:0]   sp_rdata,
   output logic          sp_wrote,                // the atomic wrote memory ...
@@ -191,7 +191,7 @@ module rv64_dcache #(
   assign p1_line = !idle ? sp_addr[31:5] : pf_turn ? alt_line : st_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
   assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
-  assign p1_req  = ((pf_turn || st_req) && idle) || (state == S_LOOK);
+  assign p1_req  = ((pf_turn || st_req) && idle) || (state == S_LOOK && sp_req);
 
   // Per way: tag, valid and dirty bit at each port's set
   logic [WAYS-1:0][TW-1:0] p0_t, p1_t;
@@ -288,7 +288,7 @@ module rv64_dcache #(
   // Used: by a load (also one of a line on its way), by a store or atomic, and
   // a new line as its refill starts
   logic look_hit;
-  assign look_hit = (state == S_LOOK) && p1_h != '0;
+  assign look_hit = (state == S_LOOK) && sp_req && p1_h != '0;
   rv64_plru #(.SETS(SETS), .WAYS(WAYS), .R(2), .T(3)) u_lru (
     .clk (clk), .rst_n (rst_n),
     .r_idx ({p1_idx, p0_idx}), .r_way ({p1_lru, p0_lru}),
@@ -616,7 +616,9 @@ module rv64_dcache #(
           if (ur_valid || (sp_we && wr_ack)) state <= S_DONE;
         end
 
-        S_LOOK: if (look_hit) begin                 // (a miss refills first, via port 1)
+        S_LOOK: if (!sp_req) begin                  // announced, but it didn't come
+          if (!sp_soon) state <= S_IDLE;
+        end else if (look_hit) begin                 // (a miss refills first, via port 1)
           amo_way <= p1_h;
           amo_dw  <= rd_way;
           state   <= S_AMO;

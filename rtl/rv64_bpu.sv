@@ -306,7 +306,8 @@ module rv64_bpu #(
   end
 
   for (genvar o = 0; o < NP; o++) begin : g_bim
-    (* no_rw_check *) logic [1:0] bim [BIM_ENTRIES / HB];
+    // (block RAM although it is small: its address is the end of the longest loop, and it takes that in a register)
+    (* no_rw_check, ram_style = "block" *) logic [1:0] bim [BIM_ENTRIES / HB];
     logic [1:0] q;
 `ifndef YOSYS
     initial for (int i = 0; i < BIM_ENTRIES / HB; i++) bim[i] = 2'b01;
