@@ -3375,7 +3375,7 @@ def test_prefetch_corner_cases():
     """Walks of every kind through 12 KiB, up to four at a time, with stores, atomics and cache control between
     them: what is loaded stays right, and every corner case is reached."""
     seen = Counter()
-    for k, (lat, extra) in enumerate([(None, 0), (0, 30), (0, 0), (3, 15), (2, 30), (8, 0)]):
+    for k, (lat, extra) in enumerate([(None, 0), (0, 30), (0, 0), (3, 15), (2, 30), (8, 0), (0, 60), (4, 45), (6, 20)]):
         rng = random.Random(k)
         body = ""
         for r in range(14):
