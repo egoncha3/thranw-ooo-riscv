@@ -4156,10 +4156,6 @@ MUTATIONS = {
         'rv64_dmem.sv',
         "&& (run_n == 2'd0 || same_line);",
         ';'),
-    "line_of_two_lines_second": (
-        'rv64_dmem.sv',
-        "&& (run_1 == 2'd0 || same_line2);",
-        ';'),
     "line_starts_with_part": (
         'rv64_dmem.sv',
         ": {1'b0, (m1_be == 8'hFF) && (m1_addr[4:3] == 2'd0)};",

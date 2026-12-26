@@ -38,6 +38,38 @@ def test_whole_line_and(kind):
     assert seen[NEW] >= 5, {k: v for k, v in seen.items() if "line" in k}
 
 
+def test_whole_line_but_for_a_word():
+    """The first store of a line is smaller than the others: the line has to be read."""
+    body = _ALIGNED + """
+        mv   x5, x19
+        li   x6, 4096
+        li   x9, 0x12345678
+1:      sd   x9, 0(x5)               # 32 KiB, so the first half leaves the D$
+        addi x9, x9, 0x355
+        addi x5, x5, 8
+        addi x6, x6, -1
+        bnez x6, 1b
+        mv   x5, x19
+        li   x6, 100
+2:      sw   x6, 0(x5)
+        sd   x9, 8(x5)
+        sd   x6, 16(x5)
+        sd   x5, 24(x5)
+        sw   x6, 36(x5)
+        sd   x6, 40(x5)
+        sd   x9, 48(x5)
+        sd   x5, 56(x5)
+        ld   x7, 0(x5)
+        ld   x8, 32(x5)
+        add  x13, x13, x7
+        xor  x13, x13, x8
+        addi x5, x5, 64
+        addi x6, x6, -1
+        bnez x6, 2b
+"""
+    check_vs_iss("io_line_but_for_a_word", programs.wrap(body), mem_check=True, mem_minlat=12)
+
+
 def test_whole_line_of_ptes():
     seen = check_vs_iss("io_whole_line_of_ptes", programs.wrap(whole_line_of_ptes(), paged={"mode": "S", "pages": "4k"}), mem_check=True, mem_minlat=12)["mem_seen"]
     assert seen[NEW] >= 6, {k: v for k, v in seen.items() if "line" in k}
@@ -50,13 +82,14 @@ def test_whole_line_of_code():
 
 def test_timing_whole_lines():
     """Clearing memory doesn't wait for it. (Stores of three quarters of each line do)"""
-    def cost(name, last):
-        body = f"        mv   x5, x19\n        li   x6, 64\n1:      sd   x0, 0(x5)\n        sd   x0, 8(x5)\n        sd   x0, 16(x5)\n        sd   x0, {last}(x5)\n" \
-               "        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, 1b\n"
+    def cost(name, last, gap=""):
+        body = f"        mv   x5, x19\n        li   x6, 64\n        .balign 8\n1:      sd   x0, 0(x5)\n{gap}        sd   x0, 8(x5)\n{gap}        sd   x0, 16(x5)\n{gap}        sd   x0, {last}(x5)\n" \
+               "        mul  x7, x6, x6\n        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, 1b\n"
         return check_vs_iss(name, programs.wrap(_ALIGNED + timed(body, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30)["signature"][SIG_X24] / 64
-    whole, part = cost("io_clear", 24), cost("io_clear_part", 16)
-    print("cycles per line:", whole, part)
-    assert whole < 8 and part > 1.3 * whole, (whole, part)
+    gap = "        addi x8, x8, 1\n"                            # (no two SD at once)
+    whole, single, part = cost("io_clear", 24), cost("io_clear_single", 24, gap), cost("io_clear_part", 16)
+    print("cycles per line:", whole, single, part)
+    assert whole < 8 and single < 9 and part > 1.3 * whole, (whole, single, part)
 
 
 # ------------------------------------------------ the second lane
@@ -165,8 +198,8 @@ def two_sd(seed: int, count: int = 300) -> str:
     rng = random.Random(seed)
     body = _ALIGNED + "        li   x9, 0x1234567\n        li   x22, 4096\n        add  x22, x22, x19\n        srli x22, x22, 12\n        slli x22, x22, 12\n        addi x23, x22, 512\n"   # x22: a page boundary
     for k in range(count):
-        base = rng.choice([-24, -16, -8, -8, -8, 0, 8, 40, 64 * rng.randrange(20), 8 * rng.randrange(100)])
-        body += f"        addi x9, x9, {rng.randrange(1, 2000)}\n        slli x4, x9, 7\n        xor  x4, x4, x9\n        addi x21, x22, {base}\n"
+        base = rng.choice([-24, -16, -8, -8, -8, 0, 8, 40, 64 * rng.randrange(20), 8 * rng.randrange(100)] + [8 * rng.randrange(3400)] * 6)         # (most of them miss)
+        body += f"        addi x9, x9, {rng.randrange(1, 2000)}\n        slli x4, x9, 7\n        xor  x4, x4, x9\n        li   x21, {base}\n        add  x21, x21, x22\n"
         n, start, step = rng.choice([2, 3, 4, 5, 8]), rng.choice([0, 0, 0, 8, 16, 24]), rng.choice([8, 8, 8, -8])
         if step < 0:
             start += 8 * n
@@ -182,7 +215,7 @@ def two_sd(seed: int, count: int = 300) -> str:
             body += "        sd   x9, 1(x21)\n        sd   x4, 9(x21)\n"           # (a trap)
         if rng.random() < .1:
             body += f"        lui  x8, {rng.randrange(1, 12)}\n        add  x8, x8, x21\n        ld   x5, 0(x8)\n"
-    body += "        mv   x20, x19\n        li   x21, 1100\n1:      ld   x5, 0(x20)\n        add  x6, x6, x5\n        xor  x7, x7, x6\n        addi x20, x20, 8\n" \
+    body += "        mv   x20, x19\n        li   x21, 4096\n1:      ld   x5, 0(x20)\n        add  x6, x6, x5\n        xor  x7, x7, x6\n        addi x20, x20, 8\n" \
             "        addi x21, x21, -1\n        bnez x21, 1b\n"
     return body
 
@@ -338,3 +371,26 @@ def test_second_lane_wrong_path_only(mode):
     body += "        addi x21, x21, -1\n        bnez x21, 1b\n"
     seen = check_vs_iss(f"io_wrong_path_only_{mode}", programs.wrap(body, paged={"mode": "S", "pages": "4k"} if mode == "paged" else None), mem_check=True)["mem_seen"]
     assert seen["lane 1: load or store on the wrong path would fail"] >= 20, {k: v for k, v in seen.items() if k.startswith("lane 1")}
+
+
+def test_second_lane_walk_behind_a_jump():
+    """A load that needs a page walk, beside the taken jump in front of it: the predictor goes back to the load's checkpoint."""
+    body = "        li   x21, 20\n        li   x3, 11\n        .balign 8\n        .option push\n        .option norvc\n1:\n"
+    for k in range(4):
+        body += f"""
+        sfence.vma
+        divu x6, x21, x3
+        divu x6, x6, x3
+        add  x13, x13, x6            # (waits: the pair is there by then)
+{"        nop" * (k & 1)}
+        {'j    9f' if k & 2 else 'beq  x0, x0, 9f'}
+        nop
+        nop
+        nop
+9:      lw   x7, {64 * k}(x19)
+        add  x13, x13, x7
+"""
+    body += "        addi x21, x21, -1\n        bnez x21, 1b\n        .option pop\n"
+    res = check_vs_iss("io_walk_behind_jump", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), mem_check=True, bp_check=True)
+    assert res["mem_seen"]["lane 1: load or store needs a page walk"] >= 20, res["mem_seen"]
+    assert res["bp_seen"]["lane 1 in another group"] >= 20, res["bp_seen"]

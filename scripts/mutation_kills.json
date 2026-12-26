@@ -970,6 +970,7 @@
  "lane1_branch_before_divide_done": "tests/core/test_inorder.py::test_second_lane_stale_prediction[bare]",
  "lane1_branch_ignores_interrupt": "tests/core/test_core.py::test_predictor_checkpoints[irq]",
  "lane1_branch_mispredict_lost": "tests/core/test_inorder.py::test_second_lane_stale_prediction[bare]",
+ "lane1_recovers_to_lane0": "tests/core/test_inorder.py::test_second_lane_walk_behind_a_jump",
  "lane1_branch_kills_its_entry": "tests/core/test_core.py::test_predictor_checkpoints[straddle]",
  "sd2_other_base": "tests/core/test_inorder.py::test_two_sd[bare]",
  "sd2_other_block": "tests/core/test_inorder.py::test_timing_pairs",
@@ -984,5 +985,14 @@
  "sb_two_need_two_places": "tests/core/test_inorder.py::test_two_sd[bare]",
  "sb_second_not_counted": "tests/core/test_inorder.py::test_two_sd[bare]",
  "line_any_order": "tests/core/test_inorder.py::test_whole_lines[almost]",
- "line_of_parts": "tests/core/test_inorder.py::test_whole_lines[almost]"
+ "line_of_parts": "tests/core/test_inorder.py::test_whole_lines[almost]",
+ "line_of_two_lines": "tests/core/test_inorder.py::test_two_sd[bare]",
+ "line_starts_with_part": "tests/core/test_inorder.py::test_whole_line_but_for_a_word",
+ "line_flag_stays": "tests/core/test_inorder.py::test_whole_lines[copy]",
+ "line_flag_stays_second": "tests/core/test_inorder.py::test_two_sd[paged]",
+ "line_never_waits": "tests/core/test_inorder.py::test_whole_lines[copy]",
+ "line_waits_for_ever": "tests/core/test_inorder.py::test_whole_lines[almost]",
+ "line_never_found": "tests/core/test_inorder.py::test_timing_whole_lines",
+ "line_never_found_second": "tests/core/test_inorder.py::test_timing_whole_lines",
+ "line_asked_for_all_the_same": "tests/core/test_inorder.py::test_timing_whole_lines"
 }
