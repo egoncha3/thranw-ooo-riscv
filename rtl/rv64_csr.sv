@@ -140,11 +140,10 @@ module rv64_csr
 
   // How many instructions commit is known late: the sums are ready by then.
   // (keep: else Yosys turns this back into one adder behind the choice)
-  (* keep *) logic [63:0] minstret_p1, minstret_p2, minstret_p3, wdata_p1;
+  (* keep *) logic [63:0] minstret_p1, minstret_p2, minstret_p3;
   assign minstret_p1 = minstret + 64'd1;
   assign minstret_p2 = minstret + 64'd2;
   assign minstret_p3 = minstret + 64'd3;         // (three only on the out-of-order core)
-  assign wdata_p1    = wdata + 64'd1;
   assign priv_o      = priv;
   assign mpp_o       = st_mpp;
   assign mprv_o      = st_mprv;
@@ -437,22 +436,15 @@ module rv64_csr
           12'h320: begin
             inhibit_cy <= wdata[0];
             inhibit_ir <= wdata[2];
-            // The writer (lane 0) counts under the old setting, a younger
-            // lane-1 instruction in the same cycle under the new one.
-            case ({!inhibit_ir, !wdata[2] && instret_inc[1]})
-              2'b11:   minstret <= minstret_p2;
-              2'b00:   minstret <= minstret;
-              default: minstret <= minstret_p1;
-            endcase
+            // (it commits alone, and counts under the old setting: above)
             inhibit_h3 <= wdata[3];
             inhibit_h4 <= wdata[4];
             inhibit_h5 <= wdata[5];
           end
           // A write replaces this cycle's increment
           12'hB00: mcycle   <= wdata;
-          // The writing instruction (lane 0) doesn't count itself, but a
-          // younger lane-1 instruction committing in the same cycle does.
-          12'hB02: minstret <= (!inhibit_ir && instret_inc[1]) ? wdata_p1 : wdata;
+          // The writing instruction doesn't count itself. (It commits alone)
+          12'hB02: minstret <= wdata;
           12'hB03: mhpm3    <= wdata;
           12'hB04: mhpm4    <= wdata;
           12'hB05: mhpm5    <= wdata;

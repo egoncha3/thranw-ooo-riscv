@@ -42,6 +42,9 @@ EVENTS = [
     "line that isn't read", "line that isn't read, no free MSHR", "line that isn't read replaces a dirty one",
     "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
     "load in a new line that isn't all written",
+    "copy", "copy of x0", "copy of a copy", "copy back into its source", "copy, its source written behind it in the group",
+    "read by way of a copy", "copy read in its group", "copy's source written in the same group",
+    "squash brings back a copy", "squash takes back a copy", "flush forgets copies",
     "atomic waits for the stores before a FENCE", "atomic's line asked for ahead", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
     "special access", "special access waits for a page walk", "flush waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
@@ -106,8 +109,10 @@ async def monitor(dut, seen: Counter) -> None:
     rat = list(range(n_arch))
     expect_bp = None
     new_line = None
+    after_kill, was = False, []
     idle = 0                           # cycles that an atomic waits without a reason
     fenced = 0                         # committed stores in the queue from before the last FENCE
+    early: set = set()                 # loads that the stores of the last cycle prove wrong
     off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
     cycle = 0
@@ -122,6 +127,9 @@ async def monitor(dut, seen: Counter) -> None:
         # ---------------------------------------------------- check the state
         assert fields(i(rn.arat), pw, n_arch) == arat, "architectural rename table"
         assert fields(i(rn.rat), pw, n_arch) == rat, "rename table"
+        cp_rd, cp_of = fields(i(rn.rd_q), pw, 32), fields(i(rn.of_q), 5, 32)
+        assert cp_rd == [rat[o] for o in cp_of] and cp_of[0] == 0, "map of the copies"
+        copies = [r for r in range(32) if cp_of[r] != r]
         ring, head = fields(i(rn.ring), pw, n_rob), i(rn.head)
         free = n_rob - (head - i(rn.chead)) % (2 * n_rob)
         assert free >= n_rob - len(rob), "registers run out before the ROB does (dispatch counts on it)"
@@ -160,9 +168,10 @@ async def monitor(dut, seen: Counter) -> None:
             assert (i(bits) ^ now) & v == 0, "sources that wait for the load in the lookup stage"
             waits |= now & v
         same = [a == i(lsu.m1_addr) >> 3 for a in fields(i(lsu.sq_addr), 29, n_sq)]
-        assert i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
-        stays = i(lsu.m1_v) and not i(lsu.nx_in) and not i(lsu.m1_acc)
-        seen["store gets its address while a load stays in lookup"] += stays and (i(lsu.sq_wr) | i(lsu.sq_wb)) != 0
+        # (without a load in the lookup stage nobody looks at the answer)
+        assert not i(lsu.m1_v) or i(lsu.sq_same) == sum(1 << k for k, s in enumerate(same) if s), "store-queue addresses"
+        stays = i(lsu.m1_v) and not i(lsu.m1_gone)
+        seen["store gets its address while a load stays in lookup"] += stays and bool(i(lsu.a_go_st) or i(lsu.b_go))
         seen["load stays in lookup, its result wanted"] += i(lsu.ln_hold) and waits != 0
 
         # -------------------------------------------- what this cycle will do
@@ -183,6 +192,8 @@ async def monitor(dut, seen: Counter) -> None:
         if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
             assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
+        # (the store's look at the load table comes in the cycle after it got its address)
+        assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == {r for r in early if r in idx}, "loads that read too early, and no others"
         early = set()                  # loads that read before the stores that get their addresses now
         # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted
         if i(lsu.a_go_st):
@@ -216,12 +227,11 @@ async def monitor(dut, seen: Counter) -> None:
                 seen["early read in lookup found by the store port"] += 1
             early |= set(hits)
             seen["load and store address in one cycle"] += i(lsu.a_go_ld)
-            seen["store's base from load align stage"] += i(lsu.b_op1_ld)
-            seen["store address finds its data there"] += i(lsu.bs_done)
+            seen["store's base from load align stage"] += i(lsu.b_o1) >> 1 & 1
+            seen["store address finds its data there"] += i(lsu.sq_dv) >> i(lsu.bx) & 1
             seen["store address and data in one cycle"] += i(lsu.sd_v) and i(lsu.sd_ix) == i(lsu.bx)
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
             seen["store address during a special access"] += i(lsu.sp_busy)
-        assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == early, "loads that read too early, and no others"
         if n_w == 3 and not i(c.redirect):
             fe = c.u_fetch
             seen["fetch marker behind two instructions"] += i(fe.b_ok) and i(fe.g_c.lo_v) and i(fe.g_c.lo_fl) and i(c.n_stay) == 0
@@ -234,7 +244,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["retry after store data"] += i(lsu.m1_retry)
         seen["older exception replaces younger"] += i(c.lsu_exc) and i(c.ex_v) and i(c.ag_age) < i(c.ex_age) \
             and not (kill and i(c.ex_age) > i(c.kill_age))
-        seen["store data from load align stage"] += i(lsu.sd_v) and i(lsu.sd_ld)
+        seen["store data from load align stage"] += i(lsu.sd_v) and i(lsu.sd_o) >> 1 & 1
         seen["store data before its address"] += i(lsu.sd_v) and not i(lsu.sd_done)
         seen["two committed"] += commit == 3
         seen["three committed"] += commit == 7
@@ -339,7 +349,7 @@ async def monitor(dut, seen: Counter) -> None:
         if i(dc.pf_hw) and i(lsu.am_asked):
             assert i(dc.alt_line) == i(lsu.am_line), "asks for another line than the atomic's"
         seen["atomic's line asked for ahead"] += i(dc.go) and not i(dc.go0) and i(dc.pf_hw) and i(lsu.am_asked)
-        if i(dc.state) == 5:
+        if i(dc.state) & 7 == 5:
             seen["atomic reads beside a refill"] += i(dc.m_v) != 0
             seen["atomic waits for the bank that a refill writes"] += i(dc.amo_clash)
         fenced = n_cmt if i(lsu.a_go_fn) else fenced
@@ -368,7 +378,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["decoded before the CSR instruction that decides if it is legal"] += i(c.sy_v) and i(c.sy_csr) \
                 and i(c.q_valid) & 1 and (i(c.d_fst) | i(c.d_frm)) & 1
             seen["FP divide waits for write port"] += i(fp.fd_done) and not i(c.fd_fin)
-            seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_s3_ld)
+            seen["third operand from load align stage"] += i(c.x0_v) and i(c.x0_fp) and i(c.x0_o3) >> 1 & 1
             seen["FP result and FP dispatch in one cycle"] += i(c.fp_v) and bool(i(c.d_fp) & fire)
             seen["two FP instructions committed"] += commit & 3 == 3 and i(c.rb_fp) >> h0 & 1 and \
                 i(c.rb_fp) >> (h0 + 1) % n_rob & 1
@@ -438,6 +448,13 @@ async def monitor(dut, seen: Counter) -> None:
                 if e[1]:
                     assert arat[e[2]] == e[4], "previous register of a commit"
                     arat[e[2]] = e[3]
+        seen["flush forgets copies"] += flush and copies != []
+        if kill:
+            was = copies
+        elif after_kill:
+            seen["squash brings back a copy"] += any(r not in was for r in copies)
+            seen["squash takes back a copy"] += any(r not in copies for r in was)
+        after_kill = kill
         if flush:
             assert not commit
             rob.clear()
@@ -454,9 +471,33 @@ async def monitor(dut, seen: Counter) -> None:
             rds, news, olds = (fields(i(h), w, n_w) for h, w in ((c.d_ard, 6 if n_arch == 64 else 5), (c.d_new, pw), (c.d_old, pw)))
             we, st, cf, sy = i(c.d_rdwe), i(c.d_st), i(c.d_cf), i(c.d_sys)
             tail = i(c.rob_tail)
+            cps, cp2, co = i(c.d_cp), i(c.d_cp2), fields(i(rn.co), 5, n_w)
+            s1, s2 = (fields(i(h), 6 if n_arch == 64 else 5, n_w) for h in (c.d_rs1, c.d_rs2))
+            k1, k2 = (sum(i(rn.g_src[s].k1 if k == 1 else rn.g_src[s].k2) << s for s in range(n_w)) for k in (1, 2))
+            p1, p2 = fields(i(c.d_s1), pw, n_w), fields(i(c.d_s2), pw, n_w)
+            wrote = {}                     # registers that slots before write: do they copy?
+            for s in range(n_w):
+                if fire >> s & 1:
+                    for r, k in ((s1[s], k1), (s2[s], k2)):
+                        if r and r < 32:
+                            seen["read by way of a copy"] += r in copies and r not in wrote and not k >> s & 1
+                            seen["copy's source written in the same group"] += r in copies and r not in wrote and k >> s & 1
+                            seen["copy read in its group"] += wrote.get(r, False)
+                    if cps >> s & 1:
+                        r = s2[s] if cp2 >> s & 1 else s1[s]
+                        seen["copy"] += 1
+                        seen["copy of x0"] += co[s] == 0
+                        seen["copy of a copy"] += co[s] not in (r, rds[s])
+                        seen["copy back into its source"] += co[s] == rds[s]
+                        seen["copy, its source written behind it in the group"] += any(
+                            fire >> t & 1 and we >> t & 1 and rds[t] == co[s] != rds[s] for t in range(s + 1, n_w))
+                    if we >> s & 1:
+                        wrote[rds[s]] = cps >> s & 1
             for s in range(n_w):
                 if fire >> s & 1:
                     w = we >> s & 1
+                    for r, p in ((s1[s], p1[s]), (s2[s], p2[s])):          # (else it may be freed before it is read)
+                        assert p == rat[r] or (r < 32 and p in rat), "source register that isn't mapped any more"
                     rob.append([(tail + s) % n_rob, w, rds[s], news[s], olds[s], (st >> s & 1),
                                 cf >> s & 1, False, cycle])
                     if w:

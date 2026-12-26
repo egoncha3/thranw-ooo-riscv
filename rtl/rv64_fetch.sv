@@ -359,7 +359,7 @@ module rv64_fetch
     .clk         (clk),
     .rst_n       (rst_n),
     .if_pc       (pc),
-    .nx_valid    (nx_valid),
+    .nx_valid    (nx_en[3:1]),
     .nx_pc       (nx_pc),
     .nx_group    (!pend),
     .alloc       (push),
@@ -410,10 +410,12 @@ module rv64_fetch
   assign spec_link  = {pc[63:BO], bp_off, 1'b0} + (bp_c ? 64'd2 : 64'd4);
 
   // Where the next group starts. The predictor reads its tables with this address
-  logic        nx_valid;
+  (* keep = "true" *) logic [3:0] nx_en;         // there is one now. A gate for each group of registers: known late, wanted all over
   logic [63:0] nx_pc, pc_seq;
   assign pc_seq   = {pc[63:BO] + 1'b1, BO'(0)};
-  assign nx_valid = redirect || (push && !fpush);
+  for (genvar i = 0; i < 4; i++) begin : g_nxen
+    assign nx_en[i] = redirect || (push && !fpush);
+  end
   assign nx_pc    = redirect             ? redirect_pc :
                     pend                 ? pend_tgt :
                     (taken && !straddle) ? bp_target : pc_seq;
@@ -429,6 +431,8 @@ module rv64_fetch
   logic [HW-1:0][1:0]     hfl;
   logic [HW-1:0]          hv, htg, hsd, hc;
   /* verilator lint_on UNUSEDSIGNAL */
+  // Where each of them is: head + i, in registers of its own (one for all would have a thousand loads and an adder behind it)
+  (* keep = "true" *) logic [HW-1:0][BW-1:0] hp;
   // (read from copies padded to 4 and 8 bits: an index into elements of 3 or 5 bits becomes a multiplier in Yosys)
   logic [PB-1:0][3:0] pb_off4;
   logic [PB-1:0][7:0] pb_grp8;
@@ -437,15 +441,15 @@ module rv64_fetch
     assign pb_grp8[i] = 8'(pb_grp[i]);
   end
   for (genvar i = 0; i < HW; i++) begin : g_head
-    assign hd[i]   = pb_data[head + BW'(i)];
-    assign hoff[i] = OW'(pb_off4[head + BW'(i)]);
-    assign hgr[i]  = BW'(pb_grp8[head + BW'(i)]);
+    assign hd[i]   = pb_data[hp[i]];
+    assign hoff[i] = OW'(pb_off4[hp[i]]);
+    assign hgr[i]  = BW'(pb_grp8[hp[i]]);
     assign hv[i]   = ((BW+1)'(i) < count);
-    assign hpt[i]  = pb_pt[head + BW'(i)];
-    assign htg[i]  = pb_tgt[head + BW'(i)];
-    assign hsd[i]  = pb_sd[head + BW'(i)];
-    assign hc[i]   = pb_c[head + BW'(i)];
-    assign hfl[i]  = pb_flt[head + BW'(i)];
+    assign hpt[i]  = pb_pt[hp[i]];
+    assign htg[i]  = pb_tgt[hp[i]];
+    assign hsd[i]  = pb_sd[hp[i]];
+    assign hc[i]   = pb_c[hp[i]];
+    assign hfl[i]  = pb_flt[hp[i]];
   end
 
   // The instruction that starts at each parcel, if one does. Expanded first and chosen then: at the same time
@@ -614,7 +618,7 @@ module rv64_fetch
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)        pc <= RESET_PC;
-    else if (nx_valid) pc <= nx_pc;
+    else if (nx_en[0]) pc <= nx_pc;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -624,6 +628,7 @@ module rv64_fetch
       pend_tgt    <= 64'b0;
       fault_hold  <= 1'b0;
       head        <= '0;
+      for (int i = 0; i < HW; i++) hp[i] <= BW'(i);
       count       <= '0;
       pb_data      <= '0;
       pb_c         <= '0;
@@ -639,9 +644,11 @@ module rv64_fetch
       pend        <= 1'b0;
       fault_hold  <= 1'b0;
       head        <= '0;
+      for (int i = 0; i < HW; i++) hp[i] <= BW'(i);
       count       <= '0;
     end else begin
       head  <= head + BW'(ppop);
+      for (int i = 0; i < HW; i++) hp[i] <= hp[i] + BW'(ppop);
       count <= !push ? c_pop : fpush ? c_pop + 1'b1 : c_push + (BW+1)'(last);
       if (push) grp <= grp + 1'b1;
       // Each slot picks its parcel: number w_k of the group, w_o of the block.
