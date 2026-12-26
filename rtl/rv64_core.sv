@@ -320,7 +320,9 @@ module rv64_core
   logic        a_ecall, a_ebreak, a_mret, a_fencei, a_amo, a_cbo, a_fence, a_uses_rs1, a_uses_rs2, a_illegal;
   logic        a_word, a_sret, a_wfi, a_sfence, a_illegal_dec;
   logic        a_wfi_nop;                        // WFI executes as a NOP (where legal)
-  logic        a_pipe1;                          // plain ALU work
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic        a_pipe1;                          // (the pairing rules look at the opcode)
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [1:0]  a_wb_sel;
   logic [63:0] a_imm;
   logic        a_fp, a_fp_div, a_fp_sqrt, a_fp_dbl, a_fp_we, a_fp_rm;
@@ -435,17 +437,22 @@ module rv64_core
   // prediction (one of an instruction that doesn't jump) that would need the other's checks
   // Two SD with the same base and offsets in the same 16 bytes go together: one address check for both. If the base isn't
   // aligned to 16 bytes, the second may still be in the next page (or before the first): see `s2_fail`
-  logic a_cf, a_mem, b_cf, b_mem, b_waw, pair_mem, pair_cf, pair_sd, no_sd2;
+  logic a_op, a_md, a_cf, a_mem, b_cf, b_mem, b_waw, pair_mem, pair_cf, pair_sd, no_sd2;
   assign pair_sd  = (q_inst0[6:0] == 7'h23) && (q_inst1[6:0] == 7'h23) && (q_inst0[14:12] == 3'd3) && (q_inst1[14:12] == 3'd3) &&
                     (a_rs1 == b_rs1) && (q_inst0[31:25] == q_inst1[31:25]) && (q_inst0[11] == q_inst1[11]) &&
                     (q_inst0[9:7] == 3'd0) && (q_inst1[9:7] == 3'd0) && !q_pt0 && !q_pt1 && !no_sd2;
-  assign a_cf     = a_branch || a_jal || a_jalr;
-  assign a_mem    = (a_mem_re || a_mem_we) && !a_amo && !a_cbo;
-  assign b_cf     = b_branch || b_jal || b_jalr;
-  assign b_mem    = (b_mem_re || b_mem_we) && !b_amo && !b_cbo;
-  assign b_waw    = a_reg_we && b_reg_we && (b_rd == a_rd);
-  assign pair_mem = b_mem && (a_pipe1 || a_cf) && !q_pt1 && !b_waw;
-  assign pair_cf  = b_cf && (a_pipe1 || a_muldiv || a_mem) && !q_pt0;
+  // (Straight from the opcodes, as this decides what leaves the fetch queue, a long path. An illegal A never pairs: a_serial)
+  assign a_op     = (q_inst0[6:0] == 7'h13) || (q_inst0[6:0] == 7'h1B) || (q_inst0[6:0] == 7'h33) || (q_inst0[6:0] == 7'h3B) ||
+                    (q_inst0[6:0] == 7'h17) || (q_inst0[6:0] == 7'h37);                              // with MUL and DIV
+  assign a_md     = q_inst0[5] && !q_inst0[2] && q_inst0[25] && !q_inst0[27];                          // (bit 27: MIN, MAX)
+  assign a_cf     = (q_inst0[6:0] == 7'h63) || (q_inst0[6:0] == 7'h67) || (q_inst0[6:0] == 7'h6F);
+  assign a_mem    = (q_inst0[6:0] == 7'h03) || (q_inst0[6:0] == 7'h23) || (q_inst0[6:0] == 7'h07) || (q_inst0[6:0] == 7'h27);
+  assign b_cf     = (q_inst1[6:0] == 7'h6F) || (q_inst1[6:0] == 7'h67 && q_inst1[14:12] == 3'd0) ||
+                    (q_inst1[6:0] == 7'h63 && q_inst1[14:13] != 2'b01);
+  assign b_mem    = (q_inst1[6:0] == 7'h03 && q_inst1[14:12] != 3'd7) || (q_inst1[6:0] == 7'h23 && !q_inst1[14]);
+  assign b_waw    = !q_inst1[5] && (b_rd == a_rd) && (q_inst0[6:0] != 7'h63);                       // (B is a load)
+  assign pair_mem = b_mem && ((a_op && !a_md) || a_cf) && !q_pt1 && !b_waw;
+  assign pair_cf  = b_cf && (a_op || a_mem) && !q_pt0;
   assign pop_a   = q_valid0 && !a_load_use && !ex_hold && !walking && !fp_wait;
   assign pop_b   = pop_a && q_valid1 && ((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;
   // A redirect is only seen in the cycle after EX found it: what issued

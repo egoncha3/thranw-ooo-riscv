@@ -3654,7 +3654,7 @@ def test_directed_pte_changed_without_sfence():
     """A PTE that gets another page and more rights, no SFENCE.VMA: old or new page, both are right, but nothing
     between the two. A second entry in the walker's TLB beside the old one gave the OR of both addresses."""
     pte = lambda ppn, bits: f"{ppn << 10 | bits:#x}"  # noqa: E731
-    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 12
+    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 24      # (the in-order D-TLB has 16 entries)
     body = f"""
         la   x9, pt_l0 + {8 * 0x130}      # the PTE of page 0x80130000
         li   x8, 0x80130000

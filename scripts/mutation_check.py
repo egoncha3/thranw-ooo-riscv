@@ -3986,28 +3986,44 @@ MUTATIONS = {
         '&& !q_pt1;'),
     "lane1_mem_stale_prediction": (
         'rv64_core.sv',
-        '(a_pipe1 || a_cf) && !q_pt1 &&',
-        '(a_pipe1 || a_cf) &&'),
+        '((a_op && !a_md) || a_cf) && !q_pt1 &&',
+        '((a_op && !a_md) || a_cf) &&'),
     "lane1_branch_stale_prediction_before": (
         'rv64_core.sv',
-        '(a_pipe1 || a_muldiv || a_mem) && !q_pt0;',
-        '(a_pipe1 || a_muldiv || a_mem);'),
+        '(a_op || a_mem) && !q_pt0;',
+        '(a_op || a_mem);'),
     "lane1_two_branches": (
         'rv64_core.sv',
-        'assign pair_cf  = b_cf && (a_pipe1',
-        'assign pair_cf  = b_cf && (a_cf || a_pipe1'),
+        'assign pair_cf  = b_cf && (a_op',
+        'assign pair_cf  = b_cf && (a_cf || a_op'),
     "lane1_mem_beside_mul": (
         'rv64_core.sv',
-        'assign pair_mem = b_mem && (a_pipe1',
-        'assign pair_mem = b_mem && (a_muldiv || a_pipe1'),
+        'assign pair_mem = b_mem && ((a_op && !a_md)',
+        'assign pair_mem = b_mem && (a_op'),
     "lane1_mem_beside_atomic": (
         'rv64_core.sv',
-        '(a_mem_re || a_mem_we) && !a_amo && !a_cbo;',
-        '(a_mem_re || a_mem_we);'),
+        "assign a_mem    = (q_inst0[6:0] == 7'h03) ||",
+        "assign a_mem    = (q_inst0[6:0] == 7'h2F) || (q_inst0[6:0] == 7'h03) ||"),
     "lane1_atomic": (
         'rv64_core.sv',
-        '(b_mem_re || b_mem_we) && !b_amo && !b_cbo;',
-        '(b_mem_re || b_mem_we);'),
+        'assign b_mem    = (q_inst1[6:0]',
+        "assign b_mem    = (q_inst1[6:0] == 7'h2F) || (q_inst1[6:0]"),
+    "lane1_illegal_load_pairs": (
+        'rv64_core.sv',
+        "(q_inst1[6:0] == 7'h03 && q_inst1[14:12] != 3'd7)",
+        "(q_inst1[6:0] == 7'h03)"),
+    "lane1_illegal_store_pairs": (
+        'rv64_core.sv',
+        "(q_inst1[6:0] == 7'h23 && !q_inst1[14]);",
+        "(q_inst1[6:0] == 7'h23);"),
+    "lane1_illegal_jalr_pairs": (
+        'rv64_core.sv',
+        "(q_inst1[6:0] == 7'h67 && q_inst1[14:12] == 3'd0)",
+        "(q_inst1[6:0] == 7'h67)"),
+    "lane1_illegal_branch_pairs": (
+        'rv64_core.sv',
+        "(q_inst1[6:0] == 7'h63 && q_inst1[14:13] != 2'b01);",
+        "(q_inst1[6:0] == 7'h63);"),
     "lane1_link_of_compressed": (
         'rv64_core.sv',
         "ex_c1 ? (ex1_c ? 64'd2 : 64'd4)",

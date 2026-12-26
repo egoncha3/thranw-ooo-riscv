@@ -214,3 +214,14 @@ def test_two_sd_to_a_device():
         sd   x21, 0(x20)
 """), mem_check=True)["mem_seen"]
     assert seen["two SD: in two pages, or uncached"] >= 20, {k: v for k, v in seen.items() if "SD" in k}
+
+
+def test_second_lane_illegal():
+    """Encodings of loads, stores, branches and JALR that don't exist, beside an instruction they could pair with."""
+    enc = [f"{(9 << 20) | (8 << 15) | (f3 << 12) | (6 << 7) | op:#x}" for op, f3s in ((0x03, [7]), (0x23, [4, 5, 6, 7]), (0x63, [2, 3]), (0x67, [1, 2, 3, 4, 5, 6, 7])) for f3 in f3s]
+    body = "        mv   x8, x19\n        li   x9, 3\n        li   x21, 3\n        .balign 8\n        .option push\n        .option norvc\n1:\n"
+    for e in enc:
+        body += f"        addi x13, x13, 1\n        addi x13, x13, 2\n        nop\n        nop\n        addi x13, x13, 3\n        .word {e}\n"
+        body += f"        jal  x0, 8f\n        .word {e}\n8:      addi x13, x13, 5\n        nop\n"      # (behind a jump: must not trap)
+    body += "        addi x21, x21, -1\n        bnez x21, 1b\n        .option pop\n"
+    check_vs_iss("io_second_lane_illegal", programs.wrap(body), min_traps=3 * len(enc))
