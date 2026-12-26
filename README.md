@@ -161,7 +161,7 @@ CoreMark per MHz (`bench/coremark/run.sh`, GCC 13.2, everything in the caches):
 | | rv64gc | with Zba, Zbb, Zbs | IPC |
 |---|---:|---:|---:|
 | In-order | 3.75 | 4.16 | 1.28, 1.25 |
-| **Out-of-order** | **6.49** | **7.30** | 2.22, 2.19 |
+| **Out-of-order** | **6.76** | **7.66** | 2.31, 2.30 |
 | the same, two wide | 5.25 | 6.02 | 1.80, 1.81 |
 
 With the gshare predictor before it was 3.63 / 4.02 and (two wide) 4.96 / 5.60.
@@ -919,7 +919,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 922 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 979 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

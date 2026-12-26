@@ -669,6 +669,7 @@ module rv64_ooo_lsu
   assign st_soon = st_line && !st_full && st_late != 3'd7;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)                 st_late <= 3'd0;
+    else if (drained)           st_late <= 3'd0; // (the first hasn't committed either)
     else if (!st_soon || sq_pop) st_late <= (st_line && !st_full && !sq_pop) ? st_late : 3'd0;
     else                        st_late <= st_late + 3'd1;
   end
