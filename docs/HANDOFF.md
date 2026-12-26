@@ -31,14 +31,15 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order, `tests/core` + `tests/unit` | 498 | 128 |
+| In-order, `tests/core` + `tests/unit` | 512 | 131 |
 | In-order, `tests/compliance` | 753 | 4 |
+| Out-of-order, `tests/core` + `tests/unit` | 567 | 76 |
 | Out-of-order | 1309 | 80 |
 | Out-of-order, `L2_KB=256`, `tests/core` | 472 | 47 |
 | Out-of-order, `ROB=64`, `tests/core` | 482 | 37 |
 | Out-of-order, `WIDTH=2`, `tests/core` | 496 | 39 |
 
-(Counted while the last tests were being added: a few more now.)
+(The `tests/core` + `tests/unit` rows are of the released version. The others were counted while the last tests were being added: a few more now.)
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.

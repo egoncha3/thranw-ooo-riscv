@@ -1811,14 +1811,14 @@ def _into_a_page_without_x() -> str:
         fence.i
         sfence.vma
 """
-        for n in range(40, 52):
+        for n in (*range(40, 52), *range(72, 84)):          # the window of 32 is full, and that of 64
             body += f"        divu x12, x13, x14\n        jalr x1, {-step * n}(x20)\n"
     return programs.wrap(body, paged={"mode": "S", "pages": "4k"})
 
 
 def test_fetch_fault_behind_other_instructions():
-    res = check_vs_iss("fetch_fault_behind", _into_a_page_without_x(), min_traps=24, bp_check=True)
-    assert [t[0] for t in res["traps"]].count(12) == 24, res["traps"]
+    res = check_vs_iss("fetch_fault_behind", _into_a_page_without_x(), min_traps=48, bp_check=True)
+    assert [t[0] for t in res["traps"]].count(12) == 48, res["traps"]
     if sim.OOO and sim.WIDTH == 3:
         assert res["ooo_seen"]["fetch marker behind two instructions"] >= 4, res["ooo_seen"]
 
