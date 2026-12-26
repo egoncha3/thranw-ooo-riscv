@@ -84,6 +84,13 @@ def test_hub_more(seed):
     sim.run_test("rv64_hub", "tb_hub", sim.BUILD / "unit" / f"rv64_hub_seed{seed}", extra_env={"SEED": str(seed)})
 
 
+@pytest.mark.parametrize("kb,maxlat,minlat", [(1, 0, 0), (4, 6, 20), (64, 15, 5)])
+def test_hub_with_l2(kb, maxlat, minlat):
+    """The real second-level cache behind the hub."""
+    sim.run_test("rv64_hub_tb", "tb_hub", sim.BUILD / "unit" / f"rv64_hub_l2_{kb}", params=(("L2_KB", kb),), extra_env={"HUB_L2": "1"},
+                 plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
+
+
 # What the D$ models must do for the hub to work (tb_hub.RULES). The test has to notice if they don't
 HUB_RULES = ["answer-after-wb", "request-after-aw", "miss-after-own-wb", "answer-beside-request", "first-use", "use-by-owner", "store-by-grant",
              "reservation-probe", "reservation-evict", "lr-window", "lr-pinned", "window-ends", "window-once", "special-lets-probes",

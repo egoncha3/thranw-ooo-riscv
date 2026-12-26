@@ -19,6 +19,8 @@ PLAIN, CODE, SHARE, WRITE, OWN = range(5)
 SETS, WAYS, WBS = 128, 4, 6                             # (6: together more than the hub has places for writes)
 
 BREAK = os.environ.get("BREAK", "")
+L2 = os.environ.get("HUB_L2", "") == "1"                 # behind the hub: the real L2 (hdl/rv64_hub_tb.sv), not `Memory`
+OLD = 0x0000_0013_0000_0013 if L2 else 0                  # memory that nobody has written
 CYCLES = int(os.environ.get("CYCLES", "80000" if BREAK else "40000"))
 TRACE = int(os.environ.get("TRACE", "0"), 0)                   # prints what happens to this line
 PATIENCE = 1500                                           # cycles for one instruction
@@ -45,7 +47,7 @@ MODES = {
 
 class World:
     def __init__(self, rng, seen):
-        self.rng, self.seen, self.now, self.version, self.mode = rng, seen, 0, 0, "mixed"
+        self.rng, self.seen, self.now, self.version, self.mode = rng, seen, 0, OLD, "mixed"
         self.golden, self.mem = {}, {}                    # (line, doubleword) -> value
         self.d = []
 
@@ -64,7 +66,7 @@ class World:
         return self.version
 
     def check(self, core, what, line, dw, value):
-        want = self.golden.get((line, dw), 0)
+        want = self.golden.get((line, dw), OLD)
         assert value == want, f"core {core}: {what} of line {line:#x}.{dw} reads {value}, the latest is {want}"
 
 
@@ -231,11 +233,11 @@ class Dcache:
             if not self.busy():
                 self.store_conditional(op, y, may)
         elif k == "code":
-            free = [n for n in range(8, 12) if n not in self.miss]
+            free = [n for n in range(8, 11 if L2 else 12) if n not in self.miss]
             if op["ph"] == 0 and free:
                 op["ph"] = 1
                 self.miss[free[0]] = {"line": line, "kind": CODE, "way": 0, "op": op, "after": None, "sent": False, "data": [],
-                                      "old": [w.golden.get((line, n), 0) for n in range(4)]}
+                                      "old": [w.golden.get((line, n), OLD) for n in range(4)]}
         elif k == "nc read":
             if op["ph"] == 0 and 15 not in self.miss and not self.wbs(line):
                 op["ph"] = 1
@@ -307,7 +309,7 @@ class Dcache:
             self.end(m["op"])
         elif m["kind"] == CODE:
             for n in range(4):
-                assert m["old"][n] <= m["data"][n] <= self.w.golden.get((m["line"], n), 0), f"core {self.c}: old code in line {m['line']:#x}: {m}"
+                assert m["old"][n] <= m["data"][n] <= self.w.golden.get((m["line"], n), OLD), f"core {self.c}: old code in line {m['line']:#x}: {m}"
             self.end(m["op"])
         else:
             self.install(m, m["data"], excl)
@@ -331,7 +333,7 @@ class Memory:
         self.reads, self.writes, self.r = [], [], None
 
     def sample(self, q):
-        q["data"] = [self.w.mem.get((q["line"], n), 0) for n in range(4)]
+        q["data"] = [self.w.mem.get((q["line"], n), OLD) for n in range(4)]
 
     def offer(self):
         for q in self.reads:
@@ -370,7 +372,7 @@ async def hub_random(dut):
         return
     dut._log.info(f"SEEN {dict(seen)}")
     assert not BREAK, f"nobody noticed that the D$s break the rule {BREAK}"
-    few = {k: seen[k] for k in WANTED if seen[k] < 3}
+    few = {k: seen[k] for k in WANTED if seen[k] < 3 and not (L2 and k == "eight writes under way")}
     assert not few, (few, dict(seen))
 
 
@@ -387,8 +389,8 @@ async def run(dut, seen):
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     base = 0x8000_0000 >> 5
-    nc_base = base + 0x10_0000
-    copies = [[dut.g_copy[c].g_way[y].mem for y in range(WAYS)] for c in (0, 1)]
+    nc_base = base + 0x8000
+    copies = [[(dut.u_hub if L2 else dut).g_copy[c].g_way[y].mem for y in range(WAYS)] for c in (0, 1)]
     hot, calm, until, todo, does = [], 0, 0, [], ()
     aw_on, w_on = [False, False], [False, False]
     b_on = False
@@ -482,7 +484,8 @@ async def run(dut, seen):
         dut.a_valid.value = pack([x.a is not None for x in d], 1)
         dut.a_id.value = pack([x.a["id"] if x.a else 0 for x in d], 4)
         dut.a_kept.value = pack([bool(x.a and x.find(x.a["line"])) for x in d], 1)
-        mem.offer()
+        if not L2:
+            mem.offer()
         r = mem.r
         dut.m_rvalid.value = r is not None
         if r:
@@ -496,6 +499,12 @@ async def run(dut, seen):
         await ReadOnly()
         got = {s: i(getattr(dut, s)) for s in ("s_arready", "s_awready", "s_wready", "s_bvalid", "s_rvalid", "s_rexcl", "s_ownvalid", "p_valid",
                                                "m_arvalid", "m_awvalid", "m_wvalid")}
+        if L2:
+            ar_ready, aw_ready, w_ready = i(dut.x_arready), i(dut.x_awready), i(dut.x_wready)
+            r, b_on = None, bool(got["s_bvalid"])
+            if got["s_rvalid"]:
+                last = i(dut.s_rlast)
+                r = {"id": (got["s_rvalid"] >> 1) << 4 | i(dut.s_rid), "data": [i(dut.s_rdata)], "dw": 0, "beat": 0, "len": 1 if last else 2}
         # What was offered and not taken must stay as it is
         now = {"ar": (got["m_arvalid"], ar_ready, ("m_araddr", "m_arlen", "m_arid")), "aw": (got["m_awvalid"], aw_ready, ("m_awaddr", "m_awlen")),
                "w": (got["m_wvalid"], w_ready, ("m_wdata", "m_wstrb", "m_wlast"))}
@@ -533,8 +542,9 @@ async def run(dut, seen):
             c = r["id"] >> 4
             assert got["s_rvalid"] == 1 << c
             d[c].refill(r["id"] & 15, r["data"][r["dw"] + r["beat"]], r["beat"] == r["len"] - 1, got["s_rexcl"])
-            mem.done()
-        if new:
+            if not L2:
+                mem.done()
+        if new and not L2:
             mem.reads.append(new)
             if rng.random() < .5:
                 mem.sample(new)
