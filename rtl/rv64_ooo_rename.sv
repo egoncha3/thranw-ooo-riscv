@@ -159,29 +159,38 @@ module rv64_ooo_rename #(
   end
 
   // ------------------------------------------------------------ next state
+  // The maps after each slot, as if it and those before it were dispatched. How many are (always the first ones) is
+  // known last: it only chooses among them. A checkpoint is saved only if its slot is dispatched, and needn't ask
   for (genvar i = 0; i < W; i++) begin : g_next
     for (genvar r = 0; r < NA; r++) begin : g_r
       logic [PW-1:0] was;
       if (i == 0) begin : g_f assign was = rat[r]; end
       else        begin : g_l assign was = rat_n[i-1][PW*r +: PW]; end
-      assign rat_n[i][PW*r +: PW] = (fire[i] && rd_we[i] && rd[i] == AW'(r)) ? got[i] : was;
+      assign rat_n[i][PW*r +: PW] = (rd_we[i] && rd[i] == AW'(r)) ? got[i] : was;
     end
     for (genvar r = 0; r < 32; r++) begin : g_c
       logic [PW-1:0] mp, own;
       logic [4:0]    of;
-      logic          we;
       if (i == 0) begin : g_f assign mp = rd_q[r];              assign of = of_q[r];            assign own = rat[r]; end
       else        begin : g_l assign mp = rd_n[i-1][PW*r +: PW]; assign of = of_n[i-1][5*r +: 5]; assign own = rat_n[i-1][PW*r +: PW]; end
-      assign we = fire[i] && rd_we[i];
       always_comb begin
         rd_n[i][PW*r +: PW] = mp;
         of_n[i][5*r +: 5]   = of;
-        if (we && rd[i] == AW'(of)) begin rd_n[i][PW*r +: PW] = own;   of_n[i][5*r +: 5] = 5'(r); end
-        if (we && rd[i] == AW'(r))  begin rd_n[i][PW*r +: PW] = cu[i]; of_n[i][5*r +: 5] = co[i]; end
+        if (rd_we[i] && rd[i] == AW'(of)) begin rd_n[i][PW*r +: PW] = own;   of_n[i][5*r +: 5] = 5'(r); end
+        if (rd_we[i] && rd[i] == AW'(r))  begin rd_n[i][PW*r +: PW] = cu[i]; of_n[i][5*r +: 5] = co[i]; end
       end
     end
-    if (i == 0) begin : g_h0 assign head_n[i] = head        + (RW+1)'(fire[i] && rd_we[i]); end
-    else        begin : g_h1 assign head_n[i] = head_n[i-1] + (RW+1)'(fire[i] && rd_we[i]); end
+    if (i == 0) begin : g_h0 assign head_n[i] = head        + (RW+1)'(rd_we[i]); end
+    else        begin : g_h1 assign head_n[i] = head_n[i-1] + (RW+1)'(rd_we[i]); end
+  end
+  logic [NA*PW-1:0] rat_nx;
+  logic [32*PW-1:0] rd_nx;
+  logic [32*5-1:0]  of_nx;
+  logic [RW:0]      head_nx;
+  always_comb begin
+    rat_nx = rat;  rd_nx = rd_q;  of_nx = of_q;  head_nx = head;
+    for (int i = 0; i < W; i++)
+      if (fire[i]) begin rat_nx = rat_n[i]; rd_nx = rd_n[i]; of_nx = of_n[i]; head_nx = head_n[i]; end
   end
   // Commit: ring slots for the replaced registers
   logic [W:0][RW:0] cx;
@@ -229,10 +238,10 @@ module rv64_ooo_rename #(
         of_q <= ck_of[rs_id];
         head <= ck_head[rs_id];
       end else begin
-        rat  <= rat_n[W-1];
-        rd_q <= rd_n[W-1];
-        of_q <= of_n[W-1];
-        head <= head_n[W-1];
+        rat  <= rat_nx;
+        rd_q <= rd_nx;
+        of_q <= of_nx;
+        head <= head_nx;
       end
     end
   end

@@ -270,7 +270,7 @@ MUTATIONS = {
     ),
     "ooo_copy_source_rewritten": (
         'rv64_ooo_rename.sv',
-        "if (we && rd[i] == AW'(of)) begin rd_n",
+        "if (rd_we[i] && rd[i] == AW'(of)) begin rd_n",
         "if (1'b0) begin rd_n"),
     "ooo_copy_source_rewritten_by_the_one_before": (
         'rv64_ooo_rename.sv',
@@ -334,8 +334,16 @@ MUTATIONS = {
         'rd_q[i] <= rd_q[i];'),
     "ooo_copy_not_dispatched": (
         'rv64_ooo_rename.sv',
-        '      assign we = fire[i] && rd_we[i];\n      always_comb begin\n        rd_n',
-        '      assign we = rd_we[i];\n      always_comb begin\n        rd_n'),
+        "rd_nx = rd_n[i]; of_nx = of_n[i];",
+        "rd_nx = rd_n[W-1]; of_nx = of_n[W-1];"),
+    "ooo_ren_not_dispatched": (
+        'rv64_ooo_rename.sv',
+        "rat_nx = rat_n[i];",
+        "rat_nx = rat_n[W-1];"),
+    "ooo_ren_head_not_dispatched": (
+        'rv64_ooo_rename.sv',
+        "head_nx = head_n[i];",
+        "head_nx = head_n[W-1];"),
     "ooo_copy_any_addi": (
         'rv64_ooo_core.sv',
         "n_inst[g][6:0] == 7'h13 && n_inst[g][31:20] == 12'd0",
