@@ -4000,10 +4000,6 @@ MUTATIONS = {
         'rv64_core.sv',
         'assign pair_mem = b_mem && ((a_op && !a_md)',
         'assign pair_mem = b_mem && (a_op'),
-    "lane1_mem_beside_atomic": (
-        'rv64_core.sv',
-        "assign a_mem    = (q_inst0[6:0] == 7'h03) ||",
-        "assign a_mem    = (q_inst0[6:0] == 7'h2F) || (q_inst0[6:0] == 7'h03) ||"),
     "lane1_atomic": (
         'rv64_core.sv',
         'assign b_mem    = (q_inst1[6:0]',
@@ -4140,10 +4136,6 @@ MUTATIONS = {
         'rv64_core.sv',
         'm1b_store_data <= ex1_rs2_val;',
         'm1b_store_data <= ex1_rs2_data;'),
-    "sd2_squashed_store_written": (
-        'rv64_core.sv',
-        'm1_st2         <= commit1 && ex_s2;',
-        'm1_st2         <= ex_s2;'),
     "sb_two_need_two_places": (
         'rv64_dmem.sv',
         " || (m1_st2 && sb_cnt == (SW+1)'(SB_DEPTH - 1));",

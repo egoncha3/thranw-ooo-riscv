@@ -84,10 +84,10 @@ def test_timing_pairs():
 FIRST = {"alu": "addi x4, x4, 3", "lui": "lui  x4, 5", "branch": "beq  x9, x0, 8f", "jal": "jal  x5, 9f\n9:", "load": "lw   x6, 0(x8)", "store": "sw   x4, 4(x8)",
          "alu, same rd": "addi x7, x4, 5", "jal, same rd": "jal  x7, 9f\n9:", "mul": "mul  x6, x4, x11", "div": "divu x6, x4, x11"}
 SECOND = {"load": "lw   x7, 0(x20)", "store": "sw   x4, 8(x20)", "loadb": "lb   x7, 3(x20)", "branch": "bne  x9, x0, 8f", "jal": "jal  x1, 7f\n7:", "jump": "j    8f",
-          "jalr": "jalr x1, 0(x12)"}
+          "jalr": "jalr x1, 0(x12)", "branch, rs2": "bltu x9, x6, 8f", "branch, rs1": "bltu x6, x9, 8f"}
 
 
-def second_lane(seed: int, count: int = 260, bad: bool = True) -> str:
+def second_lane(seed: int, count: int = 330, bad: bool = True) -> str:
     """Pairs of instructions, all kinds in the second place, with failing addresses, wrong predictions and results used at once."""
     rng = random.Random(seed)
     body = "        li   x9, 0\n        li   x11, 3\n        mv   x8, x19\n        li   x4, 77\n        li   x10, 0x5DEECE66D\n        li   x3, 11\n"
@@ -96,7 +96,7 @@ def second_lane(seed: int, count: int = 260, bad: bool = True) -> str:
         first, second = FIRST[a], SECOND[b]
         if a in ("load", "store") and b.startswith(("load", "store")):
             first = FIRST["alu"]
-        off = rng.choice([0, 0, 0, 1, 2] if bad else [0]) + 4 * rng.randrange(64) + rng.choice([0, 4096, 8192, 12288])
+        off = rng.choice([0, 0, 1, 2] if bad else [0]) + 4 * rng.randrange(64) + rng.choice([0, 4096, 8192, 12288])
         body += f"""
         mul  x10, x10, x3
         srli x9, x10, 40
@@ -105,7 +105,7 @@ def second_lane(seed: int, count: int = 260, bad: bool = True) -> str:
         add  x20, x20, x19
         la   x12, 8f
         .balign 8
-        {'nop' if rng.random() < .5 else ''}
+        {rng.choice(['nop', '', '', 'lw   x6, 4(x8)', 'lw   x6, 4(x8)\n        nop'])}
         {first}
         {second}
         {rng.choice(['add  x4, x4, x7', 'add  x4, x4, x6', 'add  x13, x13, x1', 'lw   x7, 4(x8)', 'nop'])}
@@ -124,7 +124,7 @@ def test_second_lane(mode):
     for seed in range(4):
         irq = {"seed": seed, "min_gap": 20, "max_gap": 90} if mode == "irq" else None
         res = check_vs_iss(f"io_second_lane_{mode}_{seed}", programs.wrap(second_lane(seed), paged=paged, irq={"external": True} if irq else None),
-                           ext_irq=irq, min_irqs=5 if irq else 0, mem_check=True, mem_maxlat=3 * (seed & 1))
+                           ext_irq=irq, min_irqs=5 if irq else 0, mem_check=True, mem_maxlat=3 * (seed & 1), bp_check=True)
         seen.update(res["mem_seen"])
     want = ["load", "store", "load or store behind a branch or jump", "load or store traps", "load or store on the wrong path", "load or store on the wrong path would fail",
             "branch", "jump", "call", "branch or jump mispredicted", "branch or jump beside a load or store", "branch or jump beside MUL or DIV"]
@@ -163,7 +163,7 @@ def test_second_lane_branch_beside_failing_load(kind):
 def two_sd(seed: int, count: int = 300) -> str:
     """Runs of SD with neighbouring offsets, from bases that are aligned or not, over the ends of pages and lines, and loads of all of it."""
     rng = random.Random(seed)
-    body = _ALIGNED + "        li   x9, 0x1234567\n        li   x22, 4096\n        add  x22, x22, x19\n        srli x22, x22, 12\n        slli x22, x22, 12\n"   # x22: a page boundary
+    body = _ALIGNED + "        li   x9, 0x1234567\n        li   x22, 4096\n        add  x22, x22, x19\n        srli x22, x22, 12\n        slli x22, x22, 12\n        addi x23, x22, 512\n"   # x22: a page boundary
     for k in range(count):
         base = rng.choice([-24, -16, -8, -8, -8, 0, 8, 40, 64 * rng.randrange(20), 8 * rng.randrange(100)])
         body += f"        addi x9, x9, {rng.randrange(1, 2000)}\n        slli x4, x9, 7\n        xor  x4, x4, x9\n        addi x21, x22, {base}\n"
@@ -172,8 +172,10 @@ def two_sd(seed: int, count: int = 300) -> str:
             start += 8 * n
         if rng.random() < .3:
             body += "        nop\n"
+        if rng.random() < .4:
+            body += "        ld   x5, 8(x19)\n        xor  x5, x5, x4\n        sd   x5, 8(x19)\n        ld   x5, 8(x19)\n"        # (stored right after the load)
         for j in range(n):
-            body += f"        sd   {rng.choice(['x9', 'x4', 'x21', 'x0'])}, {start + step * j}(x21)\n"
+            body += f"        sd   {rng.choice(['x9', 'x4', 'x21', 'x0', 'x5', 'x5'])}, {start + step * j}({'x23' if rng.random() < .15 else 'x21'})\n"
         for j in range(rng.randrange(4)):
             body += f"        {rng.choice(['ld ', 'lw ', 'lbu'])}  x5, {start + step * rng.randrange(n)}(x21)\n        add  x6, x6, x5\n"
         if rng.random() < .1:
@@ -221,10 +223,11 @@ def test_second_lane_illegal():
     enc = [f"{(9 << 20) | (8 << 15) | (f3 << 12) | (6 << 7) | op:#x}" for op, f3s in ((0x03, [7]), (0x23, [4, 5, 6, 7]), (0x63, [2, 3]), (0x67, [1, 2, 3, 4, 5, 6, 7])) for f3 in f3s]
     body = "        mv   x8, x19\n        li   x9, 3\n        li   x21, 3\n        .balign 8\n        .option push\n        .option norvc\n1:\n"
     for e in enc:
-        body += f"        addi x13, x13, 1\n        addi x13, x13, 2\n        nop\n        nop\n        addi x13, x13, 3\n        .word {e}\n"
+        for k in range(2):
+            body += "        nop\n" * k + f"        add  x14, x13, x9\n        addi x13, x13, 3\n        .word {e}\n"
         body += f"        jal  x0, 8f\n        .word {e}\n8:      addi x13, x13, 5\n        nop\n"      # (behind a jump: must not trap)
     body += "        addi x21, x21, -1\n        bnez x21, 1b\n        .option pop\n"
-    check_vs_iss("io_second_lane_illegal", programs.wrap(body), min_traps=3 * len(enc))
+    check_vs_iss("io_second_lane_illegal", programs.wrap(body), min_traps=6 * len(enc))
 
 
 @pytest.mark.parametrize("mode", ["bare", "paged"])
@@ -236,7 +239,7 @@ def test_second_lane_stale_prediction(mode):
              ("lw   x7, 0(x20)", "addi x4, x4, 3")]
     body = "        li   x4, 77\n        li   x7, 5\n        .balign 8\n        .option push\n        .option norvc\n        li   x8, 0x0100006f         # jal x0, .+16\n"
     for a, b in pairs:
-        for place in (0, 4):
+        for place, landing in ((0, "alu"), (4, "alu"), (0, "branch"), (4, "branch")):
             body += f"""
         la   x5, 4f + {place}
         lw   x22, 0(x5)
@@ -251,8 +254,13 @@ def test_second_lane_stale_prediction(mode):
         fence.i
         andi x9, x21, 1
         srli x20, x21, 1
-        andi x20, x20, 1             # misaligned half of the times
-        add  x20, x20, x19
+        andi x23, x20, 1             # misaligned half of the times, not mapped once
+        add  x20, x23, x19
+        addi x23, x21, -4
+        bnez x23, 2f
+        li   x20, 1
+        slli x20, x20, 37
+2:
         {'sfence.vma' if mode == 'paged' else 'nop'}
         jal  x15, 4f
         addi x21, x21, -1
@@ -263,8 +271,9 @@ def test_second_lane_stale_prediction(mode):
         {b}
         addi x13, x13, 1
         addi x13, x13, 2
-        addi x13, x13, 4
-        addi x13, x13, 8
+        {'addi x13, x13, 4' if landing == 'alu' else 'bne  x9, x0, 8f'}
+        {'addi x13, x13, 8' if landing == 'alu' else 'beq  x4, x0, 8f'}
+        addi x13, x13, 16
 8:      slli x13, x13, 1
         add  x13, x13, x7
         add  x13, x13, x4
@@ -272,5 +281,34 @@ def test_second_lane_stale_prediction(mode):
         .balign 64
 7:"""
     body += "        .option pop\n"
-    res = check_vs_iss(f"io_stale_{mode}", programs.wrap(body, paged={"mode": "S", "pages": "4k"} if mode == "paged" else None), min_traps=20, mem_maxlat=0)
+    res = check_vs_iss(f"io_stale_{mode}", programs.wrap(body, paged={"mode": "S", "pages": "4k"} if mode == "paged" else None), min_traps=20, mem_maxlat=0, bp_check=True)
     assert res["mispredicts"] >= 100, res["mispredicts"]
+
+
+def test_two_sd_uncached_page():
+    """Neighbouring SD to a page that isn't cached: one by one."""
+    seen = check_vs_iss("io_two_sd_nc", programs.wrap(f"""
+        li   x15, {programs.alias_va("nc") - 0x8000_0000:#x}
+        li   x9, {programs.WAY}
+        add  x20, x19, x9            # not touched through the cache
+        add  x20, x20, x15
+        li   x21, 0x12345
+        li   x22, 10
+1:
+""" + "".join(f"""        srli x5, x21, {k + 1}
+        mul  x23, x21, x5
+        add  x23, x23, x5            # (waits: the two SD are there by then)
+        .balign 8
+{'        nop' if k & 1 else ''}
+        sd   x21, 0(x20)
+        sd   x5, 8(x20)
+""" for k in range(3)) + """
+        ld   x6, 0(x20)
+        ld   x7, 8(x20)
+        add  x8, x8, x6
+        xor  x8, x8, x7
+        slli x21, x21, 1
+        addi x22, x22, -1
+        bnez x22, 1b
+""", paged={"mode": "S", "pages": "4k", "menvcfg": programs.MENV_PBMTE}), mem_check=True)["mem_seen"]
+    assert seen["two SD: in two pages, or uncached"] >= 10, {k: v for k, v in seen.items() if "SD" in k}
