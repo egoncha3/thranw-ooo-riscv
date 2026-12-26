@@ -4,7 +4,7 @@ One RISC-V machine with two interchangeable cores:
 
 | | `rv64_core` (default) | `rv64_ooo_core` (`OOO=1`) |
 |---|---|---|
-| Issue | dual, in order; lane 1 is ALU only | 3 dispatched, up to 4 issued and store data, 3 committed per cycle (`WIDTH=2`: two) |
+| Issue | dual, in order; lane 1: ALU, or one load, store, branch or jump | 3 dispatched, up to 4 issued and store data, 3 committed per cycle (`WIDTH=2`: two) |
 | Window | - | 32-entry reorder buffer (`ROB`), 32 + ROB physical registers, 16-entry issue queue |
 | Branches | 1 unresolved | 8 unresolved, recovery in one cycle from any |
 | Memory | store buffer, hits under 4 misses | 16-entry store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
@@ -13,7 +13,7 @@ Both have:
 - RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
   can be left out (`FPU=0`)
 - machine, supervisor and user modes with trap delegation; precise traps
-- Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages), a second level of 128 entries for
+- Sv39 virtual memory: 8-entry I-TLB, D-TLB of 16 entries (8 out of order) (4 KiB / 2 MiB / 1 GiB pages), a second level of 128 entries for
   fetch and one of 256 entries behind both, and a hardware page-table walker that remembers the upper levels; A/D bits are managed by software
   (Svade-style page faults)
 - cache control for devices that access memory themselves: Zicbom (`cbo.clean`, `cbo.flush`,
@@ -363,14 +363,23 @@ entries helps `copy`, and the whole program (which also fills the arrays): 577,0
   path can lead anywhere, and reading a device register can change it.
 
 ### Issue (asymmetric dual issue)
-- **Lane 0** executes everything. **Lane 1** executes ALU work only: OP,
-  OP-IMM (including every Zba/Zbb/Zbs instruction), LUI, AUIPC, and their
-  compressed forms.
+- **Lane 0** executes everything. **Lane 1** executes ALU work (OP,
+  OP-IMM including every Zba/Zbb/Zbs instruction, LUI, AUIPC, and their
+  compressed forms), and what the other lane leaves free of the units there is one of:
+  - *a load or store* (integer; no atomic or CBO) beside ALU work, a branch or a jump
+  - *a branch or jump* beside ALU work, a multiply or divide, a load or store
+  - *a second SD* beside an SD, if both use the same base register and lie in the same 16 bytes of offset
+    (`sd ra,8(sp); sd s0,0(sp)`): function entries, `memset`, page copies
 - The two oldest instructions issue together when:
   - the second is lane-1 capable
   - it doesn't read the first's result
   - neither waits on a late result (below)
   - the first isn't a trap/MRET/SRET/SFENCE.VMA/FENCE.I/refetch/fetch fault
+  - no wrong kind of prediction sits on a load, store or branch pair, and a load beside ALU work doesn't write the same register
+- There is still one branch unit, one address adder with its D-TLB port, and one cache port; `ex_c1` and `ex_m1` say whether
+  lane 1 has them. A load or store of lane 1 changes places with its partner on the way to M1, so the memory pipe is always
+  lane 0 there. The second SD needs no address of its own: the store buffer gets both, and both must be in the same page of
+  cached RAM. If they aren't, both are fetched again and issued one by one.
 - **Late results:** loads, AMOs and (with `MUL_LATENCY=2`) multiplies produce
   their value in M2. An instruction that needs it waits one cycle in ID while
   the producer is in EX, then picks it up from M2 in EX.
@@ -394,10 +403,10 @@ entries helps `copy`, and the whole program (which also fills the arrays): 577,0
   entered EX in that cycle is dropped. Traps, MRET, SRET, FENCE.I, SFENCE.VMA,
   satp writes and refetches redirect the same way from
   lane 0. A taken prediction on a lane-1 instruction redirects and evicts
-  that BTB entry.
+  that BTB entry. A branch or jump in lane 1 is checked by the same unit, and only lane 1 behind it is wrong then.
 - EX is the commit point. Everything past EX completes, so M1/M2 never
-  squash. Lane 0 detects all exceptions (including AMO address faults) and
-  takes interrupts. Any lane-0 redirect squashes lane 1.
+  squash. Lane 0 takes all exceptions and interrupts, except those of a load or store in lane 1: then lane 0 commits
+  and lane 1 alone traps or waits for its page walk. Any lane-0 redirect squashes lane 1, whose exception then never happened.
 - An instruction that raises an exception or misses in a TLB is dropped from EX,
   with everything behind it. The trap (one cycle later) or the page walk works from
   saved registers, so the address checks don't reach the stall or the trap logic.
@@ -472,7 +481,7 @@ instruction is known.
   Only finished walks fill it. SFENCE.VMA for one page drops that page's entry
   and the superpages in the same half of the address space; every other flush empties it. A walk that
   ends during a flush fills nothing.
-- **D-TLB** (in EX, with its own address adder): same structure. EX is the commit
+- **D-TLB** (in EX, with its own address adder): same structure, 16 entries (8 in the out-of-order core). EX is the commit
   point, so page faults are precise like every other exception, and M1/M2
   and the D$ only see physical addresses.
 - Entries keep R/W/X/U/D and whether the page is cached, and are rechecked on every access (privilege, SUM
@@ -512,6 +521,9 @@ the cache itself.
   from the youngest store that has it, the rest from the cache.
   While the oldest store waits for its line, the D$ looks up the ones behind it every
   other cycle and starts their refills.
+- **Whole lines:** four SD in ascending order that fill a line (page copies, `memset`) are marked as one, and the line isn't
+  read from memory: a miss only takes a place in the cache. While a run of them is still growing at the head of the buffer, its
+  first store waits up to 7 cycles for the rest (not if a load, atomic or walk needs the buffer empty).
 - **Loads** look up D$ and store buffer in M1.
   - *hit:* data in M2, as before
   - *miss:* the load leaves the pipe and waits in a 4-entry **load-miss
@@ -967,8 +979,7 @@ From v6:
 * 0 PMP entries (OpenSBI works without them, but warns); no ASIDs; no
   debug triggers; no Zcb/Zbc/Zbkb.
 * One page walk at a time.
-* The in-order core's lane 1 is ALU-only, which limits load/multiply-heavy
-  code (see matmul).
+* The in-order core has one memory port, one branch unit and one multiplier: two loads never issue together.
 * Out-of-order core: CSR accesses serialise, one dirty line is written back at
   a time, and the issue queue and register file are written for
   clarity rather than FPGA speed. Next steps are in `docs/ooo.md`.
