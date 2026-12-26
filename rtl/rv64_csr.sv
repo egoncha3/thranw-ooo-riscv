@@ -65,7 +65,7 @@ module rv64_csr
 
   // Instructions committed this cycle (0..3)
   input  logic [1:0]  instret_inc,
-  // Events for mhpmcounter3..5
+  // Events for mhpmcounter3..5. They are known late and count a cycle afterwards
   input  logic        mispredict_inc,
   input  logic        icache_miss_inc,
   input  logic        dcache_miss_inc,
@@ -131,6 +131,7 @@ module rv64_csr
   logic [1:0]  me_cbie, se_cbie;
   logic [43:0] satp_ppn;
   logic [63:0] mcycle, minstret, mhpm3, mhpm4, mhpm5;
+  logic        ev_h3, ev_h4, ev_h5;
   logic        inhibit_cy, inhibit_ir, inhibit_h3, inhibit_h4, inhibit_h5;
 
   assign mepc_o      = mepc;
@@ -172,15 +173,18 @@ module rv64_csr
   assign s_en    = (priv == PRV_U) || (priv == PRV_S && st_sie);
   assign m_int   = pending & ~mideleg & {12{m_en}};
   assign s_int   = pending &  mideleg & {12{s_en}};
-  assign irq_pending = (m_int != 12'b0) || (s_int != 12'b0);
+  // Those for M first, supervisor interrupts that aren't delegated among them
+  logic [11:0] irqs;
+  assign irqs        = (m_int != 12'b0) ? m_int : s_int;
+  assign irq_pending = (irqs != 12'b0);
 
   always_comb begin
-    if      (m_int[11]) irq_cause = {1'b1, 63'd11};   // machine external
-    else if (m_int[3])  irq_cause = {1'b1, 63'd3};    // machine software
-    else if (m_int[7])  irq_cause = {1'b1, 63'd7};    // machine timer
-    else if (s_int[9])  irq_cause = {1'b1, 63'd9};    // supervisor external
-    else if (s_int[1])  irq_cause = {1'b1, 63'd1};    // supervisor software
-    else                irq_cause = {1'b1, 63'd5};    // supervisor timer
+    if      (irqs[11]) irq_cause = {1'b1, 63'd11};    // machine external
+    else if (irqs[3])  irq_cause = {1'b1, 63'd3};     // machine software
+    else if (irqs[7])  irq_cause = {1'b1, 63'd7};     // machine timer
+    else if (irqs[9])  irq_cause = {1'b1, 63'd9};     // supervisor external
+    else if (irqs[1])  irq_cause = {1'b1, 63'd1};     // supervisor software
+    else               irq_cause = {1'b1, 63'd5};     // supervisor timer
   end
 
   // ------------------------------------------------------ trap delegation
@@ -305,6 +309,7 @@ module rv64_csr
       mhpm3      <= 64'b0;
       mhpm4      <= 64'b0;
       mhpm5      <= 64'b0;
+      {ev_h5, ev_h4, ev_h3} <= 3'b0;
       inhibit_cy <= 1'b0;
       inhibit_ir <= 1'b0;
       inhibit_h3 <= 1'b0;
@@ -320,9 +325,10 @@ module rv64_csr
           2'd1:    minstret <= minstret_p1;
           default: minstret <= minstret;
         endcase
-      if (!inhibit_h3 && mispredict_inc)  mhpm3    <= mhpm3 + 64'd1;
-      if (!inhibit_h4 && icache_miss_inc) mhpm4    <= mhpm4 + 64'd1;
-      if (!inhibit_h5 && dcache_miss_inc) mhpm5    <= mhpm5 + 64'd1;
+      {ev_h5, ev_h4, ev_h3} <= {dcache_miss_inc, icache_miss_inc, mispredict_inc};
+      if (!inhibit_h3 && ev_h3) mhpm3 <= mhpm3 + 64'd1;
+      if (!inhibit_h4 && ev_h4) mhpm4 <= mhpm4 + 64'd1;
+      if (!inhibit_h5 && ev_h5) mhpm5 <= mhpm5 + 64'd1;
 
       if (FPU) begin
         fflags <= fflags | fp_flags;               // (CSR instructions wait until none can come)

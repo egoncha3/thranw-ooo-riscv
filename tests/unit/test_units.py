@@ -18,6 +18,7 @@ UNITS = [                                   # (toplevel, module, test filter)
     ("rv64_ooo_prf", "tb_ooo_prf", None),
     ("rv64_decode_tb", "tb_decode", None),
     ("rv64_lsu", "tb_lsu", None),
+    ("rv64_ldfmt", "tb_ldfmt", None),
     ("rv64_branch_unit", "tb_branch", None),
     ("rv64_mul", "tb_muldiv", "mul_all_ops"),
     ("rv64_div", "tb_muldiv", "div_all_ops"),

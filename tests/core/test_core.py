@@ -810,7 +810,7 @@ func:   li   x8, 42
         li   x9, 0
         .balign 16
 4:      divu x22, x21, x20
-        csrr x23, mscratch
+        csrr x23, menvcfg
         .rept {k}
         c.addi x7, 1
         .endr
@@ -844,7 +844,7 @@ func:   li   x8, 42
         .skip {32 - 8 - 2 * k - 2}
         .option norvc
 4:      divu x22, x21, x20
-        csrr x23, mscratch
+        csrr x23, menvcfg
         .option rvc
         .rept {k}
         c.addi x7, 1
@@ -1123,8 +1123,8 @@ func:   li   x8, 42
         add  x10, x10, x7
         add  x10, x10, x8
     """ for k in range(12)),
-    # A write to mcountinhibit that leaves minstret counting, paired with an ALU
-    # instruction: both count
+    # A write to mcountinhibit that leaves minstret counting: it counts itself, and so does the ALU
+    # instruction right behind it. (They used to be able to commit in one cycle; now a CSR write is alone)
     "mcountinhibit_write_pairs": """
         .option push
         .option norvc
@@ -1545,11 +1545,11 @@ PAGED_DIRECTED = {
     """ + """
         sfence.vma
         ld   x10, 0(x5)
-        csrr x10, sscratch          # (waits for it)
+        csrr x10, senvcfg           # (waits for it)
         li   x10, 3
         ld   x11, 0(x5)             # hits
         ld   x12, 0(x11)
-        csrr x15, sscratch
+        csrr x15, senvcfg
         ld   x13, 8(x5)
         sd   x10, 8(x13)
         ld   x14, 8(x13)
@@ -1576,6 +1576,44 @@ PAGED_DIRECTED = {
         sd   x5, 8(x5)
         ld   x11, 8(x5)
     """ * 4, {"mode": "S", "pages": "4k"}),
+    # The same for fetch: the PTE of a page with code changes, but the store is still waiting in the store queue behind
+    # others that miss when the walk begins. The walk must find it there
+    "pte_store_then_fetch_walk": ("""
+        li   x5, 4096
+        add  x5, x19, x5
+        add  x9, x5, 0
+        li   x6, 4096
+        add  x9, x9, x6
+        li   x6, 0x00100513         # li x10, 1 (2 in the next page) / ret
+        sw   x6, 0(x5)
+        li   x6, 0x00200513
+        sw   x6, 0(x9)
+        li   x6, 0x00008067
+        sw   x6, 4(x5)
+        sw   x6, 4(x9)
+        fence.i
+        li   x6, 0x80000000
+        sub  x6, x5, x6
+        srli x6, x6, 12
+        slli x6, x6, 3
+        la   x7, pt_l0
+        add  x6, x6, x7             # PTE of x5's page
+        ld   x7, 0(x6)
+        ld   x8, 8(x6)
+        li   x13, 16384
+        add  x13, x13, x19
+        li   x16, 0
+    """ + "".join(f"""
+        sfence.vma
+        ld   x12, 0(x6)
+""" + "".join(f"        sd   x16, {160 * j}(x13)\n" for j in range(6)) + f"""
+        sd   {('x8', 'x7')[k % 2]}, 0(x6)
+        addi x13, x13, 960
+        sfence.vma
+        jalr x1, 0(x5)
+        slli x16, x16, 1
+        add  x16, x16, x10
+""" for k in range(8)), {"mode": "S", "pages": "4k"}),
     # A load beside a stale prediction (as in fence_i_selfmod_lane1_load) that also
     # misses in the TLB: it has to be fetched again, whatever the prediction. The
     # first such load (at 4:) hits, the second one (at 41:) misses
@@ -1740,6 +1778,107 @@ PAGED_DIRECTED = {
 def test_paged(name):
     body, cfg = PAGED_DIRECTED[name]
     check_vs_iss(f"paged_{name}", programs.wrap(body, paged=cfg), min_traps=1)
+
+
+def _into_a_page_without_x() -> str:
+    """Straight-line code that runs out of its page into one that may not be executed, entered at different distances
+    from the end and behind a divide: the parcel buffer is full then, and the fault stands in every place behind
+    other instructions. Once with 32-bit instructions, once with 16-bit ones."""
+    body = """
+        li   x6, 8191
+        add  x20, x19, x6
+        srli x20, x20, 12
+        slli x20, x20, 12                # the beginning of a page: not executable. In front of it, code
+        li   x7, 0x80000000
+        sub  x7, x20, x7
+        srli x7, x7, 12
+        slli x7, x7, 3
+        la   x8, pt_l0
+        add  x7, x7, x8
+        ld   x8, 0(x7)
+        andi x8, x8, -9
+        sd   x8, 0(x7)
+        li   x13, -1
+        li   x14, 1
+"""
+    for word, step in ((0x0010_0513, 4), (0x4505_4505, 2)):          # li x10, 1 / c.li, twice
+        body += f"""
+        li   x6, {word:#x}
+        addi x7, x20, -512
+1:      sw   x6, 0(x7)
+        addi x7, x7, 4
+        bne  x7, x20, 1b
+        fence.i
+        sfence.vma
+"""
+        for n in range(40, 52):
+            body += f"        divu x12, x13, x14\n        jalr x1, {-step * n}(x20)\n"
+    return programs.wrap(body, paged={"mode": "S", "pages": "4k"})
+
+
+def test_fetch_fault_behind_other_instructions():
+    res = check_vs_iss("fetch_fault_behind", _into_a_page_without_x(), min_traps=24, bp_check=True)
+    assert [t[0] for t in res["traps"]].count(12) == 24, res["traps"]
+    if sim.OOO and sim.WIDTH == 3:
+        assert res["ooo_seen"]["fetch marker behind two instructions"] >= 4, res["ooo_seen"]
+
+
+def test_fetch_permission_after_privilege_change():
+    """The I-TLB has the page and the I$ the line, both just used, but now the privilege is another one, without an
+    SFENCE.VMA: S may not execute a U page, nor U an S page. Each has to fault, and nothing of it to run."""
+    to_s = """
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, 0x800
+        csrs mstatus, x12
+        la   x12, {0}f
+        csrw mepc, x12
+        mret
+{0}:
+"""
+    body = """
+        li   x6, 4096
+        add  x5, x19, x6                 # its page will be for U
+        li   x7, 0x00100513              # li x10, 1 / ecall (goes on in M) / ret
+        sw   x7, 0(x5)
+        li   x7, 0x00000073
+        sw   x7, 4(x5)
+        sw   x7, 16(x5)                  # ecall / jr x22
+        li   x7, 0x00008067
+        sw   x7, 8(x5)
+        li   x7, 0x000B0067
+        sw   x7, 20(x5)
+        fence.i
+        li   x6, 0x80000000
+        sub  x6, x5, x6
+        srli x6, x6, 12
+        slli x6, x6, 3
+        la   x7, pt_l0
+        add  x6, x6, x7
+        ld   x7, 0(x6)
+        ori  x7, x7, 0x10
+        sd   x7, 0(x6)
+        sfence.vma
+        li   x13, 0x100                  # SPP
+""" + ("""
+        la   x1, 1f
+        csrw sepc, x5
+        csrc sstatus, x13
+        sret                             # U runs its page
+1:""" + to_s.format(2) + """
+        jalr x1, 0(x5)                   # S must not
+        la   x22, 4f
+        addi x1, x5, 16
+        la   x12, 3f
+        csrw sepc, x12
+        csrc sstatus, x13
+        sret                             # and U not this one
+        .balign 4
+3:      addi x16, x16, 1
+        addi x16, x16, 1
+4:""" + to_s.format(5)) * 4
+    res = check_vs_iss("fetch_permission", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), min_traps=16)
+    assert [t[0] for t in res["traps"]].count(12) == 8, res["traps"]
 
 
 ITLB2_EVENTS = [
@@ -2170,6 +2309,171 @@ def test_irq_software_and_masking():
     res = check_vs_iss("irq_software", programs.wrap(body, irq={"software": True}),
                        min_irqs=2)
     assert all(t[0] == IRQ_BIT | 3 for t in res["traps"])
+
+
+# What allows interrupts changes, with one pending or just arriving. Allowed again: it must be taken before the next
+# instruction. Forbidden: it may come before that, but not any more afterwards. Each way to say it, at every distance
+# from the write that raises it. x10: an interrupt's bit in mie (software), x12: MPIE
+_IRQ_SWITCH = {
+    "mie_bit": ("csrsi mstatus, 8", "csrci mstatus, 8"),
+    "mie": ("csrw  mie, x10", "csrw  mie, x0"),
+    "mideleg": ("csrw  mideleg, x0", "csrw  mideleg, x11"),       # (a delegated one doesn't interrupt M)
+    "mret": ("la x21, 7f\n csrw mepc, x21\n csrs mstatus, x20\n csrs mstatus, x12\n mret\n7:",
+             "la x21, 7f\n csrw mepc, x21\n csrs mstatus, x20\n csrc mstatus, x12\n {raise}\n mret\n7:"),
+}
+
+
+@pytest.mark.parametrize("kind", list(_IRQ_SWITCH))
+def test_irq_and_what_allows_it(kind):
+    on, off = _IRQ_SWITCH[kind]
+    sup = kind == "mideleg"                              # supervisor software interrupt: only that can be delegated
+    raise_ = "csrs  mip, x11" if sup else "sw    x13, 0(x14)"
+    body = f"""
+        la   x9, 8f
+        csrw mtvec, x9
+        li   x10, 8
+        li   x11, 2
+        li   x12, 0x80
+        li   x20, 0x1800                 # (MPP: MRET stays in M)
+        li   x13, 1
+        li   x14, 0x2000000
+        li   x25, 0
+        csrs mstatus, x12
+        csrw mie, {"x11" if sup else "x10"}
+        csrsi mstatus, 8
+        j    1f
+
+        .balign 4
+8:      csrr x29, mcause
+        bgez x29, 9f
+        addi x25, x25, 1
+        sw   x0, 0(x14)
+        lw   x29, 0(x14)
+        csrc mip, x11
+        csrr x28, mepc
+        csrw mepc, x21                   # as before the interrupt
+        csrc mstatus, x12
+        csrsi mstatus, 8
+        jr   x28
+9:      j    trap_handler
+1:
+"""
+    for n in range(24):
+        wait = "        addi x15, x15, 1\n" * n
+        forbid = off.replace("{raise}", raise_ + "\n" + wait) if "{raise}" in off else f"{raise_}\n{wait}        {off}"
+        body += f"""
+        {forbid}
+        mv   x5, x25                     # (taken by now, or not until it is allowed)
+        addi x16, x16, 1
+        mul  x17, x16, x16
+        ld   x18, 0(x31)
+        addi x16, x16, 1
+        divu x17, x16, x13
+        mv   x6, x25
+        beq  x5, x6, 2f
+        ebreak                           # taken although forbidden
+2:      {raise_}
+        fence
+        {"csrr x7, mip" if sup else "lw   x7, 0(x14)"}
+        mv   x5, x25
+        {on}
+        mv   x6, x25
+        addi x5, x5, 1
+        beq  x5, x6, 3f
+        ebreak                           # not taken at once
+3:
+"""
+    body += "        csrw mie, x0\n        csrci mstatus, 8\n"
+    res = check_vs_iss(f"irq_switch_{kind}", programs.wrap(body), min_irqs=24, mem_maxlat=0)
+    assert {t[0] for t in res["traps"]} == {IRQ_BIT | (1 if sup else 3)}, res["traps"]
+    assert len(res["traps"]) > 24, "never taken before it was forbidden"
+
+
+# All interrupts but the external one to M are pending when a mode is entered that allows them: they must come in the
+# order of the specification, those for M first: MSI, MTI, SEI, SSI, STI. In S and U, both with the supervisor's
+# delegated and not
+@pytest.mark.parametrize("deleg", [0, 0x222], ids=["kept", "delegated"])
+@pytest.mark.parametrize("mode", ["M", "S", "U"])
+def test_irq_priority(mode, deleg):
+    if mode == "M" and deleg:
+        pytest.skip("delegated ones don't interrupt M (test_irq_and_what_allows_it)")
+    mpp = {"M": 0x1880, "S": 0x880, "U": 0x80}[mode]
+    body = f"""
+        csrci mstatus, 8
+        la   x9, 8f
+        csrw mtvec, x9
+        la   x9, 9f
+        csrw stvec, x9
+        li   x14, 0x2000000
+        li   x15, 0x2004000
+        li   x25, 0
+        li   x11, 0x222
+        csrs mip, x11
+        li   x13, 1
+        sw   x13, 0(x14)
+        sd   x0, 0(x15)
+        ld   x13, 0(x15)
+        fence
+        li   x11, {deleg}
+        csrw mideleg, x11
+        li   x11, 0x2AA
+        csrw mie, x11
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, {mpp}
+        csrs mstatus, x12
+        csrsi sstatus, 2
+        la   x21, 1f
+        csrw mepc, x21
+        li   x5, 5
+        mret
+1:      bne  x25, x5, 1b
+        ecall
+
+        .balign 4
+8:      csrr x29, mcause
+        bgez x29, 5f
+        addi x25, x25, 1
+        andi x29, x29, 31
+        addi x28, x29, -3
+        beqz x28, 2f
+        addi x28, x29, -7
+        beqz x28, 3f
+        li   x28, 1
+        sll  x28, x28, x29
+        csrc mip, x28
+        mret
+2:      sw   x0, 0(x14)
+        lw   x28, 0(x14)
+        mret
+3:      li   x28, -1
+        sd   x28, 0(x15)
+        ld   x28, 0(x15)
+        mret
+
+        .balign 4
+9:      csrr x29, scause                 # (its sources can't all be cleared in S: not enabled any more)
+        addi x25, x25, 1
+        andi x29, x29, 31
+        li   x28, 1
+        sll  x28, x28, x29
+        csrc sie, x28
+        sret
+
+5:      csrw mie, x0
+        csrw mip, x0
+        csrw mideleg, x0
+        la   x28, trap_handler
+        csrw mtvec, x28
+        li   x28, 0x1800
+        csrs mstatus, x28
+        la   x28, 6f
+        csrw mepc, x28
+        mret
+6:
+"""
+    res = check_vs_iss(f"irq_priority_{mode}_{deleg}", programs.wrap(body), min_irqs=5, mem_maxlat=0)
+    assert [t[0] ^ IRQ_BIT for t in res["traps"] if t[0] & IRQ_BIT] == [3, 7, 9, 1, 5], res["traps"]
 
 
 def test_irq_external_during_long_ops():
@@ -3369,11 +3673,11 @@ def test_directed_pte_changed_without_sfence():
         sd   x6, 0(x9)
 {evict}
         li   x11, 0x0BBB
-        csrr x5, sscratch                 # (in this order, also out of order)
+        csrr x5, senvcfg                  # (in this order, also out of order)
         sd   x11, 0(x8)                   # not allowed by the old one: the walker has to read the PTE
-        csrr x5, sscratch                 # (in this order, also out of order)
+        csrr x5, senvcfg                  # (in this order, also out of order)
 {evict}
-        csrr x5, sscratch                 # (in this order, also out of order)
+        csrr x5, senvcfg                  # (in this order, also out of order)
         ld   x13, 0(x8)
         xor  x14, x13, x11
 """
@@ -3384,7 +3688,7 @@ def test_directed_page_to_superpage_without_sfence():
     """A table of 4 KiB pages replaced by a 2 MiB page, no SFENCE.VMA: old or new page, both are right, but nothing
     between the two. Two matching entries in a TLB gave the OR of both addresses."""
     va = programs.alias_va("rw") + 0x13_0000
-    csrr = "        csrr x5, sscratch                 # (in this order, also out of order)\n"
+    csrr = "        csrr x5, senvcfg                  # (in this order, also out of order)\n"
     body = f"""
         la   x9, pt_alias + {8 * programs.ALIAS["rw"]}     # the PTE of the whole window: first a table
         ld   x22, 0(x9)                   # (a 2 MiB page at 0x80000000)

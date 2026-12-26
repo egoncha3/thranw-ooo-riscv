@@ -264,6 +264,9 @@ The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 3
 
 **All of it together with the three-wide core**, out of order, the same measurement: 49.93 (three wide alone) -> **42.96** million cycles, IPC 1.05.
 With a second memory port for store addresses: **41.83**, IPC 1.08.
+With 512 KiB: 39.33. There, letting instructions run behind CSR instructions, atomics pass stores, and not reading
+lines that are about to be overwritten (page copies) bring it to 35.48, IPC 1.27 (`docs/ooo.md`, "Lost commit slots on Ubuntu").
+The cuts for the clock (`fpga/README.md`) cost about 0.5% of that (35.43 -> 35.63 in runs side by side): **35.63** (37.99 with 256 KiB).
 
 There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. CoreMark and the C kernels fit into the
 first-level caches and run without translation: within 0.4% of the cycles they took before.
@@ -520,7 +523,8 @@ the cache itself.
   late write. Everything else carries on.
 - **Refills** can be hit early: a doubleword is usable from the cycle it
   arrives. A miss whose way to replace is itself being refilled waits.
-- **Special operations** wait for the store buffer to drain and run alone:
+- **Special operations** wait for the store buffer to drain and run alone (in the
+  out-of-order core atomics don't: `docs/ooo.md`):
   - *atomics:* refill first on a miss, then one read-modify-write cycle
   - *uncached:* CLINT, `0xF…` and pages of type NC or IO (Svpbmt; no difference between
     the two): single-beat accesses, strictly in order
@@ -548,7 +552,7 @@ the cache itself.
 - **Ordering:** `FENCE` holds back later loads (if its successor set has R or I) until all
   older loads have their data, so a program that waited for a device then sees what the
   device wrote. Nothing else has to wait. Uncached accesses, `cbo.*` and atomics wait for everything older
-  and hold everything younger, so `aq` and `rl` need nothing. A store to the cache
+  and hold everything younger, so `aq` and `rl` need nothing. (Out of order, atomics without `rl` don't wait for older stores.) A store to the cache
   is not visible to anyone else before a `cbo.*` or an eviction.
 
 - **Stride prefetcher** (`rv64_dpf.sv`, `DPF` steps ahead, 0: none): 64 loads, by PC, with their last address and step. After three equal
@@ -684,7 +688,7 @@ Traps go to M unless they happen below M and their bit in `medeleg` /
 | `rtl/rv64_regfile.sv` | 4R/2W LVT register file |
 | `rtl/rv64_forward_unit.sv` | one operand's 6-source forwarding mux |
 | `rtl/rv64_alu.sv` | RV64I + Zba/Zbb/Zbs ALU incl. `*W` / `.uw` forms (both lanes) |
-| `rtl/rv64_decoder.sv`, `rv64_imm_gen.sv`, `rv64_branch_unit.sv`, `rv64_lsu.sv` | datapath pieces |
+| `rtl/rv64_decoder.sv`, `rv64_imm_gen.sv`, `rv64_branch_unit.sv`, `rv64_lsu.sv`, `rv64_ldfmt.sv` | datapath pieces |
 | `rtl/rv64_mul.sv`, `rv64_div.sv`, `rv64_csr.sv`, `rv64_clint.sv` | M extension, CSRs and privilege state, CLINT |
 | `rtl/rv64_axi_xbar.sv`, `rv64_axi_regs.sv` | 1→3 interconnect, AXI→register adapter |
 | `rtl/rv64_l2.sv` | second-level cache in front of the RAM |
@@ -821,7 +825,7 @@ cycle that the rename table is the architectural one plus the instructions
 in flight, that each of the 64 physical registers is in exactly one place,
 that queue and checkpoint counts match, and that every redirect restores the
 right predictor state. A finished store must have its address and data, and a store that gets its address must
-report exactly the younger loads that read its bytes too early. It also counts 93 corner cases that the tests must
+report exactly the younger loads that read its bytes too early. It also counts 116 corner cases that the tests must
 reach. A hung program is stopped after 20000 cycles without a commit and the
 core's state is printed (`ooo_debug.py`).
 
@@ -915,7 +919,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 878 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 922 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

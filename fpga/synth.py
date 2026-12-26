@@ -53,7 +53,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BUILD = HERE / "build"
 
-SHARED = ["rv64_pkg", "rv64_alu", "rv64_imm_gen", "rv64_decoder", "rv64_branch_unit", "rv64_lsu",
+SHARED = ["rv64_pkg", "rv64_alu", "rv64_imm_gen", "rv64_decoder", "rv64_branch_unit", "rv64_lsu", "rv64_ldfmt",
           "rv64_mul", "rv64_div", "rv64_csr", "rv64_bpu", "rv64_rvc_expand", "rv64_plru", "rv64_icache",
           "rv64_dcache", "rv64_dpf", "rv64_tlb", "rv64_itlb2", "rv64_pte_perm", "rv64_ptw", "rv64_fetch", "rv64_biu",
           "rv64_clint", "rv64_axi_regs", "rv64_axi_xbar", "rv64_l2", "rv64_uart", "rv64_plic"]

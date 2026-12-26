@@ -351,6 +351,11 @@ module rv64_dmem #(
     .ld_req     (lk),
     .ld_addr    (lk_addr),
     .ld_miss_ok (lmq_free_v && !covered),
+    .ld_f3      (3'd3),                          // (aligned a stage later here)
+    .ld_box     (1'b0),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .ld_val     (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .ld_hit     (dc_hit),
     .ld_data    (dc_data),
     .ld_wait    (dc_wait),
@@ -359,6 +364,8 @@ module rv64_dmem #(
     .st_addr    ({hd_addr, 3'b0}),
     .st_data    (sb_data[sb_head]),
     .st_be      (sb_be[sb_head]),
+    .st_full    (1'b0),
+    .st_soon    (1'b0),
     .st_ack     (sb_pop),
     .pf_req     (pf_n < sb_cnt),
     .pf_addr    ({pf_addr, 3'b0}),
@@ -371,6 +378,7 @@ module rv64_dmem #(
     .fill_beat  (fill_beat),
     .fill_data  (fill_data),
     .sp_req     (sp_req),
+    .sp_soon    (1'b0),
     .sp_flush   (m2_flush),
     .sp_amo     (m2_amo),
     .sp_cbo     (m2_cbo),
