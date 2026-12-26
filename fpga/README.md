@@ -143,7 +143,7 @@ out-of-order core's logic goes (LUTs, Xilinx, by module):
 | `rv64_ooo_prf` | 7,100 + 1,320 LUT-RAM cells | 96 x 64, 10 read and 4 write ports: a bank per write port and a live-value table. It was 33,900 in flip-flops (64 x 64). Without F and D: 3,700 + 768 cells |
 | `rv64_ooo_rename` | 5,600 | two maps of 64 registers, 8 checkpoints. 2,700 without F and D (it was 5,400 and 3,400) |
 | `rv64_dcache` + its `rv64_plru` | 8,700 + 880 LUT-RAM cells, 2,000 | 16 KiB. 4 KiB took 4,600 in all. Block RAM would need another pipeline stage |
-| `rv64_icache` + its `rv64_plru` | 2,700 + 816 LUT-RAM cells, 1,500 | |
+| `rv64_icache` + its `rv64_plru` | 2,700 + 816 LUT-RAM cells, 1,500 | 16 KiB, 4-way, 8 bytes per fetch. Three wide on UltraScale+, by itself: 5,350 LUT + 368 RAM64M8, 1,200 FF; with 32 KiB, 8-way: 9,740 + 736, 2,250 |
 | `rv64_fpu`, `rv64_fdivsqrt` | 4,400 and 1,400 | |
 | `rv64_alu` (each of 2) | 3,500 | |
 

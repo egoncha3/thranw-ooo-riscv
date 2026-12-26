@@ -23,7 +23,7 @@ Both have:
   ([linux/README.md](linux/README.md))
 - a TAGE branch predictor (five tagged tables, up to 200 bits of path history) with an
   8192-entry block-based BTB, a history-indexed table for indirect jumps, and a return stack
-- 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next
+- 16 KiB, 4-way I- and D-caches (out of order: an I$ of 32 KiB, 8-way) with 64-bit datapaths; the I$ prefetches the next
   line or two and the targets of jumps, the D$ is non-blocking and has a stride prefetcher
 - optional second-level cache in block RAM, in front of the memory (`L2_KB`, 0 = none; 512 KiB
   recommended): devices see it too, so software doesn't have to know about it
@@ -45,9 +45,9 @@ ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 3
 WIDTH=2 CORE=ooo make  # out-of-order core with two instructions per cycle instead of three
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
-IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
+IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8; the I$ also 32): many more evictions. IC_PF=0: no prefetch
 DPF=0 L2_KB=256 L2_PF=2 make   # no stride prefetcher; with an L2 that fetches 2 lines ahead
-make mutation          # inject 811 realistic bugs, check every one is caught
+make mutation          # inject 816 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -258,6 +258,23 @@ Without SFENCE.VMA for one page in it, it was 0.5% and 0.9%.
 
 **L2 size: 512 KiB** is worth 5% more than 256 at 30 cycles and 8 to 9% at 60. In an earlier version (4 lines ahead, no stride
 prefetcher, out of order, 30 cycles): none 76.7, 128 KiB 57.6, 256 KiB 53.5, 512 KiB 50.8, 1 MiB 49.1.
+
+**I$ size.** Out of order, three wide, 512 KiB of L2, 30 cycles, million cycles for 45 million instructions (`scripts/profile/run.sh`; the
+rows below the second one are hacks for simulation only, with 16 KiB unless it says otherwise):
+
+| | Ubuntu's programs | Linux starting |
+|---|---:|---:|
+| 16 KiB, 4-way | 35.68 | 25.68 |
+| **32 KiB, 8-way** | **34.78** (-2.5%) | **25.06** (-2.4%) |
+| 16-line victim buffer, looked up beside the cache for free | 35.56 (-0.3%) | |
+| re-reference prediction (RRIP) instead of pseudo-LRU | 35.62 (-0.2%) | |
+| a prefetched line is the next victim until it is used | 35.67 (0.0%) | |
+| table of jump targets four times as large | 35.64 (-0.1%) | |
+| two next lines prefetched instead of one | 36.18 (+1.4%) | |
+| ... with 32 KiB, 8-way | 34.99 (-1.9%) | |
+
+Waiting for the I$ still costs 6.0% of the commit slots in the programs (6.5% before): twice the size removes only a part, so most of
+what is left are lines not used for long, or never before.
 
 The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 36% of the misses are the first touch of a line, about
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
@@ -562,7 +579,7 @@ the cache itself.
   software has just dropped must not come back because of an earlier load.
 
 ### I-cache, bus
-- **I$:** 16 KiB, 4-way, 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
+- **I$:** 16 KiB, 4-way (out of order: 32 KiB, 8-way), 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
   fetch block per row). Up to 4 refills in flight. They write beats as they arrive,
   and each can be fetched from the next cycle on; the line they replace stays usable
   until the first beat.
@@ -574,7 +591,7 @@ the cache itself.
   missed which line was fetched four lines earlier. When that one comes by again, the line that
   missed is fetched ahead. It knows nothing of jumps; it learns the order of the lines.
 - **Size:** both caches are looked up with untranslated address bits, so a way is at most
-  a page (4 KiB). More than 16 KiB takes more ways.
+  a page (4 KiB). More than 16 KiB takes more ways: the out-of-order core's I$ has 8 (`IC_KB=32`).
 - **BIU:** one AXI4 master port with independent reads and writes:
   - reads: AXI IDs 0-3 are the D$'s misses, 8-11 the I$'s, 15 uncached. All can
     be in flight together and their data may interleave.

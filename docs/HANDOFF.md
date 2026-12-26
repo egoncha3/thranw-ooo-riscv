@@ -102,7 +102,7 @@ Verilator comes first on `PATH`.
    |---|---:|---:|---:|
    | 4 KiB, 2-way (until v7) | 63 | 13 | 31 |
    | 8 KiB, 2-way | 39 | 10 | 25 |
-   | 16 KiB, 4-way (now) | 26 | 6 | 19 |
+   | 16 KiB, 4-way (now; the out-of-order I$: 32 KiB, 8-way) | 26 | 6 | 19 |
    | 32 KiB, 4-way | 19 | 4 | 15 |
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
