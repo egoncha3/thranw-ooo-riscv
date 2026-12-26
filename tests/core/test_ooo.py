@@ -365,8 +365,7 @@ LINE_AND = {
 }
 
 
-@pytest.mark.parametrize("kind", list(LINE_AND))
-def test_ooo_whole_line_and(kind):
+def whole_line_and(kind: str) -> str:
     body = _ALIGNED + "        li   x10, -1\n        li   x11, 1\n        li   x9, 0x1234567\n"
     for k in range(100):
         # every second time behind the four, and 0 to 24 cycles later: x20 comes late
@@ -388,12 +387,17 @@ def test_ooo_whole_line_and(kind):
         addi x21, x21, -1
         bnez x21, 1b
 """
-    seen = check_vs_iss(f"whole_line_and_{kind}", programs.wrap(body), bp_check=True, mem_minlat=12, mem_maxlat=5,
+    return body
+
+
+@pytest.mark.parametrize("kind", list(LINE_AND))
+def test_ooo_whole_line_and(kind):
+    seen = check_vs_iss(f"whole_line_and_{kind}", programs.wrap(whole_line_and(kind)), bp_check=True, mem_minlat=12, mem_maxlat=5,
                         ignore_words=UNMODELLED if kind == "uncached" else ())["ooo_seen"]
     assert seen.get("line that isn't read", 0) >= 5, {k: v for k, v in seen.items() if "line" in k}
 
 
-def test_ooo_whole_line_of_ptes():
+def whole_line_of_ptes() -> str:
     """Four PTEs written by four stores, and used at once: by loads and by fetch."""
     va = programs.alias_va("rw")
     body = f"""
@@ -411,11 +415,15 @@ def test_ooo_whole_line_of_ptes():
         body += "".join(f"        sd   x{1 + j}, {8 * j}(x20)\n" for j in range(4)) + "        sfence.vma\n"
         body += "".join(f"        lui  x6, {(j + k) % 4}\n        add  x6, x6, x8\n        ld   x5, {8 * (j & 1)}(x6)\n        add  x7, x7, x5\n        slli x7, x7, 1\n"
                         for j in range(4))
-    seen = check_vs_iss("whole_line_of_ptes", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), bp_check=True, mem_minlat=12)["ooo_seen"]
+    return body
+
+
+def test_ooo_whole_line_of_ptes():
+    seen = check_vs_iss("whole_line_of_ptes", programs.wrap(whole_line_of_ptes(), paged={"mode": "S", "pages": "4k"}), bp_check=True, mem_minlat=12)["ooo_seen"]
     assert seen["line that isn't read"] >= 6, {k: v for k, v in seen.items() if "line" in k}
 
 
-def test_ooo_whole_line_of_code():
+def whole_line_of_code() -> str:
     """Four stores write eight instructions; FENCE.I; they run."""
     code = lambda k: [0x00138393 + (k << 20), 0x00239393, 0x0063C3B3, 0x00008067] * 2  # noqa: E731  (addi, slli, xor x7; ret)
     body = _ALIGNED + "        li   x6, 0x1357\n        li   x10, -1\n        li   x11, 1\n"
@@ -425,7 +433,11 @@ def test_ooo_whole_line_of_code():
         body += "        mul  x10, x10, x11\n" * (k // 2 % 6)          # (the first commits when all four have their addresses, or not yet)
         body += "".join(f"        sd   x{2 + j}, {8 * j}(x20)\n" for j in range(4))
         body += f"        fence.i\n        jalr x1, {16 * (k & 1)}(x20)\n        addi x20, x20, {32 if k % 4 else 1024}\n        li   x6, 0x1357\n"
-    seen = check_vs_iss("whole_line_of_code", programs.wrap(body), bp_check=True, mem_minlat=12)["ooo_seen"]
+    return body
+
+
+def test_ooo_whole_line_of_code():
+    seen = check_vs_iss("whole_line_of_code", programs.wrap(whole_line_of_code()), bp_check=True, mem_minlat=12)["ooo_seen"]
     assert seen["line that isn't read"] >= 8, {k: v for k, v in seen.items() if "line" in k}
 
 

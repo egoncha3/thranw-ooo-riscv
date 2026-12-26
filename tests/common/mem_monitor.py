@@ -56,6 +56,42 @@ async def monitor(dut, seen: Counter) -> None:
                 assert bin(i(c.m_v)).count("1") <= len(c.m_v) - 2, "a prefetch takes the last free MSHR"
                 assert not i(c.sp_req), "a prefetch goes before cache control, an atomic or a device access"
             assert not i(c.pf_done) or i(c.p1_line) == i(c.pf_addr) >> 5, "a later store's line counts as fetched, but another was looked up"
+        # ---- lines that stores overwrite completely
+        new = i(c.go) and i(c.go_new)
+        seen["line that isn't read"] += new
+        seen["line that isn't read, no free MSHR"] += new and not i(c.free_v)
+        seen["line that isn't read replaces a dirty one"] += new and i(c.go_dirty)
+        seen["store waits for the rest of its line"] += i(m.st_soon)
+        seen["store has waited long enough for the rest of its line"] += i(m.sb_cnt) and not i(m.sb_pop) and i(m.st_late) == 7 and i(m.run_n) and i(m.sb_cnt) == i(m.run_n)
+        seen["store in a line that needn't be asked for again"] += i(m.pf_skip)
+        if new:                                   # four stores at the head, in ascending order, and nothing else fills a line
+            head, depth = i(m.sb_head), len(m.sb_line)
+            addr, be = i(m.sb_addr), i(m.sb_be)
+            first = [(addr >> 29 * ((head + k) % depth) & (1 << 29) - 1, be >> 8 * ((head + k) % depth) & 0xFF) for k in range(4)]
+            assert i(m.sb_cnt) >= 4 and first == [(4 * i(c.go_line) + k, 0xFF) for k in range(4)], "a line isn't read, but not overwritten either"
+        # ---- the second lane's loads, stores, branches and jumps
+        if i(core.ex_adv) and i(core.ex0_valid) and i(core.ex1_valid) and not i(core.irq_take):
+            fail = i(core.exc) or i(core.d_miss)
+            if i(core.ex_m1):
+                assert not (i(core.ex0_reg_we) and i(core.ex1_reg_we) and i(core.ex0_rd) == i(core.ex1_rd)), "both lanes write one register, and swap"
+                assert not i(core.ex0_mem) and not i(core.ex_c1), "two for the memory pipe, or one for both"
+                seen["lane 1: load"] += i(core.commit1) and i(core.ex1_mem_re)
+                seen["lane 1: store"] += i(core.commit1) and i(core.ex1_mem_we)
+                seen["lane 1: load or store behind a branch or jump"] += i(core.commit1) and (i(core.ex0_branch) or i(core.ex0_jal) or i(core.ex0_jalr))
+                seen["lane 1: load or store traps"] += i(core.x_exc)
+                seen["lane 1: load or store needs a page walk"] += i(core.x_walk)
+                seen["lane 1: load or store on the wrong path"] += i(core.x_sq)
+                seen["lane 1: load or store on the wrong path would fail"] += i(core.x_sq) and bool(fail)
+            if i(core.ex_c1):
+                assert not i(core.ex0_branch) and not i(core.ex0_jal) and not i(core.ex0_jalr), "two for the branch unit"
+                seen["lane 1: branch"] += i(core.commit1) and i(core.ex1_branch)
+                seen["lane 1: jump"] += i(core.commit1) and (i(core.ex1_jal) or i(core.ex1_jalr))
+                seen["lane 1: call"] += i(core.commit1) and i(core.ex1_reg_we) and i(core.ex1_rd) == 1
+                seen["lane 1: branch or jump mispredicted"] += i(core.commit1) and i(core.mispredict1)
+                seen["lane 1: branch or jump beside a load or store"] += i(core.commit1) and i(core.ex0_mem)
+                seen["lane 1: branch or jump beside MUL or DIV"] += i(core.commit1) and i(core.ex0_muldiv)
+                seen["lane 1: mispredicted, but the load or store beside it traps"] += i(core.mispredict1) and i(core.x_exc)
+                seen["lane 1: mispredicted, but the load or store beside it needs a page walk"] += i(core.mispredict1) and i(core.x_walk)
         seen["operand wait"] += i(core.ex_opwait)
         seen["late write, lane 0"] += i(core.take0)
         seen["late write, lane 1"] += i(core.take1)

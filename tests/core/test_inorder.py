@@ -1,0 +1,157 @@
+"""Tests of the in-order core only: lines that stores overwrite completely, and what its second lane does besides ALU work."""
+
+from __future__ import annotations
+
+import random
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import programs  # noqa: E402
+import sim  # noqa: E402
+from test_core import SIG_X24, UNMODELLED, check_vs_iss, slope, timed  # noqa: E402
+from test_ooo import _ALIGNED, LINE_AND, WHOLE_LINES, whole_line_and, whole_line_of_code, whole_line_of_ptes  # noqa: E402
+
+pytestmark = pytest.mark.skipif(sim.OOO, reason="in-order core only")
+NEW, WAITS, GIVES_UP = "line that isn't read", "store waits for the rest of its line", "store has waited long enough for the rest of its line"
+
+
+# ------------------------------------------------ lines that are overwritten completely
+@pytest.mark.parametrize("kind", list(WHOLE_LINES))
+def test_whole_lines(kind):
+    """Lines that four stores overwrite completely aren't read first."""
+    seen = check_vs_iss(f"io_whole_lines_{kind}", programs.wrap(_ALIGNED + WHOLE_LINES[kind]), mem_check=True, mem_minlat=20, mem_maxlat=3)["mem_seen"]
+    want = {"copy": [WAITS], "busy": [], "one_set": ["line that isn't read replaces a dirty one"], "order": [], "between": [], "almost": [WAITS, GIVES_UP]}[kind]
+    for what in want + [NEW] * (kind != "between"):
+        assert seen[what] >= (1 if kind == "order" else 3), (what, {k: v for k, v in seen.items() if "line" in k})
+
+
+@pytest.mark.parametrize("kind", list(LINE_AND))
+def test_whole_line_and(kind):
+    seen = check_vs_iss(f"io_whole_line_and_{kind}", programs.wrap(whole_line_and(kind)), mem_check=True, mem_minlat=12, mem_maxlat=5,
+                        ignore_words=UNMODELLED if kind == "uncached" else ())["mem_seen"]
+    assert seen[NEW] >= 5, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_whole_line_of_ptes():
+    seen = check_vs_iss("io_whole_line_of_ptes", programs.wrap(whole_line_of_ptes(), paged={"mode": "S", "pages": "4k"}), mem_check=True, mem_minlat=12)["mem_seen"]
+    assert seen[NEW] >= 6, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_whole_line_of_code():
+    seen = check_vs_iss("io_whole_line_of_code", programs.wrap(whole_line_of_code()), mem_check=True, mem_minlat=12)["mem_seen"]
+    assert seen[NEW] >= 8, {k: v for k, v in seen.items() if "line" in k}
+
+
+def test_timing_whole_lines():
+    """Clearing memory doesn't wait for it. (Stores of three quarters of each line do)"""
+    def cost(name, last):
+        body = f"        mv   x5, x19\n        li   x6, 64\n1:      sd   x0, 0(x5)\n        sd   x0, 8(x5)\n        sd   x0, 16(x5)\n        sd   x0, {last}(x5)\n" \
+               "        addi x5, x5, 32\n        addi x6, x6, -1\n        bnez x6, 1b\n"
+        return check_vs_iss(name, programs.wrap(_ALIGNED + timed(body, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30)["signature"][SIG_X24] / 64
+    whole, part = cost("io_clear", 24), cost("io_clear_part", 16)
+    print("cycles per line:", whole, part)
+    assert whole < 8 and part > 1.3 * whole, (whole, part)
+
+
+# ------------------------------------------------ the second lane
+def test_timing_pairs():
+    """What issues together: any two of ALU work, a load or store, a branch or jump, but one of each unit only."""
+    pair = lambda name, a, b: slope(f"io_pair_{name}", f"    {a}\n    {b}\n")  # noqa: E731
+    alu, load, store, branch = "add x2, x13, x14", "lw x1, 0(x31)", "sw x11, 0(x31)", "bne x0, x0, .+4"
+    assert pair("alu_load", alu, load) == 1.0
+    assert pair("alu_store", alu, store) == 1.0
+    assert pair("alu_branch", alu, branch) == 1.0
+    assert pair("branch_load", branch, load) == 1.0
+    assert pair("load_branch", load, branch) == 1.0
+    assert pair("store_branch", store, branch) == 1.0
+    assert pair("mul_branch", "mul x1, x11, x12", branch) == 1.0
+    assert pair("store_load", "sw x11, 0(x31)", "lw x1, 4(x31)") == 2.0
+    assert pair("branches", branch, branch) == 2.0
+    # a load whose address the first computes, a branch that tests its result, and both writing one register: one by one
+    assert pair("address", "addi x5, x31, 0", "lw x1, 0(x5)") == 2.0
+    assert pair("test", "add x5, x0, x0", "bne x5, x0, .+4") == 2.0
+    assert pair("same_rd", "add x1, x13, x14", load) == 2.0
+
+
+# x20: an address that is good or bad, x9: a branch's condition; every pair in both alignments (one or no NOP before it)
+FIRST = {"alu": "addi x4, x4, 3", "lui": "lui  x4, 5", "branch": "beq  x9, x0, 8f", "jal": "jal  x5, 9f\n9:", "load": "lw   x6, 0(x8)", "store": "sw   x4, 4(x8)",
+         "mul": "mul  x6, x4, x11", "div": "divu x6, x4, x11"}
+SECOND = {"load": "lw   x7, 0(x20)", "store": "sw   x4, 8(x20)", "loadb": "lb   x7, 3(x20)", "branch": "bne  x9, x0, 8f", "jal": "jal  x1, 7f\n7:", "jump": "j    8f",
+          "jalr": "jalr x1, 0(x12)"}
+
+
+def second_lane(seed: int, count: int = 260, bad: bool = True) -> str:
+    """Pairs of instructions, all kinds in the second place, with failing addresses, wrong predictions and results used at once."""
+    rng = random.Random(seed)
+    body = "        li   x9, 0\n        li   x11, 3\n        mv   x8, x19\n        li   x4, 77\n        li   x10, 0x5DEECE66D\n        li   x3, 11\n"
+    for k in range(count):
+        a, b = rng.choice(list(FIRST)), rng.choice(list(SECOND))
+        first, second = FIRST[a], SECOND[b]
+        if a in ("load", "store") and b.startswith(("load", "store")):
+            first = FIRST["alu"]
+        off = rng.choice([0, 0, 0, 1, 2] if bad else [0]) + 4 * rng.randrange(64) + rng.choice([0, 4096, 8192, 12288])
+        body += f"""
+        mul  x10, x10, x3
+        srli x9, x10, 40
+        andi x9, x9, 1
+        li   x20, {off}
+        add  x20, x20, x19
+        la   x12, 8f
+        .balign 8
+        {'nop' if rng.random() < .5 else ''}
+        {first}
+        {second}
+        {rng.choice(['add  x4, x4, x7', 'add  x4, x4, x6', 'add  x13, x13, x1', 'lw   x7, 4(x8)', 'nop'])}
+        xor  x13, x13, x7
+8:      add  x13, x13, x4
+        add  x13, x13, x6
+"""
+    # (return addresses are the same in the ISS)
+    return body
+
+
+@pytest.mark.parametrize("mode", ["bare", "paged", "irq"])
+def test_second_lane(mode):
+    paged = {"mode": "S", "pages": "4k"} if mode == "paged" else None
+    seen: Counter = Counter()
+    for seed in range(4):
+        irq = {"seed": seed, "min_gap": 20, "max_gap": 90} if mode == "irq" else None
+        res = check_vs_iss(f"io_second_lane_{mode}_{seed}", programs.wrap(second_lane(seed), paged=paged), mem_check=True, mem_maxlat=3 * (seed & 1))
+        seen.update(res["mem_seen"])
+    want = ["load", "store", "load or store behind a branch or jump", "load or store traps", "load or store on the wrong path", "load or store on the wrong path would fail",
+            "branch", "jump", "call", "branch or jump mispredicted", "branch or jump beside a load or store", "branch or jump beside MUL or DIV"]
+    want += ["load or store needs a page walk"] * (mode == "paged")
+    for what in want:
+        assert seen["lane 1: " + what] >= 3, (what, {k: v for k, v in seen.items() if k.startswith("lane 1")})
+
+
+# the load in lane 0 fails (misaligned, or in a page that isn't in the TLB) beside a branch that was predicted wrongly
+@pytest.mark.parametrize("kind", ["trap", "walk"])
+def test_second_lane_branch_beside_failing_load(kind):
+    body = "        li   x10, 0x5DEECE66D\n        li   x3, 11\n        mv   x8, x19\n        li   x21, 40\n        li   x22, 4096\n1:\n"
+    for k in range(6):
+        body += f"""
+        mul  x10, x10, x3
+        srli x9, x10, 40
+        andi x9, x9, 1
+        {'sfence.vma' if kind == 'walk' else 'nop'}
+        addi x20, x8, {1 if kind == 'trap' else 0}
+        .balign 8
+        lw   x6, {4 * k}(x20)
+        bnez x9, 8f
+        addi x13, x13, 1
+        lw   x7, 0(x8)
+8:      add  x13, x13, x6
+        slli x13, x13, 1
+"""
+    body += "        addi x21, x21, -1\n        bnez x21, 1b\n"
+    paged = {"mode": "S", "pages": "4k"} if kind == "walk" else None
+    seen = check_vs_iss(f"io_branch_beside_{kind}", programs.wrap(body, paged=paged), mem_check=True)["mem_seen"]
+    what = {"trap": "lane 1: mispredicted, but the load or store beside it traps", "walk": "lane 1: mispredicted, but the load or store beside it needs a page walk"}[kind]
+    assert seen[what] >= 5, {k: v for k, v in seen.items() if k.startswith("lane 1")}
