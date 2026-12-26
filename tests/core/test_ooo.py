@@ -835,7 +835,7 @@ _COVERED_LATE = "".join(f"""
         and  x13, x10, x0
         addi x20, x20, 224
         add  x20, x20, x13
-""" for n in [*range(9)] * 4)
+""" for n in [*range(14)] * 3)                 # (up to 8 is enough at three instructions per cycle, not at two)
 
 
 def test_ooo_load_covered_as_its_line_comes():

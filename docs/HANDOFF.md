@@ -75,7 +75,8 @@ Verilator comes first on `PATH`.
   biggest item hid behind a wrong label at first.
 - Cuts for the clock of the out-of-order core (`fpga/README.md`, "From 131.8 towards 150 MHz"): 131.8 -> 137.0 MHz in Vivado (commit
   7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
-  cycles with 512 KiB); that hasn't been through Vivado yet.
+  cycles with 512 KiB). A second set (commit 1c99e32) went through the rest of the report, without a lost cycle by the kernels and
+  CoreMark. Neither has been through Vivado yet.
 - The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
   before the second memory port), 5.2 billion two wide.
 - 979 injected bugs, all but 7 with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
