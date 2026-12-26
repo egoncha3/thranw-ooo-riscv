@@ -423,7 +423,7 @@ def test_ooo_whole_line_of_code():
     """Four stores write eight instructions; FENCE.I; they run."""
     code = lambda k: [0x00138393 + (k << 20), 0x00239393, 0x0063C3B3, 0x00008067] * 2  # noqa: E731  (addi, slli, xor x7; ret)
     body = _ALIGNED + "        li   x6, 0x1357\n        li   x10, -1\n        li   x11, 1\n"
-    for k in range(48):
+    for k in range(72):
         c = code(k)
         body += "".join(f"        li   x{2 + j}, {c[2 * j + 1] << 32 | c[2 * j]:#x}\n" for j in range(4))
         body += "        divu x13, x10, x11\n"           # (all four have their addresses long before the first commits. The time that it waits for
@@ -819,6 +819,31 @@ _FIRST_PORT_STAYS = """
 """ for k in range(8))
 
 
+# A load of a line on its way has half of its bytes from an older store. It waits a cycle in lookup before it may join
+# the refill; if another store with the other half gets its address just then, the load has everything and must not
+# wait for the line as well. The second store's address comes at every distance from the load's
+_COVERED_LATE = "".join(f"""
+        ld   x10, 16(x20)            # misses. The next round begins when its line is there
+        sw   x8, 0(x20)
+        addi x7, x20, 0
+        addi x11, x20, 0
+""" + "        addi x7, x7, 0\n" * n + "        addi x11, x11, 0\n" * 4 + """
+        sw   x9, 4(x7)
+        ld   x12, 0(x11)
+        add  x9, x9, x12
+        addi x8, x8, 3
+        and  x13, x10, x0
+        addi x20, x20, 224
+        add  x20, x20, x13
+""" for n in [*range(9)] * 4)
+
+
+def test_ooo_load_covered_as_its_line_comes():
+    seen = check_vs_iss("order_covered_late", programs.wrap(_order(_COVERED_LATE)), bp_check=True, mem_minlat=60,
+                        mem_maxlat=0)["ooo_seen"]
+    assert seen["load covered just as it could wait for its line"] >= 2, seen
+
+
 def test_ooo_first_port_store_meets_load_in_lookup():
     res = check_vs_iss("order_first_port", programs.wrap(_order(_FIRST_PORT), paged={"mode": "S", "pages": "4k"}), bp_check=True)
     assert res["ooo_seen"]["early read in lookup found by the first port"] >= 4, res["ooo_seen"]
@@ -1182,6 +1207,9 @@ def test_ooo_corner_cases():
     cbo = {"mode": "S", "pages": "4k", "menvcfg": programs.ENV_CBCFE}
     run("walk_special", programs.wrap(_walk_beside_special(SPECIAL["device"], rounds=12), paged=cbo), mem_minlat=20)
     run("walk_flush", programs.wrap(_walk_beside_flush(rounds=8), paged=cbo), mem_minlat=20)
+    from test_core import _into_a_page_without_x
+    run("fault_behind", _into_a_page_without_x())
+    run("covered_late", programs.wrap(_order(_COVERED_LATE)), mem_minlat=60, mem_maxlat=0)
     for name, body, lat in (("lookup", _FIRST_PORT, 0), ("data", _FIRST_PORT_DATA, 0), ("stays", _FIRST_PORT_STAYS, 60)):
         run(f"first_port_{name}", programs.wrap(_order(body), paged={"mode": "S", "pages": "4k"}), mem_minlat=lat, mem_maxlat=0)
     run("paged", programs.random_program(2200, length=800, paged={"mode": "S", "pages": "4k"}))

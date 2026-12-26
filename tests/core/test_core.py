@@ -1123,8 +1123,8 @@ func:   li   x8, 42
         add  x10, x10, x7
         add  x10, x10, x8
     """ for k in range(12)),
-    # A write to mcountinhibit that leaves minstret counting, paired with an ALU
-    # instruction: both count
+    # A write to mcountinhibit that leaves minstret counting: it counts itself, and so does the ALU
+    # instruction right behind it. (They used to be able to commit in one cycle; now a CSR write is alone)
     "mcountinhibit_write_pairs": """
         .option push
         .option norvc
@@ -1778,6 +1778,49 @@ PAGED_DIRECTED = {
 def test_paged(name):
     body, cfg = PAGED_DIRECTED[name]
     check_vs_iss(f"paged_{name}", programs.wrap(body, paged=cfg), min_traps=1)
+
+
+def _into_a_page_without_x() -> str:
+    """Straight-line code that runs out of its page into one that may not be executed, entered at different distances
+    from the end and behind a divide: the parcel buffer is full then, and the fault stands in every place behind
+    other instructions. Once with 32-bit instructions, once with 16-bit ones."""
+    body = """
+        li   x6, 8191
+        add  x20, x19, x6
+        srli x20, x20, 12
+        slli x20, x20, 12                # the beginning of a page: not executable. In front of it, code
+        li   x7, 0x80000000
+        sub  x7, x20, x7
+        srli x7, x7, 12
+        slli x7, x7, 3
+        la   x8, pt_l0
+        add  x7, x7, x8
+        ld   x8, 0(x7)
+        andi x8, x8, -9
+        sd   x8, 0(x7)
+        li   x13, -1
+        li   x14, 1
+"""
+    for word, step in ((0x0010_0513, 4), (0x4505_4505, 2)):          # li x10, 1 / c.li, twice
+        body += f"""
+        li   x6, {word:#x}
+        addi x7, x20, -512
+1:      sw   x6, 0(x7)
+        addi x7, x7, 4
+        bne  x7, x20, 1b
+        fence.i
+        sfence.vma
+"""
+        for n in range(40, 52):
+            body += f"        divu x12, x13, x14\n        jalr x1, {-step * n}(x20)\n"
+    return programs.wrap(body, paged={"mode": "S", "pages": "4k"})
+
+
+def test_fetch_fault_behind_other_instructions():
+    res = check_vs_iss("fetch_fault_behind", _into_a_page_without_x(), min_traps=24, bp_check=True)
+    assert [t[0] for t in res["traps"]].count(12) == 24, res["traps"]
+    if sim.OOO and sim.WIDTH == 3:
+        assert res["ooo_seen"]["fetch marker behind two instructions"] >= 4, res["ooo_seen"]
 
 
 def test_fetch_permission_after_privilege_change():

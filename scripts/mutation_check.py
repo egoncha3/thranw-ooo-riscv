@@ -1764,10 +1764,8 @@ MUTATIONS = {
         "rv64_core.sv",
         "assign commit0        = ex_adv && ex0_valid && !irq_take &&",
         "assign commit0        = ex_adv && ex0_valid &&"),
-    "minstret_write_drops_lane1": (
-        "rv64_csr.sv",
-        "(!inhibit_ir && instret_inc[1]) ? wdata_p1 : wdata;",
-        "wdata;"),
+    # (no bug for `instret_inc[1]` beside a write of minstret: since nothing is issued or committed together with a CSR
+    # write, that never happens. checks.sv watches it; the logic in rv64_csr.sv can go)
     "mret_keeps_mie": (
         'rv64_csr.sv',
         'st_mie  <= st_mpie;',
@@ -1874,10 +1872,11 @@ MUTATIONS = {
         "rv64_core.sv",
         "!x_fail && !ex0_refetch;",
         "!x_exc && !ex0_refetch;"),
-    "mcountinhibit_write_drops_lane1": (
+    # (nor one for lane 1 beside a write of mcountinhibit, for the same reason as minstret's)
+    "mcountinhibit_writer_not_counted": (
         "rv64_csr.sv",
-        "2'b11:   minstret <= minstret_p2;",
-        "2'b11:   minstret <= minstret_p1;"),
+        "default: minstret <= minstret_p1;\n            endcase\n            inhibit_h3",
+        "default: minstret <= minstret;\n            endcase\n            inhibit_h3"),
     "fencei_no_flush": (
         "rv64_core.sv",
         "assign fencei_take = go && ex0_fencei;",

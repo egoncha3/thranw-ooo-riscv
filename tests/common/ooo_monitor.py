@@ -60,6 +60,7 @@ EVENTS = [
     "early read found by the first port", "early read in lookup found by the first port", "store address through the first port",
     "first port: store address finds its data there", "first port: store address before its data",
     "first port: store address and data in one cycle", "first port: store address while a load stays in lookup",
+    "load covered just as it could wait for its line",
     "first port: ... for the same doubleword", "first port: an older load has read the same bytes",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
@@ -68,6 +69,7 @@ WIDE_EVENTS = [                        # with three instructions per cycle
     "third instruction needs the first's result", "third instruction needs the second's result",
     "third writes the register the first two write", "only the first two of three decoded instructions dispatched",
     "second branch waits for the next cycle", "two arrive behind one that stays", "one arrives behind two that stay",
+    "fetch marker behind two instructions",
     "third commit behind the last checkpoint", "mispredict keeps an older instruction of the same three",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
@@ -182,6 +184,9 @@ async def monitor(dut, seen: Counter) -> None:
         seen["all issue ports busy"] += issued == 0x1F
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
+        if i(c.wbm_v):                 # (the slot may have a new owner that waits for something else)
+            e = rob[idx[i(c.wbm_rob)]] if i(c.wbm_rob) in idx else None
+            assert e and e[3 if e[1] else 1] == i(c.wbm_d), "a load's result for another instruction"
         if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
             assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
@@ -224,6 +229,9 @@ async def monitor(dut, seen: Counter) -> None:
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
             seen["store address during a special access"] += i(lsu.sp_busy)
         assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == early, "loads that read too early, and no others"
+        if n_w == 3 and not i(c.redirect):
+            fe = c.u_fetch
+            seen["fetch marker behind two instructions"] += i(fe.b_ok) and i(fe.g_c.lo_v) and i(fe.g_c.lo_fl) and i(c.n_stay) == 0
         seen["store goes back to the first port"] += i(lsu.iq_b_retry)
         seen["load run again"] += i(c.rp_take)
         todo = i(iq.todo) & i(iq.ready) & ~i(iq.fl) & ~i(iq.may)
@@ -282,6 +290,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["load covered by store queue"] += i(lsu.covered)
             seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)
             seen["missed load keeps forwarded bytes"] += bool(mask & need) and i(lsu.dc_wait)
+            seen["load covered just as it could wait for its line"] += i(lsu.covered) and i(lsu.dc_wait0)
             seen["load retries"] += not i(lsu.m1_acc) and not i(lsu.fw_block)
             seen["load waits for store data"] += i(lsu.fw_block)
             if i(lsu.iq_lk_done):

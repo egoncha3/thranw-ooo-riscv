@@ -134,6 +134,11 @@ module chk_tlb #(parameter int ENTRIES = 8) (input logic clk, rst_n, input logic
   `NEVER("two entries for one page", !$onehot0(match))
 endmodule
 
+// A CSR write commits alone, on both cores: rv64_csr counts on it for minstret
+module chk_csr (input logic clk, rst_n, we, input logic [1:0] instret_inc);
+  `NEVER("an instruction commits together with a CSR write", we && instret_inc != 2'd1)
+endmodule
+
 // Results: only for instructions in flight, once each, one writer per register
 module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v, sy_bg, sy_commit, sy_csr, csr_wr, sy_trap, sy_again, sy_chk, sy_chg, sy_rd, sa_v, trap, rp_take, fa_pend,
@@ -230,5 +235,6 @@ bind rv64_core chk_core u_chk (.*);
 `endif
 bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
 bind rv64_fetch chk_fetch u_chk (.*);
+bind rv64_csr chk_csr u_chk (.*);
 bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS), .FB(FB), .PAGES(PAGES)) u_chk (.*);
 bind rv64_tlb chk_tlb #(.ENTRIES(ENTRIES)) u_chk (.*);
