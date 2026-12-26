@@ -1125,11 +1125,11 @@ MUTATIONS = {
         "ex0_ck;"),
     "bp_trap_applies_outcome": (
         'rv64_core.sv',
-        'assign bp_rec_apply = mispredict0 && bp_upd_valid;',
+        'assign bp_rec_apply = (mispredict0 || (ex_c1 && mispredict1)) && bp_upd_valid;',
         'assign bp_rec_apply = ex_redirect;'),
     "bp_outcome_never_applied": (
         'rv64_core.sv',
-        'assign bp_rec_apply = mispredict0 && bp_upd_valid;',
+        'assign bp_rec_apply = (mispredict0 || (ex_c1 && mispredict1)) && bp_upd_valid;',
         "assign bp_rec_apply = 1'b0;"),
     # ------------------------------------------------ privilege / Sv39
     "superpage_ppn_not_composed": (
@@ -1279,7 +1279,7 @@ MUTATIONS = {
         'assign result = r;'),
     "beyond_pa_not_faulted": (
         'rv64_core.sv',
-        "assign mem_beyond_pa  = !dtrans && ex0_mem && (mem_va[63:PA_W] != '0);",
+        "assign mem_beyond_pa  = !dtrans && mm_mem && (mem_va[63:PA_W] != '0);",
         "assign mem_beyond_pa  = 1'b0;"),
     "fetch_beyond_pa_not_faulted": (
         'rv64_fetch.sv',
@@ -1367,25 +1367,29 @@ MUTATIONS = {
         "      ex0_rs1_data <= ex0_rs1_keep;\n",
         ""),
     "store_data_not_forwarded": (
-        "rv64_core.sv",
-        "m1a_store_data <= ex0_rs2_val;", "m1a_store_data <= ex0_rs2_data;"),
+        'rv64_core.sv',
+        '  assign mm_rs2    = (ex_m1 ? ex1_rs2_late : ex0_rs2_late) ? m2a_data :',
+        "  assign mm_rs2    = 1'b0 ? m2a_data :"),
     # ------------------------------------------------------ issue / hazards
     "no_load_use_stall": (
         "rv64_core.sv",
         "assign pop_a   = q_valid0 && !a_load_use &&", "assign pop_a   = q_valid0 &&"),
     "mul_not_late": (
-        "rv64_core.sv",
-        "assign ex0_late = ex0_valid && (ex0_mem_re || (ex0_mul && MUL_LATENCY == 2)) &&",
-        "assign ex0_late = ex0_valid && (ex0_mem_re) &&"),
+        'rv64_core.sv',
+        '(ex0_mem_re || ex1_mem_re || (ex0_mul && MUL_LATENCY == 2)) &&',
+        '(ex0_mem_re || ex1_mem_re) &&'),
     "pair_ignores_raw": (
-        "rv64_core.sv",
-        "b_pipe1 && !b_raw_on_a && !b_load_use", "b_pipe1 && !b_load_use"),
+        'rv64_core.sv',
+        '((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;',
+        '((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_load_use && !a_serial;'),
     "pair_ignores_load_use": (
-        "rv64_core.sv",
-        "b_pipe1 && !b_raw_on_a && !b_load_use", "b_pipe1 && !b_raw_on_a"),
+        'rv64_core.sv',
+        '((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;',
+        '((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !a_serial;'),
     "pair_non_alu_in_lane1": (
-        "rv64_core.sv",
-        "q_valid1 && b_pipe1 && !b_raw_on_a", "q_valid1 && !b_raw_on_a"),
+        'rv64_core.sv',
+        '((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;',
+        '!b_raw_on_a && !b_load_use && !a_serial;'),
     "div_no_stall": (
         "rv64_core.sv",
         "assign div_wait = ex0_div && !div_ready;",
@@ -1399,13 +1403,13 @@ MUTATIONS = {
         'ex0_div && !irq_take && ex_adv),       // operands final',
         'ex0_div && !irq_take && !mem_stall),'),
     "lane1_not_squashed_on_redirect": (
-        "rv64_core.sv",
-        "assign commit1        = ex1_valid && commit0 && !lane0_redirect;",
-        "assign commit1        = ex1_valid && commit0;"),
+        'rv64_core.sv',
+        'assign commit1        = ex1_valid && commit0 && !lane0_redirect && !x_fail;',
+        'assign commit1        = ex1_valid && commit0 && !x_fail;'),
     "lane1_mispredict_ignored": (
-        "rv64_core.sv",
-        "assign mispredict1    = go && !ex0_refetch && ex1_valid && ex1_pt && !lane0_redirect;",
-        "assign mispredict1    = 1'b0;"),
+        'rv64_core.sv',
+        ': go && !ex0_refetch && ex1_valid && ex1_pt && !lane0_redirect;',
+        ": 1'b0;"),
     "instret_counts_lane0_only": (
         "rv64_core.sv",
         "({commit1, commit0 && !commit1}),",
@@ -1470,9 +1474,9 @@ MUTATIONS = {
         "assign ex0_seq      = ex0_pc + (ex0_c ? 64'd2 : 64'd4);",
         "assign ex0_seq      = ex0_pc + 64'd4;"),
     "refetch_executes": (
-        "rv64_core.sv",
-        "!x_fail && !ex0_refetch;",
-        "!x_fail;"),
+        'rv64_core.sv',
+        '!x_fail0 && !ex0_refetch;',
+        '!x_fail0;'),
     "rvc_lw_offset_wrong": (
         "rv64_rvc_expand.sv",
         "assign uimm_lw     = {5'b0, c[5], c[12:10], c[6], 2'b00};",
@@ -1503,16 +1507,16 @@ MUTATIONS = {
         "assign ex_redirect = 1'b0 ||"),
     "jalr_keeps_lsb": (
         'rv64_core.sv',
-        "(mem_va & ~64'd1)",
-        'mem_va'),
+        "+ cc_imm) & ~64'd1;",
+        '+ cc_imm);'),
     "jalr_uses_stale_rs1": (
         'rv64_core.sv',
-        "(mem_va & ~64'd1)",
-        "((ex0_rs1_data + ex0_imm) & ~64'd1)"),
+        '((cc_jalr ? cc_rs1 : cc_pc)',
+        '((cc_jalr ? (ex_c1 ? ex1_rs1_data : ex0_rs1_data) : cc_pc)'),
     "branch_compares_stale_operands": (
-        "rv64_core.sv",
-        '  logic br_taken;\n  rv64_branch_unit u_branch (.funct3 (ex0_funct3), .a (ex0_rs1_val), .b (ex0_rs2_val),',
-        '  logic br_taken;\n  rv64_branch_unit u_branch (.funct3 (ex0_funct3), .a (ex0_rs1_data), .b (ex0_rs2_val),'),
+        'rv64_core.sv',
+        '(cc_funct3), .a (cc_rs1),',
+        '(cc_funct3), .a (ex_c1 ? ex1_rs1_data : ex0_rs1_data),'),
     "mispredict_ignores_target": (
         'rv64_core.sv',
         '(pred_next0 != actual_next0);',
@@ -1635,8 +1639,9 @@ MUTATIONS = {
         "assign amo_uncached   = ex0_amo && ("),
     # ------------------------------------------------------------ CSRs / traps
     "trap_not_squashed": (
-        "rv64_core.sv",
-        "      m1a_valid      <= commit0;", "      m1a_valid      <= ex0_valid && !ex_busy;"),
+        'rv64_core.sv',
+        'm1a_valid      <= ex_m1 ? commit1 : commit0;',
+        'm1a_valid      <= ex0_valid && !ex_busy;'),
     "mepc_off_by_four": (
         "rv64_core.sv",
         "trap_pc    = exc_q ? x_pc : ex0_pc;",
@@ -1663,8 +1668,9 @@ MUTATIONS = {
         "st_mie  <= 1'b0;\n          priv    <= PRV_M;",
         'st_mie  <= st_mie;\n          priv    <= PRV_M;'),
     "no_misaligned_load_trap": (
-        "rv64_core.sv",
-        "assign ld_misaligned  = ex0_mem_re &&", "assign ld_misaligned  = 1'b0 &&"),
+        'rv64_core.sv',
+        'assign ld_misaligned  = mm_re &&',
+        "assign ld_misaligned  = 1'b0 &&"),
     "illegal_csr_not_detected": (
         'rv64_csr.sv',
         'assign access_ok = exists && (priv >= addr[9:8])',
@@ -1681,17 +1687,17 @@ MUTATIONS = {
     # An exception is taken a cycle after it was found; a load or store that
     # redirects waits until its own checks have passed
     "exc_commits_before_trap": (
-        "rv64_core.sv",
-        "!x_fail && !ex0_refetch;",
-        "!x_walk && !ex0_refetch;"),
+        'rv64_core.sv',
+        '!x_fail0 && !ex0_refetch;',
+        '!(x_walk && !ex_m1) && !ex0_refetch;'),
     "ldst_stale_prediction_missed": (
-        "rv64_core.sv",
-        "&& !chk_q && (ex0_pt || (ex1_valid && ex1_pt));",
+        'rv64_core.sv',
+        '&& !chk_q && (ex0_pt || (ex1_valid && ex1_pt && !ex_c1));',
         "&& !chk_q && 1'b0;"),
     "ldst_beside_stale_prediction": (
-        "rv64_core.sv",
-        "&& !chk_q && (ex0_pt || (ex1_valid && ex1_pt));",
-        "&& !chk_q && ex0_pt;"),
+        'rv64_core.sv',
+        '&& !chk_q && (ex0_pt || (ex1_valid && ex1_pt && !ex_c1));',
+        '&& !chk_q && ex0_pt;'),
     "ldst_check_kept_for_next": (
         "rv64_core.sv",
         "chk_q  <= ex_adv && ex0_valid && chk_wait;",
@@ -1733,9 +1739,9 @@ MUTATIONS = {
         "|| x_fail || x_redirect;",
         "|| x_redirect;"),
     "fetch_walk_no_redirect": (
-        "rv64_core.sv",
-        "assign x_redirect = exc_q || (ptw_done && x_fetch);",
-        "assign x_redirect = exc_q;"),
+        'rv64_core.sv',
+        '(ptw_done && x_fetch) || refail_q;',
+        'refail_q;'),
     "walk_fault_store_as_load": (
         "rv64_core.sv",
         "2'b10:   x_code <= x_store ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;",
@@ -1757,9 +1763,9 @@ MUTATIONS = {
         "assign issue_a   = pop_a && !redirect_q;",
         "assign issue_a   = pop_a;"),
     "ldst_commits_before_walk": (
-        "rv64_core.sv",
-        "!x_fail && !ex0_refetch;",
-        "!x_exc && !ex0_refetch;"),
+        'rv64_core.sv',
+        '!x_fail0 && !ex0_refetch;',
+        '!(x_exc && !ex_m1) && !ex0_refetch;'),
     # (nor one for lane 1 beside a write of mcountinhibit, for the same reason as minstret's)
     "mcountinhibit_writer_not_counted": (
         "rv64_csr.sv",
@@ -2106,9 +2112,9 @@ MUTATIONS = {
         "(a_csr && (fp_busy || (ex0_valid && ex0_fp)));",
         "(a_csr && fp_busy);"),
     "fp_pair_writes_twice": (
-        "rv64_core.sv",
-        "!a_serial && !b_waw_fi;",
-        "!a_serial;"),
+        'rv64_core.sv',
+        '((b_pipe1 && !b_waw_fi) || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;',
+        '(b_pipe1 || pair_mem || pair_cf || pair_sd) && !b_raw_on_a && !b_load_use && !a_serial;'),
     "fp_x_result_not_pending": (
         "rv64_core.sv",
         "if (commit0 && ex0_fi && ex0_rd != 5'd0) ",
@@ -2935,8 +2941,9 @@ MUTATIONS = {
         "rv64_dcache.sv",
         "&& !fill_valid && pf_req) || hp_go;", "&& 1'b0) || hp_go;"),
     "sb_later_stores_lost_track_of": (
-        "rv64_dmem.sv",
-        "else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;", ""),
+        'rv64_dmem.sv',
+        "    else if (sb_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1)) pf_n <= pf_n - 1'b1;\n",
+        ''),
     "ooo_sq_later_stores_lost_track_of": (
         "rv64_ooo_lsu.sv",
         "pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;", "1'b0)      pf_n <= pf_n - 1'b1;"),
@@ -3172,8 +3179,8 @@ MUTATIONS = {
         '.m1_nc        (m1a_nc),'),
     "cbo_needs_write_permission": (
         'rv64_core.sv',
-        'assign d_acc    = (ex0_mem_we && !ex0_cbo) ?',
-        'assign d_acc    = ex0_mem_we ?'),
+        'assign d_acc    = (mm_we && !ex0_cbo) ?',
+        'assign d_acc    = mm_we ?'),
     "cbo_walk_needs_write_permission": (
         'rv64_core.sv',
         '(x_store && !x_cbo) ?',
@@ -3964,6 +3971,219 @@ MUTATIONS = {
         "for (int i = 1; i < W; i++) if (commit[i]) hckn",
         "for (int i = 1; i < W; i++) hckn",
     ),
+    # ---- in-order core: loads, stores, branches in lane 1; two SD at once; whole lines
+    "lane1_load_use_missed": (
+        'rv64_core.sv',
+        '(ex0_mem_re || ex1_mem_re || (ex0_mul',
+        '(ex0_mem_re || (ex0_mul'),
+    "lane1_load_wrong_late_rd": (
+        'rv64_core.sv',
+        'exl_rd       <= (a_mem_re || a_muldiv) ? a_rd : b_rd;',
+        'exl_rd       <= a_rd;'),
+    "lane1_swap_same_rd": (
+        'rv64_core.sv',
+        '&& !q_pt1 && !b_waw;',
+        '&& !q_pt1;'),
+    "lane1_mem_stale_prediction": (
+        'rv64_core.sv',
+        '(a_pipe1 || a_cf) && !q_pt1 &&',
+        '(a_pipe1 || a_cf) &&'),
+    "lane1_branch_stale_prediction_before": (
+        'rv64_core.sv',
+        '(a_pipe1 || a_muldiv || a_mem) && !q_pt0;',
+        '(a_pipe1 || a_muldiv || a_mem);'),
+    "lane1_two_branches": (
+        'rv64_core.sv',
+        'assign pair_cf  = b_cf && (a_pipe1',
+        'assign pair_cf  = b_cf && (a_cf || a_pipe1'),
+    "lane1_mem_beside_mul": (
+        'rv64_core.sv',
+        'assign pair_mem = b_mem && (a_pipe1',
+        'assign pair_mem = b_mem && (a_muldiv || a_pipe1'),
+    "lane1_mem_beside_atomic": (
+        'rv64_core.sv',
+        '(a_mem_re || a_mem_we) && !a_amo && !a_cbo;',
+        '(a_mem_re || a_mem_we);'),
+    "lane1_atomic": (
+        'rv64_core.sv',
+        '(b_mem_re || b_mem_we) && !b_amo && !b_cbo;',
+        '(b_mem_re || b_mem_we);'),
+    "lane1_link_of_compressed": (
+        'rv64_core.sv',
+        "ex_c1 ? (ex1_c ? 64'd2 : 64'd4)",
+        "ex_c1 ? 64'd4"),
+    "lane1_link_from_rs1": (
+        'rv64_core.sv',
+        'ex1_src_a    <= b_cf ? SRC_A_PC : b_src_a;',
+        'ex1_src_a    <= b_src_a;'),
+    "lane1_branch_late_operand": (
+        'rv64_core.sv',
+        'assign cc_rs2    = (ex_c1 ? ex1_rs2_late : ex0_rs2_late)',
+        'assign cc_rs2    = ex0_rs2_late'),
+    "lane1_address_late_operand": (
+        'rv64_core.sv',
+        'assign mm_rs1    = (ex_m1 ? ex1_rs1_late : ex0_rs1_late)',
+        'assign mm_rs1    = ex0_rs1_late'),
+    "lane1_misaligned_size": (
+        'rv64_core.sv',
+        'assign mm_funct3 = ex_m1 ? ex1_funct3 : ex0_funct3;',
+        'assign mm_funct3 = ex0_funct3;'),
+    "lane1_fail_takes_lane0_along": (
+        'rv64_core.sv',
+        'assign x_fail0  = x_fail && !ex_m1;',
+        'assign x_fail0  = x_fail;'),
+    "lane1_fail_commits": (
+        'rv64_core.sv',
+        'commit0 && !lane0_redirect && !x_fail;',
+        'commit0 && !lane0_redirect;'),
+    "lane1_fail_on_wrong_path_traps": (
+        'rv64_core.sv',
+        '!irq_take && exc && !x_sq;',
+        '!irq_take && exc;'),
+    "lane1_fail_on_wrong_path_walks": (
+        'rv64_core.sv',
+        '(d_miss || ex0_itlb) && !x_sq;',
+        '(d_miss || ex0_itlb);'),
+    "lane1_trap_blames_lane0": (
+        'rv64_core.sv',
+        'x_pc    <= ex_m1 ? ex1_pc : ex0_pc;',
+        'x_pc    <= ex0_pc;'),
+    "lane1_fail_wrong_checkpoint": (
+        'rv64_core.sv',
+        'x_ck    <= ex_m1 ? ex1_ck : ex0_ck;',
+        'x_ck    <= ex0_ck;'),
+    "lane1_walk_skips_it": (
+        'rv64_core.sv',
+        '    else if (ex_m1)                                   ex_target = ex1_pc;    // x_fail\n',
+        ''),
+    "lane1_no_second_redirect": (
+        'rv64_core.sv',
+        '(ptw_done && x_fetch) || refail_q;',
+        '(ptw_done && x_fetch);'),
+    "lane1_failed_branch_trains": (
+        'rv64_core.sv',
+        '(ex_c1 ? go_c1 && !x_fail0 : go)',
+        '(ex_c1 ? go_c1 : go)'),
+    "lane1_branch_before_divide_done": (
+        'rv64_core.sv',
+        'assign go_c1    = ex_adv && ex0_valid && !irq_take && !div_wait && ex_c1;',
+        'assign go_c1    = ex_adv && ex0_valid && !irq_take && ex_c1;'),
+    "lane1_branch_ignores_interrupt": (
+        'rv64_core.sv',
+        'assign go_c1    = ex_adv && ex0_valid && !irq_take &&',
+        'assign go_c1    = ex_adv && ex0_valid &&'),
+    "lane1_branch_mispredict_lost": (
+        'rv64_core.sv',
+        'ex_c1 ? go_c1 && (pred_next0 != actual_next0)',
+        "ex_c1 ? 1'b0"),
+    "lane1_recovers_to_lane0": (
+        'rv64_core.sv',
+        'assign bp_from1     = !lane0_redirect && !x_fail0 && ex1_valid;',
+        'assign bp_from1     = !lane0_redirect && !x_fail && ex1_valid;'),
+    "lane1_branch_kills_its_entry": (
+        'rv64_core.sv',
+        '(mispredict1 && !ex_c1) ||',
+        'mispredict1 ||'),
+    "sd2_other_base": (
+        'rv64_core.sv',
+        '                    (a_rs1 == b_rs1) && (q_inst0[31:25]',
+        '                    (q_inst0[31:25]'),
+    "sd2_other_block": (
+        'rv64_core.sv',
+        ' && (q_inst0[11] == q_inst1[11]) &&',
+        ' &&'),
+    "sd2_smaller_store": (
+        'rv64_core.sv',
+        "(q_inst0[14:12] == 3'd3) && (q_inst1[14:12] == 3'd3) &&",
+        "(q_inst0[14:12] == 3'd3) &&"),
+    "sd2_odd_offset": (
+        'rv64_core.sv',
+        "(q_inst0[9:7] == 3'd0) && (q_inst1[9:7] == 3'd0) &&",
+        "(q_inst0[9:7] == 3'd0) &&"),
+    "sd2_page_end_missed": (
+        'rv64_core.sv',
+        'assign s2_fail  = (mem_va[11:4] == {8{!alu1_y[4]}} && alu1_y[11:4] == {8{alu1_y[4]}}) ||',
+        'assign s2_fail  ='),
+    "sd2_page_end_upwards_only": (
+        'rv64_core.sv',
+        '(mem_va[11:4] == {8{!alu1_y[4]}} &&',
+        "(mem_va[11:4] == 8'hFF &&"),
+    "sd2_uncached_pair": (
+        'rv64_core.sv',
+        " || !paddr[31] || paddr[31:28] == 4'hF || (dtrans && dt_nc);",
+        ';'),
+    "sd2_uncached_page_pair": (
+        'rv64_core.sv',
+        "paddr[31:28] == 4'hF || (dtrans && dt_nc);",
+        "paddr[31:28] == 4'hF;"),
+    "sd2_split_for_ever": (
+        'rv64_core.sv',
+        'no_sd2 <= x_split || (no_sd2 && !issue_a);',
+        "no_sd2 <= 1'b0;"),
+    "sd2_stale_data": (
+        'rv64_core.sv',
+        'm1b_store_data <= ex1_rs2_val;',
+        'm1b_store_data <= ex1_rs2_data;'),
+    "sd2_squashed_store_written": (
+        'rv64_core.sv',
+        'm1_st2         <= commit1 && ex_s2;',
+        'm1_st2         <= ex_s2;'),
+    "sb_two_need_two_places": (
+        'rv64_dmem.sv',
+        " || (m1_st2 && sb_cnt == (SW+1)'(SB_DEPTH - 1));",
+        ';'),
+    "sb_second_not_counted": (
+        'rv64_dmem.sv',
+        " + (SW+1)'(sb_push2) - (SW+1)'(sb_pop);",
+        " - (SW+1)'(sb_pop);"),
+    "line_any_order": (
+        'rv64_dmem.sv',
+        "(m1_be == 8'hFF) && (m1_addr[4:3] == run_n) &&",
+        "(m1_be == 8'hFF) &&"),
+    "line_of_parts": (
+        'rv64_dmem.sv',
+        "assign run_on    = (m1_be == 8'hFF) &&",
+        'assign run_on    ='),
+    "line_of_two_lines": (
+        'rv64_dmem.sv',
+        "&& (run_n == 2'd0 || same_line);",
+        ';'),
+    "line_of_two_lines_second": (
+        'rv64_dmem.sv',
+        "&& (run_1 == 2'd0 || same_line2);",
+        ';'),
+    "line_starts_with_part": (
+        'rv64_dmem.sv',
+        ": {1'b0, (m1_be == 8'hFF) && (m1_addr[4:3] == 2'd0)};",
+        ": {1'b0, m1_addr[4:3] == 2'd0};"),
+    "line_flag_stays": (
+        'rv64_dmem.sv',
+        "        sb_line[sb_tail] <= 1'b0;\n",
+        ''),
+    "line_flag_stays_second": (
+        'rv64_dmem.sv',
+        "          sb_line[sb_tail2] <= 1'b0;\n",
+        ''),
+    "line_never_waits": (
+        'rv64_dmem.sv',
+        "&& !m2_sp && (st_late != 3'd7);",
+        "&& 1'b0;"),
+    "line_waits_for_ever": (
+        'rv64_dmem.sv',
+        "&& !m2_sp && (st_late != 3'd7);",
+        "&& (st_late <= 3'd7);"),
+    "line_never_found": (
+        'rv64_dmem.sv',
+        "        if (run_on && run_n == 2'd3) begin\n",
+        "        if (1'b0) begin\n"),
+    "line_never_found_second": (
+        'rv64_dmem.sv',
+        "        if (m1_st2 && run_on2 && run_1 == 2'd3) begin\n",
+        "        if (1'b0) begin\n"),
+    "line_asked_for_all_the_same": (
+        'rv64_dmem.sv',
+        '(pf_v && !pf_skip && !pf_hold)',
+        '(pf_v && !pf_skip)'),
 }
 
 
@@ -4023,6 +4243,8 @@ def tests_for(name: str) -> list[str]:
     if name.startswith("itlb2_"):
         first = ("test_unit[rv64_itlb2]", "test_itlb_second", "timing_fetch_walk", "test_paged[")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
+    if name.startswith(("lane1_", "sd2_", "line_", "sb_two", "sb_second", "pair_")):
+        return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_inorder", "test_predictor_checkpoints")))
     if name.startswith("dpf_"):        # (mostly only a matter of cycles)
         first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]

@@ -123,7 +123,8 @@ def test_second_lane(mode):
     seen: Counter = Counter()
     for seed in range(4):
         irq = {"seed": seed, "min_gap": 20, "max_gap": 90} if mode == "irq" else None
-        res = check_vs_iss(f"io_second_lane_{mode}_{seed}", programs.wrap(second_lane(seed), paged=paged), mem_check=True, mem_maxlat=3 * (seed & 1))
+        res = check_vs_iss(f"io_second_lane_{mode}_{seed}", programs.wrap(second_lane(seed), paged=paged, irq={"external": True} if irq else None),
+                           ext_irq=irq, min_irqs=5 if irq else 0, mem_check=True, mem_maxlat=3 * (seed & 1))
         seen.update(res["mem_seen"])
     want = ["load", "store", "load or store behind a branch or jump", "load or store traps", "load or store on the wrong path", "load or store on the wrong path would fail",
             "branch", "jump", "call", "branch or jump mispredicted", "branch or jump beside a load or store", "branch or jump beside MUL or DIV"]
