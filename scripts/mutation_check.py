@@ -3290,7 +3290,7 @@ MUTATIONS = {
         'wr_v;'),
     "l2_read_ignores_write_queue": (
         'rv64_l2.sv',
-        'assign take     = dec && !(op_kind == READ && in_wq);',
+        'assign take     = dec && !op_dead && !(op_kind == READ && in_wq);',
         'assign take     = dec;'),
     "l2_hits_line_on_its_way": (
         'rv64_l2.sv',
@@ -4218,10 +4218,6 @@ MUTATIONS = {
         "rv64_l2.sv",
         '(i < RQ - 1) && dead_now[(i + 1) % RQ];',
         '(i < RQ - 1) && rq_dead[(i + 1) % RQ];'),
-    "hubport_l2_call_back_stays": (
-        "rv64_l2.sv",
-        "if (rq_push && rq_at[1:0] == 2'(i))   rq_dead[i] <= 1'b0;",
-        "if (1'b0)   rq_dead[i] <= 1'b0;"),
     "hub_core0_writes_first": (
         "rv64_hub.sv",
         '(!s_awvalid[0] || !aw_last));',
@@ -4294,8 +4290,8 @@ def tests_for(name: str) -> list[str]:
         return [t for t in TESTS if "hub_with_ports" in t]
     if name.startswith("smp_"):
         return [t for t in TESTS if "two_harts" in t or "hart_id" in t]
-    if name.startswith("hub_"):
-        return [t for t in TESTS if "test_unit[rv64_hub]" in t or "test_hub_more" in t]
+    if name.startswith("hub_"):   # (the real L2 last: slower)
+        return [t for t in TESTS if "test_unit[rv64_hub]" in t or "test_hub_more" in t or "hub_with_l2" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):

@@ -595,9 +595,8 @@ module rv64_l2 #(
       new_v  <= rq_push;
       new_at <= rq_at[1:0];
       for (int i = 0; i < RQ; i++) begin
-        if (rq_push && rq_at[1:0] == 2'(i))   rq_dead[i] <= 1'b0;
-        else if (rq_pop && 2'(i) >= op_src)   rq_dead[i] <= (i < RQ - 1) && dead_now[(i + 1) % RQ];
-        else                                  rq_dead[i] <= dead_now[i];
+        if (rq_pop && 2'(i) >= op_src) rq_dead[i] <= (i < RQ - 1) && dead_now[(i + 1) % RQ];    // (free places: 0)
+        else                           rq_dead[i] <= dead_now[i];
       end
       for (int i = 0; i < RQ; i++) begin
         rq_v[i] <= 3'(i) < rq_at + 3'(rq_push);

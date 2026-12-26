@@ -41,7 +41,8 @@ MODES = {
     "write-backs": (900, 12, ["store", "store", "clean", "line", "load"], None), "replace": (900, 14, ["load", "load", "store", "loop", "line", "code"], None),
     "reservations": (2000, 9, [], ["store", "store", "load"]),    # (core 0: see `script`)
     "many writes": (500, 2, ["nc write"], None), "whole lines": (700, 2, ["line", "load"], ["line", "store"]),
-    "code and data": (900, 1, ["code", "store", "load", "code"], None), "uncached": (600, 3, ["nc read", "nc read", "nc write", "load", "store"], None),
+    "code and data": (900, 1, ["code", "store", "load", "code"], None), "uncached": (900, 7, ["nc read", "nc read", "nc write", "code", "code", "code", "store"], None),
+    "take over": (1200, 9, ["store"], ["load"]),              # core 1 wants what core 0 is just writing back
     "loops": (1800, 1, ["loop"], ["loop", "store"]), "slow use": (1800, 1, ["store", "load", "line"], None), "lr again": (1800, 1, ["lr"], ["store"]),
     "pin": (1800, 12, ["loop", "load"], ["load"]), "clean": (1800, 1, ["store", "clean"], ["load", "store"]),
 }
@@ -437,6 +438,8 @@ async def run(dut, seen):
             x.sleep = w.now + (2 * WINDOW if kind == "lr" else 0)
         else:
             kind, line = x.next or (rng.choice(does[x.c]), rng.choice(hot))
+        if x.c and w.mode == "take over" and d[0].wb and d[0].wb[0]["nc"] is None:
+            line = d[0].wb[0]["line"]
         if x.c and w.mode == "reservations" and d[0].resv:
             v = d[0].resv["line"]                 # (sometimes only once core 0 has replaced it)
             line = v if not d[0].find(v) or w.now // 500 % 2 else line if line != v else hot[0] ^ SETS * 64
@@ -461,7 +464,7 @@ async def run(dut, seen):
             w.mode = todo.pop()
             cycles, n, one, two = MODES[w.mode]
             until, does = w.now + cycles, (one, two or one)
-            sets = rng.sample(range(SETS), 1 if w.mode in ("reservations", "pin") else 2)
+            sets = rng.sample(range(SETS), 1 if w.mode in ("reservations", "pin", "take over") else 2)
             hot = [base + rng.choice(sets) + SETS * k for k in range(n)]
             calm = rng.choice([.5, .9] if w.mode == "uncached" else [0] if w.mode in ("write-backs", "many writes") else [0, 0, .5, .9])     # how often the L2 isn't ready
             for x in d:

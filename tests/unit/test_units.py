@@ -79,7 +79,7 @@ def test_hart_id(hart):
     sim.run_test("rv64_csr", "tb_hartid", sim.BUILD / "unit" / f"rv64_csr_{hart}", params=(("HARTID", hart),), extra_env={"HART": str(hart)})
 
 
-@pytest.mark.parametrize("seed", [2, 5])
+@pytest.mark.parametrize("seed", [2, 4, 5])
 def test_hub_more(seed):
     sim.run_test("rv64_hub", "tb_hub", sim.BUILD / "unit" / f"rv64_hub_seed{seed}", extra_env={"SEED": str(seed)})
 
