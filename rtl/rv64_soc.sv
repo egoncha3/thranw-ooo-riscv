@@ -24,7 +24,7 @@ module rv64_soc #(
   parameter int          MUL_LATENCY    = 2,
   parameter bit          OOO            = 1'b0,     // 1: out-of-order core
   parameter bit          FPU            = 1'b1,     // F and D
-  parameter int          IC_KB          = 16,       // caches: 4, 8 or 16 KiB
+  parameter int          IC_KB          = OOO ? 32 : 16,       // caches: 4, 8 or 16 KiB; I$ also 32
   parameter int          DC_KB          = 16,
   parameter int          IC_MSHRS       = 4,        // I$ refills in flight
   parameter int          DPF            = 4,        // loads in equal steps fetched so many ahead (0: off)

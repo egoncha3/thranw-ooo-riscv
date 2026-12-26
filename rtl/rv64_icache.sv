@@ -1,4 +1,4 @@
-// rv64_icache.sv - instruction cache: 16 KiB, 4-way, 32-byte lines, pseudo-LRU,
+// rv64_icache.sv - instruction cache: 16 KiB, 4-way (out of order: 32 KiB, 8-way), 32-byte lines, pseudo-LRU,
 //                   MSHRS refills in flight, prefetch of next lines and jump targets
 //
 // Virtually indexed, physically tagged: the set and the 8-byte block within
@@ -34,7 +34,7 @@
 // (so a lookup needn't check it), and no prefetch starts.
 
 module rv64_icache #(
-  parameter int SETS     = 128,                  // 128 sets x 4 ways x 32 B = 16 KiB
+  parameter int SETS     = 128,                  // 128 sets x 4 ways x 32 B = 16 KiB, 8 ways: 32 KiB
   parameter int WAYS     = 4,                    // 2, 4 or 8
   parameter int MSHRS    = 4,                    // refills in flight (2..4)
   parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)

@@ -45,7 +45,7 @@ def build(a) -> Path:
     ooo = a.core == "ooo"
     cmd = ["verilator", "-cc", "--exe", "--build", "--build-jobs", "0", "-O3", "--x-assign", "unique", "--x-initial", "unique",
            "-Wno-fatal", "-Wno-lint", "-Wno-style", "-CFLAGS", "-O2", "--top-module", "rv64_soc",
-           f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={a.cache}", f"-GDC_KB={a.cache}",
+           f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={32 if ooo and a.cache == 16 else a.cache}", f"-GDC_KB={a.cache}",
            f"-GWIDTH={a.width}", f"-GFPU={int(not a.no_fpu)}", "-Mdir", str(out)]
     if a.bp_small:
         cmd.append("-DBP_SMALL")
@@ -117,7 +117,7 @@ def main() -> int:
     p.add_argument("--one", type=int)
     p.add_argument("--l2", type=int, default=0)
     p.add_argument("--rob", type=int, default=32)
-    p.add_argument("--cache", type=int, default=16, help="KiB of I$ and D$: 4, 8, 16")
+    p.add_argument("--cache", type=int, default=16, help="KiB of I$ and D$: 4, 8, 16 (out of order then an I$ of 32)")
     p.add_argument("--bp-small", action="store_true", help="tiny predictor tables")
     p.add_argument("--no-checks", action="store_true", help="without checks.sv: only what the ISS notices")
     p.add_argument("--width", type=int, default=3, help="of the OOO core: 2 or 3")

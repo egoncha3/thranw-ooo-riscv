@@ -63,7 +63,7 @@ module rv64_core
   parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
   parameter int          MUL_LATENCY = 2,         // 1: multiply in EX, 2: in M1
   parameter logic        FPU         = 1'b0,      // F and D extensions
-  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
+  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way); I$ also 32 (8-way)
   parameter int          DC_KB       = 16,
   parameter int          DC_MSHRS    = 4,         // D$ misses in flight
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight

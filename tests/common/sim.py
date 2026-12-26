@@ -3,7 +3,7 @@
 SIM=verilator (default) or SIM=icarus selects the simulator.
 MUL_LATENCY=2 (default) or 1 selects the core's multiplier configuration.
 FPU=0 builds the cores without F and D.
-IC_KB= / DC_KB= (4, 8 or 16; default 16) set the cache sizes, IC_PF= the lines the I$ prefetches
+IC_KB= / DC_KB= (4, 8 or 16; default 16; the I$ also 32, the default out of order) set the cache sizes, IC_PF= the lines the I$ prefetches
 ahead (default 2, 0: none). 4 KiB caches evict and refill much more often.
 DPF= the data prefetcher: how many steps ahead (default 4, 0: off).
 L2_KB= (default 0: none) puts a second-level cache in front of the RAM, L2_WAYS=4 or 8, L2_PF= the lines
@@ -46,9 +46,10 @@ assert os.environ.get("CORE", "inorder") in ("inorder", "ooo"), "CORE must be in
 ROB = int(os.environ.get("ROB", "32"))
 WIDTH = int(os.environ.get("WIDTH", "3")) if OOO else 2      # instructions per cycle
 FPU = int(os.environ.get("FPU", "1"))                 # 0: a core without F and D
-_CACHES = {"IC_KB": 16, "DC_KB": 16, "IC_PF": 1 if int(os.environ.get("L2_KB", "0")) else 2, "IC_MSHRS": 4, "DPF": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 4}
+_CACHES = {"IC_KB": 32 if OOO else 16, "DC_KB": 16, "IC_PF": 1 if int(os.environ.get("L2_KB", "0")) else 2, "IC_MSHRS": 4, "DPF": 4, "L2_KB": 0, "L2_WAYS": 4, "L2_PF": 4}
 CACHES = {k: int(os.environ.get(k, v)) for k, v in _CACHES.items()}
 CACHES_TAG = "".join(f"_{k.lower()}{v}" for k, v in CACHES.items() if v != _CACHES[k])
+IC_WAYS = CACHES["IC_KB"] // (2 if CACHES["IC_KB"] == 4 else 4)
 L2 = CACHES["L2_KB"] != 0
 SIM_TAG = (SIM + ("_ooo" if OOO else "") + (f"_rob{ROB}" if ROB != 32 else "") + ("_2wide" if OOO and WIDTH == 2 else "") + ("" if FPU else "_nofp") + ("" if MUL_LATENCY == 2 else f"_mul{MUL_LATENCY}")
            + ("" if BP_CKPTS == BP_CKPTS_DEFAULT else f"_ck{BP_CKPTS}") + ("_bpsmall" if BP_SMALL else "") + CACHES_TAG)

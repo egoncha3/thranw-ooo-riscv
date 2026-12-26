@@ -33,7 +33,7 @@ module rv64_ooo_core
   parameter int          ROB         = 32,        // reorder buffer entries (power of two);
                                                   // 32 + ROB physical registers
   parameter logic        FPU         = 1'b0,      // F and D (64 + ROB physical registers)
-  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
+  parameter int          IC_KB       = 32,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way); I$ also 32 (8-way)
   parameter int          DC_KB       = 16,
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
