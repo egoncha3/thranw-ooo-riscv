@@ -22,8 +22,8 @@
 // Entries: one per core and read ID (0..3 D$, 8..11 I$), as at most one read per ID is in flight. In each cycle one of them, or a
 // new request, gets the `slot`: the only place where the tag copies are read and written, and where addresses go to the L2.
 //   wait  -> (slot: look up) -> probe -> answer -> (slot: copies up to date) -> read -> (slot: to the L2) -> fill
-//   with short cuts for whatever isn't needed. A new request does it all at once if it can.
-// Slot order: answers, reads, waiting ones, new ones. Each of them comes from a new one, so none of these waits for ever.
+//   with short cuts for whatever isn't needed. A new request does it all at once if it can, in the cycle in which it comes.
+// Slot order: answers, reads, waiting ones, new ones. Each entry comes from a new request, so none of them waits for ever.
 //
 // Writes pass in the order of their addresses, whatever else waits. A read is sent only when all writes to its line that came
 // before it are confirmed.
@@ -169,52 +169,62 @@ module rv64_hub #(
   // ================================================================= slot
   logic          init;                           // clearing the copies
   logic [IW-1:0] init_idx;
-  logic          held, held_new, held_c, ar_last;                         // the address on offer to the L2 stays: an entry's, or a PLAIN one's
-  logic [3:0]    held_e;
-  logic          sl_v, sl_new, sl_ans, sl_read, sl_c;                     // sl_new: straight from core sl_c
+  // Who has the slot is known from registers, so that a new request gets to the tag copies at once: the address that is on offer to
+  // the L2 and has to stay (`held`), else an entry that was chosen in the cycle before (`nx`), else a new request
+  logic          held, held_new, ar_last, ar_c;  // held_new: a PLAIN one, still outside
+  logic          nx_v, nx_ans, nx_read, nx_tgt, nx_kept, nx_use;
+  logic [3:0]    nx_e, held_e;
+  logic [26:0]   nx_line, held_line;
+  logic [2:0]    nx_kind, held_kind;
+  logic [1:0]    nx_way, nx_off, nx_len, held_off, held_len;
+  logic          sl_v, sl_new, sl_ans, sl_read, sl_c, from_wait;          // sl_new: straight from core sl_c
   logic [3:0]    sl_e;                                                    // the entry
-  logic          from_wait, ar_c;
-  assign ar_c = s_arvalid[1] && (!s_arvalid[0] || !ar_last);
-  always_comb begin
-    sl_e      = 4'd0;
-    sl_new    = 1'b0;
-    sl_ans    = 1'b0;
-    sl_read   = 1'b0;
-    from_wait = 1'b0;
-    sl_c      = 1'b0;
-    if (held) begin
-      sl_e = held_e;  sl_new = held_new;  sl_read = !held_new;
-    end else if (e_ans != '0) begin
-      sl_ans = 1'b1;
-      for (int i = E - 1; i >= 0; i--) if (e_ans[i]) sl_e = 4'(i);
-    end else if (go_read != '0) begin
-      sl_read = 1'b1;
-      for (int i = E - 1; i >= 0; i--) if (go_read[i]) sl_e = 4'(i);
-    end else if (go_wait != '0) begin
-      from_wait = 1'b1;
-      for (int i = E - 1; i >= 0; i--) if (go_wait[i]) sl_e = 4'(i);
-    end else begin
-      sl_new = 1'b1;
-    end
-    sl_c = sl_e[3];
-    if (sl_new) begin
-      sl_c = held ? held_c : ar_c;
-      sl_e = {sl_c, s_arid[sl_c][3], s_arid[sl_c][1:0]};
-    end
-    sl_v = !init && (!sl_new || s_arvalid[sl_c]);
-  end
+  logic [26:0]   sl_line;
+  logic [2:0]    sl_kind;
+  logic [1:0]    sl_way, sl_off, sl_len;
+  logic          plain, listed;                  // listed: the D$ will hold it
+  assign ar_c      = held ? held_e[3] : s_arvalid[1] && (!s_arvalid[0] || !ar_last);
+  assign nx_use    = nx_v && !held;
+  assign sl_new    = held ? held_new : !nx_v;
+  assign sl_read   = held ? !held_new : nx_v && nx_read;
+  assign sl_ans    = nx_use && nx_ans;
+  assign from_wait = nx_use && !nx_ans && !nx_read;
+  assign sl_c      = sl_new ? ar_c : sl_e[3];
+  assign sl_e      = held ? held_e : nx_v ? nx_e : {ar_c, s_arid[ar_c][3], s_arid[ar_c][1:0]};
+  assign sl_line   = held ? held_line : nx_v ? nx_line : s_araddr[ar_c][31:5];
+  assign sl_off    = held ? held_off  : nx_v ? nx_off  : s_araddr[ar_c][4:3];
+  assign sl_len    = held ? held_len  : nx_v ? nx_len  : s_arlen[ar_c][1:0];
+  assign sl_kind   = held ? held_kind : nx_v ? nx_kind : s_arkind[ar_c];
+  assign sl_way    = nx_v ? nx_way  : s_arway[ar_c];
+  assign sl_v      = !init && (!sl_new || s_arvalid[sl_c]);
+  assign plain     = sl_new && sl_kind == PLAIN;
+  assign listed    = sl_kind[2:1] != 2'd0;
 
-  logic [26:0] sl_line;
-  logic [2:0]  sl_kind;
-  logic [1:0]  sl_way, sl_off, sl_len;
-  logic        plain, listed;                    // listed: the D$ will hold it
-  assign sl_line = sl_new ? s_araddr[sl_c][31:5] : e_line[sl_e];
-  assign sl_off  = sl_new ? s_araddr[sl_c][4:3]  : e_off[sl_e];
-  assign sl_len  = sl_new ? s_arlen[sl_c][1:0]   : e_len[sl_e];
-  assign sl_kind = sl_new ? s_arkind[sl_c]       : e_kind[sl_e];
-  assign sl_way  = sl_new ? s_arway[sl_c]        : e_way[sl_e];
-  assign plain   = sl_new && sl_kind == PLAIN;
-  assign listed  = sl_kind[2:1] != 2'd0;
+  // The next one: answers, reads, waiting ones. (An entry that can go stays so until it does.)
+  logic [E-1:0] c_ans, c_read, c_wait, not_now;
+  logic [3:0]   ch;
+  assign not_now = (sl_v && !sl_new) ? ~(E'(1) << sl_e) : '1;             // it is in the slot now
+  assign c_ans   = e_ans   & not_now;
+  assign c_read  = go_read & not_now;
+  assign c_wait  = go_wait & not_now;
+  always_comb begin
+    ch = 4'd0;
+    for (int i = E - 1; i >= 0; i--)
+      if (c_ans != '0 ? c_ans[i] : c_read != '0 ? c_read[i] : c_wait[i]) ch = 4'(i);
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      nx_v <= 1'b0;  nx_ans <= 1'b0;  nx_read <= 1'b0;  nx_tgt <= 1'b0;  nx_kept <= 1'b0;  nx_e <= 4'd0;
+      nx_line <= '0;  nx_kind <= '0;  nx_way <= '0;  nx_off <= '0;  nx_len <= '0;
+    end else begin                               // (not used, as something is held: chosen again)
+      nx_v    <= (c_ans | c_read | c_wait) != '0;
+      nx_ans  <= c_ans != '0;
+      nx_read <= c_ans == '0 && c_read != '0;
+      nx_e    <= ch;          nx_tgt <= e_tgt[ch];   nx_kept <= e_kept[ch];
+      nx_line <= e_line[ch];  nx_kind <= e_kind[ch];
+      nx_way  <= e_way[ch];   nx_off <= e_off[ch];   nx_len  <= e_len[ch];
+    end
+  end
 
   // The requests for the same line that came before (one that ends in this cycle is no longer in the way)
   logic [E-1:0] same;
@@ -243,9 +253,9 @@ module rv64_hub #(
       assign hit_x[c][w] = hit[c][w] && q[TW];
       assign put    = commit && listed && sl_c == 1'(c) && sl_way == 2'(w);
       // answered: taken away, or shared from now on
-      assign probed = commit && sl_ans && e_tgt[sl_e] == 1'(c) && hit[c][w];
+      assign probed = commit && sl_ans && nx_tgt == 1'(c) && hit[c][w];
       assign we     = init || put || probed;
-      assign v      = put || (probed && e_kept[sl_e]);
+      assign v      = put || (probed && nx_kept);
       assign x      = put && excl;
       always_ff @(posedge clk) if (we) mem[idx] <= init ? '0 : {v, x, sl_line[26:IW]};
     end
@@ -261,7 +271,7 @@ module rv64_hub #(
   assign need      = (sl_kind == CODE) ? (own_x || oth_x) : (sl_kind == SHARE) ? oth_x : oth_any;
   assign tgt       = (sl_kind == CODE && own_x) ? sl_c : other;
   assign commit    = (look && !need) || (sl_v && sl_ans);
-  assign excl      = sl_kind != SHARE || (sl_ans ? !e_kept[sl_e] : !oth_any);
+  assign excl      = sl_kind != SHARE || (sl_ans ? !nx_kept : !oth_any);
   assign own       = commit && sl_kind == OWN;
   assign wait_w    = wf_same != '0;
   assign send      = sl_v && (sl_read || (sl_new && plain) || (commit && !own && !wait_w));
@@ -318,7 +328,8 @@ module rv64_hub #(
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       init <= 1'b1;  init_idx <= '0;
-      held <= 1'b0;  held_new <= 1'b0;  held_c <= 1'b0;  held_e <= 4'd0;  ar_last <= 1'b0;
+      held <= 1'b0;  held_new <= 1'b0;  held_e <= 4'd0;  ar_last <= 1'b0;
+      held_line <= '0;  held_kind <= '0;  held_off <= '0;  held_len <= '0;
       e_wait <= '0;  e_probe <= '0;  e_ans <= '0;  e_read <= '0;  e_fill <= '0;
       e_line <= '0;  e_kind <= '0;  e_way <= '0;  e_off <= '0;  e_len <= '0;
       e_tgt <= '0;  e_take <= '0;  e_kept <= '0;  e_psent <= '0;  e_excl <= '0;
@@ -331,8 +342,8 @@ module rv64_hub #(
       end
       held     <= m_arvalid && !m_arready;
       held_new <= plain;
-      held_c   <= sl_c;
       held_e   <= sl_e;
+      held_line <= sl_line;  held_kind <= sl_kind;  held_off <= sl_off;  held_len <= sl_len;
       s_ownvalid <= {sl_c, !sl_c} & {2{own}};
       s_ownid    <= sl_e[1:0];
       if (sl_v && sl_new && !held) ar_last <= sl_c;

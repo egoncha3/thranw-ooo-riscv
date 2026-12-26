@@ -1806,11 +1806,12 @@ MUTATIONS = {
         'ex0_div && ex_adv),'),
     "clint_msip_stuck": (
         "rv64_clint.sv",
-        "16'h0000: if (be[0]) msip_r <= wdata[0];", "16'h0000: if (be[0]) msip_r <= msip_r | wdata[0];"),
+        '&& be[h % 2 * 4]) msip_r[h] <= wdata[h % 2 * 32];',
+        "&& be[h % 2 * 4] && wdata[h % 2 * 32]) msip_r[h] <= 1'b1;"),
     "clint_mtimecmp_hi_bytes_ignored": (
-        'rv64_clint.sv',
-        "16'h4000: mtimecmp <= merge(mtimecmp, wdata, be);",
-        "16'h4000: mtimecmp <= merge(mtimecmp, wdata, {4'b0, be[3:0]});"),
+        "rv64_clint.sv",
+        'mtimecmp[h] <= merge(mtimecmp[h], wdata, be);',
+        "mtimecmp[h] <= merge(mtimecmp[h], wdata, be & 8'h0F);"),
     # ---------------------------------------------------- branch prediction
     "ras_ignored": (
         'rv64_bpu.sv',
@@ -2363,8 +2364,8 @@ MUTATIONS = {
         "assign tx_valid = !tx_empty;"),
     "plic_threshold_inclusive": (
         "rv64_plic.sv",
-        "irq_s <= best_prio[1] > threshold[1];",
-        "irq_s <= best_prio[1] >= threshold[1];"),
+        'irq_s[h] <= best_prio[2*h+1] > threshold[2*h+1];',
+        'irq_s[h] <= best_prio[2*h+1] >= threshold[2*h+1];'),
     "plic_ties_to_highest": (
         "rv64_plic.sv",
         "&& prio[i] > best_prio[c]) begin",
@@ -3991,11 +3992,11 @@ MUTATIONS = {
         "assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a] && e_probe == '0;"),
     "hub_always_exclusive": (
         "rv64_hub.sv",
-        '(sl_ans ? !e_kept[sl_e] : !oth_any)',
-        "(sl_ans ? !e_kept[sl_e] : 1'b1)"),
+        '(sl_ans ? !nx_kept : !oth_any)',
+        "(sl_ans ? !nx_kept : 1'b1)"),
     "hub_exclusive_beside_kept_copy": (
         "rv64_hub.sv",
-        '(sl_ans ? !e_kept[sl_e] : !oth_any)',
+        '(sl_ans ? !nx_kept : !oth_any)',
         "(sl_ans ? 1'b1 : !oth_any)"),
     "hub_never_exclusive": (
         "rv64_hub.sv",
@@ -4035,7 +4036,7 @@ MUTATIONS = {
         'assign x      = put && excl || probed && q[TW];'),
     "hub_kept_copy_forgotten": (
         "rv64_hub.sv",
-        'assign v      = put || (probed && e_kept[sl_e]);',
+        'assign v      = put || (probed && nx_kept);',
         'assign v      = put;'),
     "hub_copy_not_exclusive": (
         "rv64_hub.sv",
@@ -4087,8 +4088,8 @@ MUTATIONS = {
         's_arready = {sl_c, !sl_c} & {2{sl_v && sl_new}};'),
     "hub_starts_before_cleared": (
         "rv64_hub.sv",
-        'sl_v = !init && (',
-        'sl_v = ('),
+        'assign sl_v      = !init && (',
+        'assign sl_v      = ('),
     "hub_data_of_other_core": (
         "rv64_hub.sv",
         'assign w_sel     = w_open ? wf_who[wf_w] : aw_sel;',
@@ -4105,6 +4106,42 @@ MUTATIONS = {
         "rv64_hub.sv",
         'aw_held  <= m_awvalid && !m_awready;',
         "aw_held  <= 1'b0;"),
+    "hub_new_one_overtakes": (
+        "rv64_hub.sv",
+        "assign blocked = sl_new && same != '0;",
+        "assign blocked = sl_new && (same & ~e_wait) != '0;"),
+    "hub_entry_chosen_twice": (
+        "rv64_hub.sv",
+        "assign not_now = (sl_v && !sl_new) ? ~(E'(1) << sl_e) : '1;",
+        "assign not_now = '1;"),
+    "hub_next_beside_held": (
+        "rv64_hub.sv",
+        "assign nx_use    = nx_v && !held;",
+        "assign nx_use    = nx_v;"),
+    "smp_clint_msip_of_other": (
+        "rv64_clint.sv",
+        'msip_r[h] <= wdata[h % 2 * 32];',
+        'msip_r[h] <= wdata[0];'),
+    "smp_clint_one_limit": (
+        "rv64_clint.sv",
+        'assign mtip[h] = (mtime >= mtimecmp[h]);',
+        'assign mtip[h] = (mtime >= mtimecmp[0]);'),
+    "smp_clint_reads_first_limit": (
+        "rv64_clint.sv",
+        'rdata = mtimecmp[h];',
+        'rdata = mtimecmp[0];'),
+    "smp_plic_context_of_first_hart": (
+        "rv64_plic.sv",
+        'addr[12 +: CW] : addr[7 +: CW];',
+        "CW'(addr[12]) : CW'(addr[7]);"),
+    "smp_plic_interrupts_first_hart": (
+        "rv64_plic.sv",
+        'irq_m[h] <= best_prio[2*h] > threshold[2*h];',
+        'irq_m[h] <= best_prio[0] > threshold[0];'),
+    "smp_hart_id_zero": (
+        "rv64_csr.sv",
+        "12'hF14: rdata = 64'(HARTID);",
+        "12'hF14: rdata = 64'b0;"),
     "hub_core0_reads_first": (
         "rv64_hub.sv",
         '(!s_arvalid[0] || !ar_last);',
@@ -4177,6 +4214,8 @@ def tests_for(name: str) -> list[str]:
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
+    if name.startswith("smp_"):
+        return [t for t in TESTS if "two_harts" in t or "hart_id" in t]
     if name.startswith("hub_"):
         return [t for t in TESTS if "test_unit[rv64_hub]" in t or "test_hub_more" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)

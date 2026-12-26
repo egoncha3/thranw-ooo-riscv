@@ -19,7 +19,7 @@ PLAIN, CODE, SHARE, WRITE, OWN = range(5)
 SETS, WAYS, WBS = 128, 4, 6                             # (6: together more than the hub has places for writes)
 
 BREAK = os.environ.get("BREAK", "")
-CYCLES = int(os.environ.get("CYCLES", "80000" if BREAK else "26000"))
+CYCLES = int(os.environ.get("CYCLES", "80000" if BREAK else "40000"))
 TRACE = int(os.environ.get("TRACE", "0"), 0)                   # prints what happens to this line
 PATIENCE = 1500                                           # cycles for one instruction
 WINDOW = 40                                               # after an LR
@@ -392,7 +392,7 @@ async def run(dut, seen):
     hot, calm, until, todo, does = [], 0, 0, [], ()
     aw_on, w_on = [False, False], [False, False]
     b_on = False
-    offer, passed = {}, [0, 0]
+    offer, passed, passed_ar = {}, [0, 0], [0, 0]
     def begin(x):
         """Core x starts an instruction, if that is possible beside those under way."""
         if x.next is None and not does[x.c]:      # LR, the line gets lost, comes back for a store, SC much later
@@ -508,6 +508,10 @@ async def run(dut, seen):
                 passed[c] = 0
                 passed[1 - c] += aw_on[1 - c]
                 assert passed[1 - c] < 3, f"core {1 - c}'s write address isn't taken"
+            if got["s_arready"] >> c & 1 and q[c]:        # ... and their new requests
+                passed_ar[c] = 0
+                passed_ar[1 - c] += q[1 - c] is not None
+                assert passed_ar[1 - c] < 3, f"core {1 - c}'s request isn't taken"
         seen["eight writes under way"] += len(mem.writes) == 8
         new = None
         if got["m_arvalid"] and ar_ready:
