@@ -419,7 +419,7 @@ def test_ooo_whole_line_of_code():
     """Four stores write eight instructions; FENCE.I; they run."""
     code = lambda k: [0x00138393 + (k << 20), 0x00239393, 0x0063C3B3, 0x00008067] * 2  # noqa: E731  (addi, slli, xor x7; ret)
     body = _ALIGNED + "        li   x6, 0x1357\n        li   x10, -1\n        li   x11, 1\n"
-    for k in range(48):
+    for k in range(72):
         c = code(k)
         body += "".join(f"        li   x{2 + j}, {c[2 * j + 1] << 32 | c[2 * j]:#x}\n" for j in range(4))
         body += "        mul  x10, x10, x11\n" * (k // 2 % 6)          # (the first commits when all four have their addresses, or not yet)
