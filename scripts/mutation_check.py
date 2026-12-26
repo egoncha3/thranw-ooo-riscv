@@ -2957,6 +2957,21 @@ MUTATIONS = {
     "plru_high_half_points_to_used_way": (
         "rv64_plru.sv",
         "hi[t_idx[t]] <= t_w2[t];", "hi[t_idx[t]] <= !t_w2[t];"),
+    "plru8_low_quarter_points_to_used": (
+        "rv64_plru.sv",
+        "lo[t_idx[t]] <= t_lo[t];", "lo[t_idx[t]] <= !t_lo[t];"),
+    "plru8_high_quarter_points_to_used": (
+        "rv64_plru.sv",
+        "hi[t_idx[t]] <= t_hi[t];", "hi[t_idx[t]] <= !t_hi[t];"),
+    "plru8_way_points_to_used": (
+        "rv64_plru.sv",
+        "t_idx[t]}] <= t_even[t];", "t_idx[t]}] <= !t_even[t];"),
+    "plru8_quarters_share_a_bit": (
+        "rv64_plru.sv",
+        "{!t_low[g], |t_way[g][7:6] || |t_way[g][3:2]};", "{!t_low[g], 1'b0};"),
+    "plru8_two_ways_swapped": (
+        "rv64_plru.sv",
+        "a &&  c && !e[3],  a && !c &&  e[2],", "a && !c &&  e[2],  a &&  c && !e[3],"),
     "dcache_caches_clint": (
         'rv64_dmem.sv',
         "assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF) && !m1_nc;",
@@ -4028,6 +4043,8 @@ def tests_for(name: str) -> list[str]:
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
+    if name.startswith("plru8_"):      # (only the I$ of the out-of-order core)
+        return [t for t in TESTS if "test_icache[8way" in t]
     if name.startswith("l2_"):         # (the core tests run without it, unless L2_KB is set)
         return [t for t in TESTS if "test_l2" in t]
     if name.startswith(("merge_", "copy_")):
@@ -4045,7 +4062,7 @@ def tests_for(name: str) -> list[str]:
         return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_unit[rv64_uart]", "test_unit[rv64_plic]",
                                                                     "test_uart", "test_plic")))
     if MUTATIONS[name][0] == "rv64_icache.sv" or name.startswith("biu_icache"):
-        return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_random_fetch", "icache")))
+        return sorted(TESTS, key=lambda t: not next((i for i, p in enumerate(("test_icache[", "test_random_fetch", "icache")) if p in t), 9))
     if MUTATIONS[name][0] in ("rv64_dcache.sv", "rv64_dmem.sv", "rv64_biu.sv", "rv64_plru.sv") or name.startswith("late_"):
         return sorted(TESTS, key=lambda t: not any(p in t for p in _MEMORY))
     return TESTS
