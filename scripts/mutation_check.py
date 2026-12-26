@@ -776,10 +776,6 @@ MUTATIONS = {
         "rv64_ooo_prf.sv",
         "we_q[w] <= we[w] && wa[w] != '0;",
         "we_q[w] <= we[w];"),
-    "ooo_prf_p0_stored": (
-        "rv64_ooo_prf.sv",
-        "if (we_q[w]) bank[wa_q[w]] <= wr[w];",
-        "bank[wa_q[w]] <= wr[w];"),
     "ooo_prf_lvt_stuck": (
         'rv64_ooo_prf.sv',
         "lvt[i] <= BW'(w);",
@@ -4083,10 +4079,14 @@ MUTATIONS = {
         "rv64_ooo_core.sv",
         "mx_a    <= i_b1[0][4] ? mx_fa : pr_rd[0];",
         "mx_a    <= pr_rd[0];"),
+    "ooo_prf_bank_ignores_we": (
+        "rv64_ooo_prf.sv",
+        "if (we_q[w] && wa_q[w] != '0) bank[wa_q[w]]",
+        "if (wa_q[w] != '0) bank[wa_q[w]]"),
     "ooo_prf_bank_misses_write": (
         "rv64_ooo_prf.sv",
-        "if (we_q[w]) bank[wa_q[w]] <= wr[w];",
-        "if (we_q[w] && !we[w]) bank[wa_q[w]] <= wr[w];"),
+        "if (we_q[w] && wa_q[w] != '0) bank[wa_q[w]]",
+        "if (we_q[w] && !we[w]) bank[wa_q[w]]"),
     "ooo_iq_dispatch_ignores_flush": (
         "rv64_ooo_iq.sv",
         "v_new = v_new | (fr[k] & {ENTRIES{d_valid[k]}});",
