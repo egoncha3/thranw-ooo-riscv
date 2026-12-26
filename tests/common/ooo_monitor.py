@@ -40,7 +40,7 @@ EVENTS = [
     "CSR instruction goes alone: it did squash before", "mispredict behind a waiting CSR instruction",
     "atomic passes committed stores", "atomic waits for a store to the same doubleword", "atomic with rl waits for the stores",
     "line that isn't read", "line that isn't read, no free MSHR", "line that isn't read replaces a dirty one",
-    "whole line written again while its old copy goes to memory",
+    "whole line written again while its old data goes to memory",
     "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
     "load in a new line that isn't all written",
     "copy", "copy of x0", "copy of a copy", "copy back into its source", "copy, its source written behind it in the group",
@@ -346,7 +346,7 @@ async def monitor(dut, seen: Counter) -> None:
             seen["line that isn't read replaces a dirty one"] += i(dc.go_dirty)
         if i(lsu.st_req) and not i(lsu.st_ack):
             seen["store waits until the whole line has committed"] += i(lsu.st_soon)
-            seen["whole line written again while its old copy goes to memory"] += (
+            seen["whole line written again while its old data goes to memory"] += (
                 i(dc.p1_req) and i(dc.p1_new) and i(dc.p1_wbh) and i(dc.p1_h) == 0 and not i(dc.p1_mm))
             seen["store has waited long enough for the rest of the line"] += i(lsu.st_line) and i(lsu.st_late) == 7
         if i(dc.pf_hw) and i(lsu.am_asked):

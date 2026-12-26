@@ -360,7 +360,7 @@ def test_ooo_whole_lines(kind):
                         bp_check=True, mem_check=True, mem_minlat=20, mem_maxlat=3)["ooo_seen"]
     want = {"copy": [], "busy": ["line that isn't read, no free MSHR"],
             "one_set": ["load in a new line that isn't all written", "line that isn't read replaces a dirty one"],
-            "order": [], "again": ["whole line written again while its old copy goes to memory"], "between": ["store has waited long enough for the rest of the line"],
+            "order": [], "again": ["whole line written again while its old data goes to memory"], "between": ["store has waited long enough for the rest of the line"],
             "almost": ["store waits until the whole line has committed", "store has waited long enough for the rest of the line"]}[kind]
     for what in want + ["line that isn't read"] * (kind != "between"):
         assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "line" in k})
