@@ -31,12 +31,14 @@ make && CORE=ooo make                 # the baseline
 
 | | Passed | Skipped |
 |---|---:|---:|
-| In-order | 1257 | 93 |
-| Out-of-order | 1279 | 79 |
-| In-order, `L2_KB=256`, `tests/core` | 419 | 63 |
-| Out-of-order, `L2_KB=256`, `tests/core` + `tests/unit` | 510 | 85 |
-| Out-of-order, `ROB=64`, `tests/core` | 450 | 36 |
-| Out-of-order, `WIDTH=2`, `tests/core` | 448 | 38 |
+| In-order, `tests/core` + `tests/unit` | 498 | 128 |
+| In-order, `tests/compliance` | 753 | 4 |
+| Out-of-order | 1309 | 80 |
+| Out-of-order, `L2_KB=256`, `tests/core` | 472 | 47 |
+| Out-of-order, `ROB=64`, `tests/core` | 482 | 37 |
+| Out-of-order, `WIDTH=2`, `tests/core` | 496 | 39 |
+
+(Counted while the last tests were being added: a few more now.)
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -51,7 +53,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 152 MHz in order, 132 MHz out of order** (ZU7EV; `fpga/README.md`).
+  earlier versions. **Vivado: 152 MHz in order, 137 MHz out of order** (ZU7EV; `fpga/README.md`).
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
@@ -70,10 +72,17 @@ Verilator comes first on `PATH`.
   prefetching, address translation and fetch work above: 129.9 MHz, 96,088 LUTs.
 - Second memory port for store addresses (`docs/ooo.md`): Ubuntu's user part 42.93 -> 41.83 million cycles, Dhrystone +9%.
   In Vivado (commit 19a19ac) 131.8 MHz, 97,112 LUTs: no clock lost.
+- Fewer cycles in kernel code (`docs/ooo.md`, "Lost commit slots on Ubuntu"): work goes on behind CSR instructions, atomics pass stores,
+  lines that are overwritten completely aren't read. Ubuntu's user part with 512 KiB L2: 39.33 -> 35.48 million cycles. `scripts/profile/run.sh` shows what each lost commit slot waited for. Measure before choosing: the
+  biggest item hid behind a wrong label at first.
+- Cuts for the clock of the out-of-order core (`fpga/README.md`, "From 131.8 towards 150 MHz"): 131.8 -> 137.0 MHz in Vivado (commit
+  7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
+  cycles with 512 KiB); that hasn't been through Vivado yet.
 - The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
   memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),
   no failed unit, disk contents read back right, ping. Not run on our core: ssh, apt, gcc, python3, reboot, swap; the in-order core.
-- 878 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
+  With the fewer cycles above (commit e25f897) and 512 KiB of L2 the prompt comes after 1.69 billion clocks.
+- 949 injected bugs, each with a catching test on record. Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
@@ -190,6 +199,12 @@ Verilator comes first on `PATH`.
 - **What only costs cycles needs a check of its own.** Four injected bugs in the prefetcher's priorities got through until the
   monitor checked the rules themselves.
 - A mutant that nothing can catch may point at redundant logic: delete the logic.
+
+- **Ask what a late answer decides, and work it out for both cases.** "Does a load start next?" came last of all and then went through the
+  ready bits. Two sets of them and the answer in a register of its own cost about 80 flip-flops and no cycle.
+- **"Somebody there is waiting" isn't "the right one is".** A second result of a load arrived when its ROB slot had a new owner,
+  and marked that one as finished. The check only asked whether the slot was waiting. Compare identities.
+- **An invariant that fires after a merge may be too strict rather than right**, but find out why before touching it.
 
 ## Measuring
 

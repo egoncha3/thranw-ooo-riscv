@@ -27,6 +27,10 @@ module rv64_tlb
   output logic [19:0] ppn,          // of the 4 KiB page holding the address
   output logic        r, w, x, u, d,
   output logic        nc,           // not cached (page-based memory type)
+  // the same, before the entry is chosen: which one matches, and what each would answer
+  output logic [ENTRIES-1:0]    e_hit,
+  output logic [ENTRIES*20-1:0] e_pg,
+  output logic [ENTRIES*5-1:0]  e_rwxud,        // {d, u, x, w, r}
 
   // fill (from the walker)
   input  logic        fill,
@@ -52,6 +56,8 @@ module rv64_tlb
   // ---- lookup: one-hot match, AND-OR result --------------------------------
   logic [ENTRIES-1:0]    match;
   logic [ENTRIES-1:0]    over;            // shares addresses with the one to fill
+  assign e_hit   = match;
+  assign e_rwxud = e_perm;
   logic [ENTRIES*20-1:0] m_ppn;           // per entry: page PPN if matched, else 0
   logic [ENTRIES*5-1:0]  m_perm;
   logic [ENTRIES-1:0]    drop;            // holds the page to flush
@@ -75,6 +81,7 @@ module rv64_tlb
     // superpages: the low VPN fields come from the address
     assign pg = (el == 2'd2) ? {ep[19:18], vpn[17:0]} :
                 (el == 2'd1) ? {ep[19:9],  vpn[8:0]}  : ep;
+    assign e_pg[g*20 +: 20]  = pg;
     assign m_ppn[g*20 +: 20] = match[g] ? pg : 20'b0;
     assign m_perm[g*5 +: 5]  = match[g] ? e_perm[g*5 +: 5] : 5'b0;
   end

@@ -35,6 +35,14 @@ EVENTS = [
     "retry after store data", "older exception replaces younger",
     "store data from load align stage", "store data before its address", "late load",
     "four misses in flight", "load passed by younger ALU op", "divide waits for write port",
+    "dispatch behind a CSR instruction", "CSR instruction with finished ones behind it", "CSR operand read before it is the oldest",
+    "CSR instruction waits for the write port", "interrupt while a CSR instruction waits", "CSR write squashes what is behind it",
+    "CSR instruction goes alone: it did squash before", "mispredict behind a waiting CSR instruction",
+    "atomic passes committed stores", "atomic waits for a store to the same doubleword", "atomic with rl waits for the stores",
+    "line that isn't read", "line that isn't read, no free MSHR", "line that isn't read replaces a dirty one",
+    "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
+    "load in a new line that isn't all written",
+    "atomic waits for the stores before a FENCE", "atomic's line asked for ahead", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
     "special access", "special access waits for a page walk", "flush waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
     "store gets its address while a load stays in lookup", "load stays in lookup, its result wanted",
     "dispatch needs the last cycle's wakeup", "only the first of two decoded instructions dispatched",
@@ -49,6 +57,7 @@ EVENTS = [
     "early read found by the first port", "early read in lookup found by the first port", "store address through the first port",
     "first port: store address finds its data there", "first port: store address before its data",
     "first port: store address and data in one cycle", "first port: store address while a load stays in lookup",
+    "load covered just as it could wait for its line",
     "first port: ... for the same doubleword", "first port: an older load has read the same bytes",
     "history overrules bimodal counter", "indirect target by history", "new tagged entry", "straddler's target looked up",
 ]
@@ -57,6 +66,7 @@ WIDE_EVENTS = [                        # with three instructions per cycle
     "third instruction needs the first's result", "third instruction needs the second's result",
     "third writes the register the first two write", "only the first two of three decoded instructions dispatched",
     "second branch waits for the next cycle", "two arrive behind one that stays", "one arrives behind two that stay",
+    "fetch marker behind two instructions",
     "third commit behind the last checkpoint", "mispredict keeps an older instruction of the same three",
 ]
 FP_EVENTS = [                          # with F and D, in programs that use them
@@ -95,6 +105,9 @@ async def monitor(dut, seen: Counter) -> None:
     arat = list(range(n_arch))
     rat = list(range(n_arch))
     expect_bp = None
+    new_line = None
+    idle = 0                           # cycles that an atomic waits without a reason
+    fenced = 0                         # committed stores in the queue from before the last FENCE
     off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
     cycle = 0
@@ -164,6 +177,11 @@ async def monitor(dut, seen: Counter) -> None:
         seen["all issue ports busy"] += issued == 0x1F
         seen["memory instruction passes an older one"] += i(c.i_v) >> 2 & 1 and \
             idx.get(i(c.old_rob), 999) < idx.get(i(c.i_rob) >> 2 * rb & (n_rob - 1), -1)
+        if i(c.wbm_v):                 # (the slot may have a new owner that waits for something else)
+            e = rob[idx[i(c.wbm_rob)]] if i(c.wbm_rob) in idx else None
+            assert e and e[3 if e[1] else 1] == i(c.wbm_d), "a load's result for another instruction"
+        if i(c.i_v) >> 2 & 1 and i(iq.amo) >> i(c.i_ix) & 1:
+            assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
         early = set()                  # loads that read before the stores that get their addresses now
         # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted
@@ -204,6 +222,9 @@ async def monitor(dut, seen: Counter) -> None:
             seen["store address arrives with a load for the same doubleword"] += i(lsu.a_go_ld) and i(lsu.pa) >> 3 == pa
             seen["store address during a special access"] += i(lsu.sp_busy)
         assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == early, "loads that read too early, and no others"
+        if n_w == 3 and not i(c.redirect):
+            fe = c.u_fetch
+            seen["fetch marker behind two instructions"] += i(fe.b_ok) and i(fe.g_c.lo_v) and i(fe.g_c.lo_fl) and i(c.n_stay) == 0
         seen["store goes back to the first port"] += i(lsu.iq_b_retry)
         seen["load run again"] += i(c.rp_take)
         todo = i(iq.todo) & i(iq.ready) & ~i(iq.fl) & ~i(iq.may)
@@ -244,14 +265,25 @@ async def monitor(dut, seen: Counter) -> None:
             seen["issue queue full"] += not sys0 and i(c.iq_space) == 0
             seen["store queue full"] += bool(i(c.d_st) & 1) and i(c.sq_free) == 0
             seen["no checkpoint"] += bool(i(c.d_cf) & 1) and not i(c.ck_free_v)
+        if i(c.sy_v) and i(c.sy_bg):
+            seen["dispatch behind a CSR instruction"] += bool(fire)
+            seen["CSR instruction with finished ones behind it"] += i(c.sy_commit) and i(c.rb_done) >> (h0 + 1) % n_rob & 1 \
+                and (i(c.rob_tail) - i(c.rob_head)) % (2 * n_rob) > 1
+            seen["CSR operand read before it is the oldest"] += i(c.sy_rd) and not i(c.sy_head)
+            seen["CSR instruction waits for the write port"] += i(c.sy_st) == 1 and i(c.p3_busy)
+            seen["interrupt while a CSR instruction waits"] += i(c.irq_take)
+        seen["CSR write squashes what is behind it"] += i(c.sy_chg)
+        seen["CSR instruction goes alone: it did squash before"] += fire & 1 and i(c.d_sys) & i(c.d_bg) & i(c.d_wait) & 1
         seen["store waits in the store queue"] += i(lsu.st_req) and not i(lsu.st_ack)
         lk, qv = i(lsu.m1_v) and not i(lsu.m1_ptw), i(lsu.q_v) & ~i(lsu.q_ptw)
         q_rob = fields(i(lsu.q_rob), rb, 8)
         if lk:
-            mask, need = i(lsu.fw_mask), i(lsu.m1_be)
+            mask, need = i(lsu.fw_mask), (1 << (1 << (i(lsu.m1_f3) & 3))) - 1      # (of the result's bytes)
+            seen["load in a new line that isn't all written"] += new_line == i(lsu.m1_addr) >> 5 and n_cmt > 0 and mask != 0
             seen["load covered by store queue"] += i(lsu.covered)
             seen["load partly in store queue"] += bool(mask & need) and not i(lsu.covered)
             seen["missed load keeps forwarded bytes"] += bool(mask & need) and i(lsu.dc_wait)
+            seen["load covered just as it could wait for its line"] += i(lsu.covered) and i(lsu.dc_wait0)
             seen["load retries"] += not i(lsu.m1_acc) and not i(lsu.fw_block)
             seen["load waits for store data"] += i(lsu.fw_block)
             if i(lsu.iq_lk_done):
@@ -270,6 +302,48 @@ async def monitor(dut, seen: Counter) -> None:
             for a, r in enumerate(fields(i(c.x1_rob), rb, n_w - 1)) for k in range(8))
         seen["divide waits for write port"] += i(c.dv_v) and i(c.dv_ready) and i(c.mu_v)
         seen["special access"] += i(lsu.a_go_sp)
+        n_cmt = (i(lsu.sq_cmt) - i(lsu.sq_head)) % (2 * n_sq)
+        if i(lsu.a_amo) and not i(lsu.a_fence) and i(lsu.a_head) and not i(lsu.sp_busy) and i(lsu.a_ready) and not i(lsu.a_cbo) and n_cmt:
+            addr = fields(i(lsu.sq_addr), 29, n_sq)
+            same = any(addr[(i(lsu.sq_head) + k) % n_sq] == i(lsu.pa) >> 3 and not i(lsu.sq_nop) >> (i(lsu.sq_head) + k) % n_sq & 1
+                       for k in range(n_cmt))
+            if i(lsu.a_go_sp):
+                assert not same, "an atomic passes a store to the same doubleword"
+                assert not i(lsu.a_rl), "an atomic with rl passes a store"
+                assert not fenced, "an atomic passes a store from before a FENCE"
+                seen["atomic passes committed stores"] += 1
+            else:
+                near = any(addr[(i(lsu.sq_head) + k) % n_sq] & 511 == i(lsu.pa) >> 3 & 511 for k in range(n_cmt))
+                idle = 0 if near or fenced or i(lsu.a_rl) or i(lsu.m1_v) or i(lsu.m2_v) or i(lsu.pt_busy) else idle + 1
+                assert idle <= 3, "an atomic waits for nothing"
+                seen["atomic waits for a store to the same doubleword"] += same
+                seen["atomic with rl waits for the stores"] += i(lsu.a_rl)
+                seen["atomic waits for the stores before a FENCE"] += bool(fenced) and not i(lsu.a_rl) and not same
+        else:
+            idle = 0
+        if i(lsu.a_go_sp) and not i(lsu.a_amo):
+            assert not n_cmt, "a special access passes stores"
+        # A line that isn't read: the four oldest stores must be all of it, and committed
+        if i(dc.go) and i(dc.go_new):
+            four = [(i(lsu.sq_head) + k) % n_sq for k in range(4)]
+            addr, be = fields(i(lsu.sq_addr), 29, n_sq), fields(i(lsu.sq_be), 8, n_sq)
+            assert n_cmt >= 4 and [addr[k] for k in four] == [(addr[four[0]] & ~3) + k for k in range(4)] and \
+                all(be[k] == 255 and not i(lsu.sq_nop) >> k & 1 for k in four), "a line is not read, but not all of it is written"
+            seen["line that isn't read"] += 1
+            new_line = i(dc.go_line)
+            seen["line that isn't read, no free MSHR"] += i(dc.m_v) == 15
+            seen["line that isn't read replaces a dirty one"] += i(dc.go_dirty)
+        if i(lsu.st_req) and not i(lsu.st_ack):
+            seen["store waits until the whole line has committed"] += i(lsu.st_soon)
+            seen["store has waited long enough for the rest of the line"] += i(lsu.st_line) and i(lsu.st_late) == 7
+        if i(dc.pf_hw) and i(lsu.am_asked):
+            assert i(dc.alt_line) == i(lsu.am_line), "asks for another line than the atomic's"
+        seen["atomic's line asked for ahead"] += i(dc.go) and not i(dc.go0) and i(dc.pf_hw) and i(lsu.am_asked)
+        if i(dc.state) == 5:
+            seen["atomic reads beside a refill"] += i(dc.m_v) != 0
+            seen["atomic waits for the bank that a refill writes"] += i(dc.amo_clash)
+        fenced = n_cmt if i(lsu.a_go_fn) else fenced
+        fenced -= bool(fenced) and i(lsu.sq_pop)
         seen["special access waits for a page walk"] += i(lsu.pt_busy) and i(lsu.a_ready) and i(lsu.a_sp) and i(c.old_rob) == i(lsu.a_rob)
         seen["flush waits for a page walk"] += i(lsu.pt_busy) and i(lsu.fl_req) and not i(lsu.fl_busy)
         seen["only the first of two decoded instructions dispatched"] += q_v & 3 == 3 and fire == 1
@@ -323,7 +397,8 @@ async def monitor(dut, seen: Counter) -> None:
             seen["mispredict squashes divide"] += i(c.dv_v) and not i(c.dv_dead) and inside(i(c.dv_rob))
             seen["mispredict squashes page walk"] += i(lsu.pt_busy) and i(lsu.pt_own) and i(lsu.a_kill)
             seen["mispredict squashes exception"] += i(c.ex_v) and inside(i(c.ex_rob))
-            seen["mispredict squashes system instruction"] += i(c.sy_v)
+            seen["mispredict squashes system instruction"] += i(c.sy_v) and i(c.sy_young)
+            seen["mispredict behind a waiting CSR instruction"] += i(c.sy_v) and not i(c.sy_young)
         if flush:
             seen["flush squashes missed load"] += qv != 0
             if i(c.trap):
@@ -337,7 +412,7 @@ async def monitor(dut, seen: Counter) -> None:
         if redirect:
             ck = i(c.bp_rec_ck)
             # whose checkpoint it must be: the instruction fetch restarts at or behind
-            pc = (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
+            pc = i(c.sy_pc) if i(c.sy_chg) else (i(c.fa_pc) if i(c.fa_pend) and not i(c.trap) else i(c.hpc)) if flush else \
                 i(c.sy_pc) if i(c.sy_go) else i(c.y0_pc)
             if not (flush and i(c.fa_pend)):
                 groups.check(pc, ck, "redirect")

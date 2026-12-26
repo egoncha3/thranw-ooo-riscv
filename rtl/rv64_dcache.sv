@@ -15,10 +15,17 @@
 //            misses starts a refill and simply stays until it hits. While
 //            it waits, every other cycle looks up one of the stores behind
 //            it (`pf`), to start the refill that one will need.
+//            If it and the three behind it write the whole line (`st_full`),
+//            the line isn't read: it gets its way at once and the stores hit.
+//            Until the last of them is written the user has the rest (loads
+//            find it in the store queue). `st_soon`: that may still become so;
+//            the store doesn't start a refill.
 //   fill   : every refill beat, as it arrives (for loads that wait)
 //   special: atomics, uncached accesses, CBOs and the FENCE.I flush, one at a time.
 //            They start once every miss and write-back has finished; the user
-//            drains its stores first and sends no loads meanwhile. The flush
+//            drains its stores first and sends no loads meanwhile. Only an atomic
+//            announced by `sp_soon` waits for nothing: it is like a store that is served
+//            before those in the queue. The flush
 //            looks at one set per cycle, and stays while it has a dirty line.
 //
 // Miss handling: the victim way is invalidated when the miss starts, and a
@@ -54,8 +61,11 @@ module rv64_dcache #(
   input  logic [31:0]   ld_addr,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic          ld_miss_ok,              // may start / join a miss
+  input  logic [2:0]    ld_f3,                   // for ld_val only
+  input  logic          ld_box,
   output logic          ld_hit,
-  output logic [63:0]   ld_data,
+  output logic [63:0]   ld_data,                 // the doubleword
+  output logic [63:0]   ld_val,                  // the load's result: aligned and extended (rv64_ldfmt)
   output logic          ld_wait,
   output logic [MW-1:0] ld_mshr,
 
@@ -66,6 +76,7 @@ module rv64_dcache #(
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [63:0]   st_data,                 // in byte lanes
   input  logic [7:0]    st_be,
+  input  logic          st_full, st_soon,
   output logic          st_ack,
   input  logic          pf_req,                  // a later store ...
   /* verilator lint_off UNUSEDSIGNAL */
@@ -93,6 +104,7 @@ module rv64_dcache #(
   input  logic [7:0]    sp_be,
   input  logic [4:0]    sp_amo_op,               // inst[31:27]
   input  logic          sp_amo_d,                // .D (else .W)
+  input  logic          sp_soon,                 // an atomic, sp_req comes in the next cycle: may start already
   output logic          sp_done,                 // one-cycle pulse, results valid
   output logic [63:0]   sp_rdata,
   output logic          sp_wrote,                // the atomic wrote memory ...
@@ -181,7 +193,8 @@ module rv64_dcache #(
   logic [WAYS-1:0]         p0_v, p1_v, p0_d, p1_d, p0_h, p1_h;   // (dirty: and valid)
 
   // Set by what follows
-  logic            go, go0, amo_write, fl_wb, fill_last;
+  logic            go, go0, go_new;                 // go_new: a new line without a refill
+  logic            amo_write, fl_wb, fill_last;
   logic [WAYS-1:0] go_way, fl_way, f_way;
   logic [26:0]     go_line;
   logic [IW-1:0]   go_idx;
@@ -219,7 +232,7 @@ module rv64_dcache #(
         end
         if (fill_last && f_way[w])   valid[f_line[IW-1:0]] <= 1'b1;
         if (go && go_way[w]) begin
-          valid[go_idx] <= 1'b0;
+          valid[go_idx] <= go_new;
           dirty[go_idx] <= 1'b0;
         end
       end
@@ -254,7 +267,7 @@ module rv64_dcache #(
   // Victims: an empty way, else the (pseudo) least recently used one. If that
   // way is being refilled the miss waits, rather than evict a line used later.
   logic [WAYS-1:0] p0_e, p1_e, p0_lru, p1_lru, p0_vw, p1_vw, ld_way;
-  logic            p0_vd, p1_vd, p0_ok, p1_ok;
+  logic            p0_vd, p1_vd, p0_ok, p1_ok, p1_new;
   assign p0_e  = ~p0_v & ~p0_pw;                    // empty (and not promised)
   assign p1_e  = ~p1_v & ~p1_pw;
   assign p0_vw = (p0_e != '0) ? lowest(p0_e) : p0_lru;
@@ -265,8 +278,9 @@ module rv64_dcache #(
   // line itself is not still on its way to memory
   assign p0_ok = free_v && !p0_mm && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full) &&
                  !p0_wbh;
-  assign p1_ok = free_v && !p1_mm && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_full) &&
-                 !p1_wbh;
+  assign p1_ok = (free_v || p1_new) && !p1_mm && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_full) &&
+                 !p1_wbh && !(st_soon && state == S_IDLE && !pf_turn);
+  assign p1_new = st_full && state == S_IDLE && !pf_turn;
 
   // Used: by a load (also one of a line on its way), by a store or atomic, and
   // a new line as its refill starts
@@ -285,11 +299,12 @@ module rv64_dcache #(
   assign go0 = ld_req && ld_miss_ok && p0_h == '0 && p0_ok;
   assign go1 = p1_req && p1_h == '0 && p1_ok && !go0 && (!p1_vd || !ld_req);
   assign go       = go0 || go1;
+  assign go_new   = p1_new && !go0;
   assign go_way   = go0 ? p0_vw : p1_vw;
   assign go_dirty = go0 ? p0_vd : p1_vd;
   assign go_line  = go0 ? p0_line : p1_line;
   assign go_idx   = go_line[IW-1:0];
-  assign miss_event = go && (go0 || !pf_hw);        // (not those that rv64_dpf asked for)
+  assign miss_event = go && !go_new && (go0 || !pf_hw);        // (not those that rv64_dpf asked for)
 
   // ========================================================== data arrays
   logic [IW-1:0]    r_idx;
@@ -364,6 +379,25 @@ module rv64_dcache #(
       if (ld_req ? ld_way[w] : p1_h[w]) rd_way = rd_way | rw[w];
   end
   assign ld_data  = ld_byp ? fill_data : rd_way;
+  // The result: each way's aligned before the way is known
+  logic [WAYS-1:0][63:0] fw;
+  logic [63:0]           f_way_v, f_byp;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [WAYS:0][7:0]    f_m;
+  /* verilator lint_on UNUSEDSIGNAL */
+  for (genvar w = 0; w < WAYS; w++) begin : g_fmt
+    logic [63:0] dw;
+    assign dw = rl[w][ld_off];
+    rv64_ldfmt u_fmt (.funct3 (ld_f3), .lo (ld_addr[2:0]), .box (ld_box), .data (dw), .mask (8'hFF),
+                      .fdata (fw[w]), .fmask (f_m[w]));
+  end
+  rv64_ldfmt u_fmt_byp (.funct3 (ld_f3), .lo (ld_addr[2:0]), .box (ld_box), .data (fill_data), .mask (8'hFF),
+                        .fdata (f_byp), .fmask (f_m[WAYS]));
+  always_comb begin
+    f_way_v = 64'b0;
+    for (int w = 0; w < WAYS; w++) if (ld_way[w]) f_way_v = f_way_v | fw[w];
+  end
+  assign ld_val   = ld_byp ? f_byp : f_way_v;
   assign ld_wait  = ld_req && ld_miss_ok && !ld_hit && (p0_mm || go0);
   assign ld_mshr  = p0_mm ? p0_mid : free_id;
 
@@ -378,6 +412,9 @@ module rv64_dcache #(
   assign hp_done  = pf_hw;
   assign pf_done  = pf_turn && !pf_hw && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
 
+  // An atomic of a line that is there needn't wait for refills, only for the bank if a beat takes it
+  logic amo_clash;
+  assign amo_clash = fill_valid && fill_beat == sp_addr[4:3];
   assign w_st   = st_ack || amo_write;
   assign w_way  = amo_write ? amo_way : p1_h;
   assign w_idx  = p1_idx;
@@ -529,7 +566,7 @@ module rv64_dcache #(
       end
 
       // ---- a new miss
-      if (go) begin
+      if (go && !go_new) begin
         m_v[free_id]    <= 1'b1;
         m_sent[free_id] <= 1'b0;
         m_got[{free_id, 2'b00} +: 4] <= 4'b0;
@@ -541,7 +578,10 @@ module rv64_dcache #(
       case (state)
         // (a CBO needn't wait until earlier write-backs are confirmed: device
         // accesses do, and so does a miss to one of those lines)
-        S_IDLE: if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go) begin
+        S_IDLE: if (sp_soon) begin
+          sp_wrote <= 1'b0;
+          state    <= S_LOOK;
+        end else if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go) begin
           sp_wrote <= 1'b0;
           unc_sent <= 1'b0;
           f_set    <= '0;
@@ -579,10 +619,10 @@ module rv64_dcache #(
           if (sp_amo_op == AMO_LR) begin
             resv_valid <= 1'b1;
             resv_addr  <= sp_addr[31:2];
-          end else if (sp_amo_op == AMO_SC) begin
+          end else if (sp_amo_op == AMO_SC && !amo_clash) begin
             resv_valid <= 1'b0;
           end
-          state <= S_DONE;
+          if (!amo_clash) state <= S_DONE;          // (else the same again)
         end
 
         S_DONE: state <= S_IDLE;

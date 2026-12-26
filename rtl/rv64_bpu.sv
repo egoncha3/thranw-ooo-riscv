@@ -270,7 +270,8 @@ module rv64_bpu #(
 
   for (genvar x = 0; x < NE; x++) begin : g_way
     localparam int W = x % 2;
-    (* no_rw_check *) logic [BEW-1:0] btb   [BTB_SETS / HB];
+    // (block RAM: UltraRAM would take a third of a cycle longer to answer)
+    (* no_rw_check, ram_style = "block" *) logic [BEW-1:0] btb   [BTB_SETS / HB];
     (* no_rw_check *) logic [3:0]     stamp [BTB_SETS / HB];
     logic [BEW-1:0]    e;
     logic [3:0]        st;

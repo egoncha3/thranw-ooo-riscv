@@ -41,6 +41,7 @@ module rv64_icache #(
   parameter int JUMP_ENTRIES = 1024,             // jump prefetch: table entries (0: none)
   parameter int JUMP_BACK    = 4,                // ... and lines between trigger and miss (>= 2)
   parameter int FB       = 8,                    // bytes per lookup: 8 or 16
+  parameter int PAGES    = 1,                    // candidates for the page (below)
   parameter int MW       = $clog2(MSHRS)         // (derived)
 )(
   input  logic         clk,
@@ -50,6 +51,10 @@ module rv64_icache #(
   input  logic [11:0]  vidx,                   // untranslated address bits
   input  logic [31:0]  paddr,                  // physical address (tag, refill)
   /* verilator lint_on UNUSEDSIGNAL */
+  // The page once more, for the tag compare: PAGES candidates, and which of them it is (one-hot; none: no hit).
+  // Compared before that is known, so the I-TLB's match and the compare take place at the same time
+  input  logic [PAGES-1:0]    pg_sel,
+  input  logic [PAGES*20-1:0] pg_cand,
   input  logic         fetch_req,
   output logic         hit,
   output logic [8*FB-1:0] blk,                 // the aligned block that holds paddr
@@ -107,12 +112,21 @@ module rv64_icache #(
   assign f_way  = m_way[bus_rid];
   assign f_idx  = f_line[IW-1:0];
 
+  logic [PAGES-1:0][26:0] c_line;                // the line looked up, for each candidate
+  for (genvar e = 0; e < PAGES; e++) begin : g_cand
+    assign c_line[e] = {pg_cand[20*e +: 20], vidx[11:5]};
+  end
+
   for (genvar w = 0; w < WAYS; w++) begin : g_way
+    logic [PAGES-1:0] ceq;
     logic [TW-1:0]   tag [SETS];
     logic [SETS-1:0] valid;
     initial for (int i = 0; i < SETS; i++) tag[i] = '0;
     assign v[w]     = valid[idx];
-    assign h[w]     = valid[idx] && (tag[idx] == line[26:IW]);
+    for (genvar e = 0; e < PAGES; e++) begin : g_c
+      assign ceq[e] = (tag[idx] == c_line[e][26:IW]);
+    end
+    assign h[w]     = valid[idx] && (ceq & pg_sel) != '0;
     assign pf_vl[w] = valid[pf_idx];
     assign pf_h[w]  = valid[pf_idx] && (tag[pf_idx] == pf_line[26:IW]);
 
@@ -147,8 +161,12 @@ module rv64_icache #(
   logic [MSHRS-1:0] m_hit, m_early, m_same, pf_mh, pf_same;
   for (genvar g = 0; g < MSHRS; g++) begin : g_m
     logic [3:0] got;
+    logic [PAGES-1:0] ceq;
+    for (genvar e = 0; e < PAGES; e++) begin : g_c
+      assign ceq[e] = (m_line[g] == c_line[e]);
+    end
     assign got         = m_got[g];
-    assign m_hit[g]    = m_v[g] && (m_line[g] == line);
+    assign m_hit[g]    = m_v[g] && (ceq & pg_sel) != '0;
     // (beats come in order: with the odd doubleword of 16 bytes the even one is there, too)
     assign m_early[g]  = m_hit[g] && got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}];
     assign m_same[g]   = m_v[g] && (m_line[g][IW-1:0] == idx);

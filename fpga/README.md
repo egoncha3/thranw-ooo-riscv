@@ -43,7 +43,8 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | an older version | 130.3 MHz | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
-| **Out-of-order, three wide, second memory port** (commit 19a19ac) | **131.8 MHz** | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
+| **Out-of-order, cut for the clock** (commit 7285c09) | **137.0 MHz** | 150 | 101,626 | 23,615 | load data -> address -> ready bits of the issue queue, 28 levels |
+| Out-of-order, three wide, second memory port (commit 19a19ac) | 131.8 MHz | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
 | the same without the second port (commit 89e2430) | 129.9 MHz | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
 | Two wide, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
 | the same without the registers | 116.1 MHz | 130 | | | |
@@ -257,6 +258,43 @@ With the predictor of today (TAGE, big BTB) the two registers cost, first one / 
 Estimated depth now: 23 ns, against 25 in the in-order core (same RTL, same method). What is left at
 21 to 23 ns: load data -> address -> D-TLB -> AGU free or store queue; select -> register read;
 fetch PC -> I-TLB -> I$ hit; load data -> ALU -> through the register file.
+
+**From 131.8 towards 150 MHz.** Vivado's slowest 5000 paths of the three-wide core (commit 19a19ac) lay in 70 groups within 0.6 ns, so
+these cuts only help together:
+
+| Paths | Cut | Cycles |
+|---|---|---|
+| queue entry -> ready -> select -> register file -> operand | readiness, permission and the operand's bank from registers | the same |
+| load data -> alignment -> bypass -> everything | aligned before the way is known | the same |
+| store queue -> load data | compared in place, ages from the cycle before | the same |
+| load data -> address -> D-TLB -> AGU free -> queue | two places in the AGU | the same |
+| store queue -> D$ tags -> LRU, dirty bits | the next two stores in registers | the same |
+| covered by stores? -> may a refill start -> D$ | decided a cycle later if there is such a store | the same |
+| fetch PC -> I-TLB -> I$ tags -> parcel buffer | tags compared with the page of every I-TLB entry; the match only selects | the same |
+| parcel buffer -> length -> second, third instruction -> expand -> decode | length bits stored, all places expanded first | the same |
+| CLINT time -> CSR; interrupt or ROB empty -> squash | from registers | the same |
+| multiplier; BTB | registers without reset for the DSPs; block RAM, not UltraRAM | the same |
+| late load -> page-table walker | from a register | one per read of a walk |
+
+Ubuntu's user part: 41.76 -> 41.98 million cycles (+0.5%); CoreMark and the kernels the same within 0.02%. Tried and dropped: only
+the last page's translation in front of the I$ (a bubble per change of page) cost 4.6% there. For comparison, one more
+cycle of load-use for all loads would cost 1.6% on Ubuntu and 7.5% on CoreMark; one more per mispredict 1.8% on the C kernels.
+
+The longest path by Yosys for UltraScale+ (whole core with F and D; delays by a rough rule, only the ratio counts) fell from 13.9 to 11.1.
+Logic: 86,400 -> 91,000 LUTs, 22,200 -> 23,400 flip-flops.
+
+**Vivado (commit 7285c09, 150 MHz asked for): 137.0 MHz**, 101,626 LUTs, 23,615 flip-flops. Less than hoped for: 30 paths alone kept it below
+142 MHz, load data -> address -> translation -> "a load starts next" -> ready bits. Cut since then, not measured in Vivado yet:
+
+| Paths | Cut | Cycles |
+|---|---|---|
+| "a load starts next" -> ready bits | that answer in a register, the ready bits kept for both cases (`lg`) | the same |
+| AGU -> an atomic's data -> D$ data RAM | everything about a special access from registers (`sp_*`) | the same |
+| class of a queue entry -> select | one-hot | the same |
+| write beat -> device registers -> read answer -> D$ | a read waits for the whole write | not visible |
+
+What is left at the top is the execute loop itself (load data or result -> ALU -> bypass -> operand), decode, and the fetch PC
+-> predictor RAMs. Below that a stage between select and register read would come next, with a bubble per mispredict.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide

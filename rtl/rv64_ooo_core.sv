@@ -13,8 +13,9 @@
 //   and the predictor checkpoint they were dispatched with.
 // * Traps and interrupts are taken on the oldest instruction, at commit.
 // * "System" instructions (CSRs, xRET, fences, illegal ones, fetch-fault
-//   markers) are dispatched alone and execute when they are the oldest and
-//   only instruction, so the CSR file never sees speculation.
+//   markers) are dispatched alone, one at a time, and execute when they are the
+//   oldest, so the CSR file never sees speculation. Nothing is dispatched behind
+//   them until then, except behind most CSR instructions (`sy_bg`).
 // * Memory instructions issue when their address is ready. A load may run
 //   ahead of older stores with unknown addresses; if that was wrong it is
 //   fetched again when it is the oldest instruction (rv64_ooo_lsu).
@@ -157,13 +158,10 @@ module rv64_ooo_core
   logic [W-1:0]   hw_v;
   logic           head_valid;
   assign h0          = rob_head[RW-1:0];
-  assign head_valid  = hw_v[0];
   for (genvar g = 0; g < W; g++) begin : g_hw
-    logic [RW:0] at;
-    assign at      = rob_head + (RW+1)'(g);
-    assign hw[g]   = at[RW-1:0];
-    if (g == 0) begin : g_0 assign hw_v[g] = (at != rob_tail); end
-    else        begin : g_1 assign hw_v[g] = hw_v[g-1] && (at != rob_tail); end
+    assign hw[g] = h0 + RW'(g);
+    if (g == 0) begin : g_0 assign hw_v[g] = head_valid; end
+    else        begin : g_1 assign hw_v[g] = hw_v[g-1] && (rob_head + (RW+1)'(g) != rob_tail); end
   end
 
   logic [1:0]  priv, mpp, d_priv;
@@ -328,6 +326,9 @@ module rv64_ooo_core
   logic [W-1:0]       n_fp, n_fdiv, n_fsqrt, n_fdbl, n_fwe, n_frm, n_fst;
   logic [W-1:0]       d_fp, d_fdiv, d_fsqrt, d_fdbl, d_fwe, d_frm, d_fst;
   logic [W-1:0][4:0]  n_fop, d_fop;
+  /* verilator lint_off UNUSEDSIGNAL */          // (only slot 0 takes one)
+  logic [W-1:0]       n_bg, d_bg;                  // CSR instruction that others may run behind
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [W-1:0][2:0]  n_fuse;
   logic [W-1:0][31:0] n_imm32, d_imm32;
   logic [W-1:0][AW-1:0] n_ard, n_rs1, n_rs2, n_rs3, d_ard, d_rs1, d_rs2, d_rs3;      // x and f registers
@@ -335,7 +336,7 @@ module rv64_ooo_core
   logic [W-1:0][63:0] n_imm;                       // (sign-extended again on use)
   /* verilator lint_on UNUSEDSIGNAL */
 
-  localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 24 + 5 + 5 + 32 + 4 * AW;
+  localparam int DW = 64 + 64 + 32 + 16 + CK_IW + 7 + 8 + 2 + 25 + 5 + 5 + 32 + 4 * AW;
   logic [W-1:0]         q_valid, q_c, q_pt, q_pthi, q_after, q_refetch, fire, room;
   logic [W-1:0][1:0]    q_fault;
   logic [W-1:0][63:0]   q_pc, q_ptgt;
@@ -364,6 +365,9 @@ module rv64_ooo_core
     rv64_imm_gen u_imm (.inst (n_inst[g]), .fmt (fmt), .imm (n_imm[g]));
     assign n_imm32[g] = n_imm[g][31:0];
     assign n_link[g] = (wb_sel == WB_PC4);
+    // Not: what dispatch looks at (fflags, frm, fcsr; menvcfg, senvcfg), satp, and one predicted to jump
+    assign n_bg[g]   = n_csr[g] && !n_pt[g] && n_inst[g][31:22] != 10'd0 && n_inst[g][31:20] != 12'h180 &&
+                       {n_inst[g][31:30], n_inst[g][27:20]} != 10'h00A;
     assign n_fst[g]  = n_fp[g] || n_fwe[g] || n_fuse[g][1];                // illegal while FS is off
     // Register numbers: x0 where there is none, f registers from 32 on
     assign n_ard[g]  = AW'({n_fwe[g], n_inst[g][11:7]});
@@ -378,7 +382,7 @@ module rv64_ooo_core
       n_aluop[g], n_src_a[g],
       n_src_b[g], n_reg_we[g], n_mem_re[g], n_mem_we[g], n_branch[g], n_jal[g], n_jalr[g], n_muldiv[g],
       n_word[g], n_csr[g], n_ecall[g], n_ebreak[g], n_mret[g], n_sret[g], n_wfi[g], n_sfence[g], n_fencei[g],
-      n_amo[g], n_cbo[g], n_fence[g], n_ill[g], n_link[g], n_fst[g], n_frm[g],
+      n_amo[g], n_cbo[g], n_fence[g], n_ill[g], n_link[g], n_fst[g], n_frm[g], n_bg[g],
       n_fp[g], n_fdiv[g], n_fsqrt[g], n_fdbl[g], n_fwe[g],
       n_fop[g], n_imm32[g], n_ard[g], n_rs1[g], n_rs2[g], n_rs3[g]};
     assign {
@@ -387,7 +391,7 @@ module rv64_ooo_core
       d_aluop[g], d_src_a[g],
       d_src_b[g], d_reg_we[g], d_mem_re[g], d_mem_we[g], d_branch[g], d_jal[g], d_jalr[g], d_muldiv[g],
       d_word[g], d_csr[g], d_ecall[g], d_ebreak[g], d_mret[g], d_sret[g], d_wfi[g], d_sfence[g], d_fencei[g],
-      d_amo[g], d_cbo[g], d_fence[g], d_ill[g], d_link[g], d_fst[g], d_frm[g],
+      d_amo[g], d_cbo[g], d_fence[g], d_ill[g], d_link[g], d_fst[g], d_frm[g], d_bg[g],
       d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fwe[g],
       d_fop[g], d_imm32[g], d_ard[g], d_rs1[g], d_rs2[g], d_rs3[g]} = q_all[g];
   end
@@ -458,7 +462,7 @@ module rv64_ooo_core
   logic [1:0]  iq_space;
   logic [RW:0]  rob_free;
   logic [SW:0] sq_free, sq_tail;
-  logic        sy_v;                             // a system instruction is in flight
+  logic        sy_v, sy_bg;                      // a system instruction is in flight; others may go behind it
   logic        ck_free_v;
   logic [KW-1:0] ck_free;
   logic [RCK-1:0] ck_v;                          // rename checkpoints in use
@@ -487,7 +491,7 @@ module rv64_ooo_core
     if (g == 0) begin : g_first
       assign u_st[g]  = {1'b0, d_st[g]};
       assign u_cf2[g] = 1'b0;
-      assign room[g]  = q_valid[g] && !sy_v && ok;
+      assign room[g]  = q_valid[g] && (!sy_v || (sy_bg && !d_sys[g])) && ok;
     end else begin : g_next
       assign u_st[g]  = u_st[g-1] + {1'b0, d_st[g]};
       assign u_cf2[g] = d_cf[g] && (d_cf[g-1:0] != '0);
@@ -512,6 +516,7 @@ module rv64_ooo_core
   logic [W-1:0]      d_wait;
   logic [DPW-1:0]    lw_set;
   logic              rp_take;                    // the oldest instruction is such a load
+  logic              sy_chg;                     // or a CSR instruction that must not have others behind it (below)
   for (genvar g = 0; g < W; g++) begin : g_wait
     logic [DPW-1:0] ix;
     assign ix        = q_pc[g][DPW:1];
@@ -524,7 +529,7 @@ module rv64_ooo_core
     end else begin
       lw_cnt <= lw_cnt + 15'd1;
       if (lw_cnt == '1) lw_tab         <= '0;
-      if (rp_take)      lw_tab[lw_set] <= 1'b1;
+      if (rp_take || sy_chg) lw_tab[lw_set] <= 1'b1;
     end
   end
 
@@ -579,6 +584,15 @@ module rv64_ooo_core
   logic [NWK-1:0]       wk_v, wq_v;
   logic [NWK-1:0][PW-1:0]  wk_tag, wq_tag;
   logic [W-1:0]         d_r1, d_r2, d_r3;
+  // Where the register file has a source: {written in the next cycle, by which port}. The port's bank keeps it
+  // for good. By wakeup (below): load hit, [ALU 4,] special access, late load, DIV / FP divide / system, MUL / FP, ALU 1, ALU 0
+  localparam logic [3*NWK-1:0]    WB = (NWK*3)'((W == 3) ? {3'd2, 3'd4, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0}
+                                                         : {3'd0, 3'd2, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0});
+  localparam logic [NWK-1:0]      WF = NWK'((W == 3) ? 8'b1110_0111 : 8'b0110_0111);
+  localparam int NWR = 2 + W;                    // write ports of the register file
+  localparam int BKW = $clog2(NWR);
+  logic [NA+ROB-1:0][BKW-1:0] lvt;
+  logic [W-1:0][3:0]    d_b1, d_b2, d_b3;
   for (genvar g = 0; g < W; g++) begin : g_rdy
     logic [NWK-1:0] m1, m2, m3;
     logic [2:0]     dp;
@@ -592,6 +606,21 @@ module rv64_ooo_core
     assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) && !dp[0];
     assign d_r2[g] = (prdy[d_s2[g]] || m2 != '0) && !dp[1];
     assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !dp[2];
+    always_comb begin
+      d_b1[g] = 4'(lvt[d_s1[g]]);
+      d_b2[g] = 4'(lvt[d_s2[g]]);
+      d_b3[g] = 4'(lvt[d_s3[g]]);
+      for (int w = 0; w < NWK; w++) begin
+        if (wq_v[w] && wq_tag[w] == d_s1[g]) d_b1[g] = {1'b0,  WB[3*w +: 3]};
+        if (wq_v[w] && wq_tag[w] == d_s2[g]) d_b2[g] = {1'b0,  WB[3*w +: 3]};
+        if (wq_v[w] && wq_tag[w] == d_s3[g]) d_b3[g] = {1'b0,  WB[3*w +: 3]};
+      end
+      for (int w = 0; w < NWK; w++) begin
+        if (wk_v[w] && wk_tag[w] == d_s1[g]) d_b1[g] = {WF[w], WB[3*w +: 3]};
+        if (wk_v[w] && wk_tag[w] == d_s2[g]) d_b2[g] = {WF[w], WB[3*w +: 3]};
+        if (wk_v[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], WB[3*w +: 3]};
+      end
+    end
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -637,7 +666,7 @@ module rv64_ooo_core
   // Commit side
   logic [RW-1:0]    lk_rob;                      // the load in the D$ lookup
   logic [4:0]           rb_fl   [ROB];                // FP flags raised
-  logic [ROB-1:0]      rb_done, rb_we, rb_st, rb_amo, rb_sys;
+  logic [ROB-1:0]      rb_done, rb_we, rb_st, rb_amo;
   logic [ROB-1:0]      rb_fa;                       // flush after commit: wrongly predicted taken
   logic [ROB-1:0]      rb_c, rb_pthi;
   logic [ROB-1:0]      rb_fp;                       // FP arithmetic: rb_fl counts
@@ -663,8 +692,8 @@ module rv64_ooo_core
     assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];
     assign d_fpc[g]   = {d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fop[g]};
     assign d_cbop[g]  = !d_cbo[g] ? 2'b00 : {q_inst[g][21:20] != 2'd0 || cbo_inval_flush, q_inst[g][21:20] != 2'd1};
-    // {cbo, fence, amo_op, amo or fence, we, funct3, word, div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
-    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g],
+    // {cbo, fence, amo_op, amo or fence, we, funct3, word (atomics: rl), div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
+    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g] || (d_amo[g] && q_inst[g][25]),
                        d_muldiv[g] &&  q_inst[g][14], d_muldiv[g] && !q_inst[g][14], d_link[g],
                        d_jalr[g], d_jal[g], d_branch[g], q_pt[g], d_src_b[g], d_src_a[g], d_aluop[g]};
   end
@@ -739,10 +768,16 @@ module rv64_ooo_core
   logic [RW-1:0]  x0_rob, mu_rob, dv_rob, wbm_rob, ag_rob, sd_rob;
   logic        x0_mul, x0_div;
 
+  logic hv_n;                                    // something is left behind those that commit now
+  always_comb begin
+    hv_n = head_valid && !commit[0];
+    for (int k = 1; k < W; k++) if (commit[k-1] && !commit[k]) hv_n = hw_v[k];
+    if (commit[W-1]) hv_n = (rob_head + (RW+1)'(W)) != rob_tail;
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      rob_head <= '0;  rob_tail <= '0;
-      rb_done <= '0;  rb_we <= '0;  rb_st <= '0;  rb_amo <= '0;  rb_sys <= '0;  rb_fa <= '0;
+      rob_head <= '0;  rob_tail <= '0;  head_valid <= 1'b0;
+      rb_done <= '0;  rb_we <= '0;  rb_st <= '0;  rb_amo <= '0;  rb_fa <= '0;
       rb_c <= '0;  rb_pthi <= '0;  rb_rp <= '0;
       rb_fp <= '0;  pl_box <= '0;
     end else begin
@@ -765,7 +800,6 @@ module rv64_ooo_core
           rb_we[d_rob[s]]   <= d_rdwe[s];
           rb_st[d_rob[s]]   <= d_st[s] && !d_sys[s];
           rb_amo[d_rob[s]]  <= d_amo[s] || d_fence[s];
-          rb_sys[d_rob[s]]  <= d_sys[s];
           rb_fa[d_rob[s]]   <= q_pt[s] && !d_cf[s] && !d_sys[s];
           rb_c[d_rob[s]]    <= q_c[s];
           rb_pthi[d_rob[s]] <= q_pthi[s];
@@ -774,6 +808,8 @@ module rv64_ooo_core
         end
       end
       rob_head <= rob_head + (RW+1)'(ones(commit));
+      // (rob_head != rob_tail, worked out a cycle ahead: interrupts and squashes begin with it)
+      head_valid <= !flush && (hv_n || fire != '0);
       if (flush)     rob_tail <= rob_head;       // (nothing commits in the same cycle)
       else if (kill) rob_tail <= rob_head + {1'b0, kill_age} + 1'b1;
       else           rob_tail <= rob_tail + (RW+1)'(ones(fire));
@@ -787,6 +823,8 @@ module rv64_ooo_core
   logic [NIP-1:0]      i_v, i_s1_ld, i_s2_ld;
   logic [NIP-1:0][RW-1:0] i_rob;
   logic [NIP-1:0][PW-1:0] i_s1, i_s2, i_d;
+  logic [NIP-1:0][3:0]    i_b1, i_b2;            // where the register file has the source
+  logic [3:0]             i_b3, sa_b1;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [IXW-1:0]  i_ix, ag_ix, lk_ix;
   logic            iq_ag_done, iq_ag_retry, iq_lk_done, iq_lk_retry, iq_st_data, old_v;
@@ -799,7 +837,8 @@ module rv64_ooo_core
   logic [PW-1:0]      lk_tag;
   logic [63:0]     ld_val;                       // load align stage: EX bypass
 
-  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1), .W(W)) u_iq (
+  rv64_ooo_iq #(.ROB(ROB), .NA(NA), .ENTRIES(IQ), .NWK(NWK-1), .W(W),
+              .WB(WB[3*NWK-4:0]), .WF(WF[NWK-2:0]), .LB(WB[3*NWK-1 -: 3])) u_iq (
     .clk       (clk),
     .rst_n     (rst_n),
     .rob_head  (h0),
@@ -817,6 +856,9 @@ module rv64_ooo_core
     .d_r1      (d_r1),
     .d_r2      (d_r2),
     .d_r3      (d_r3),
+    .d_b1      (d_b1),
+    .d_b2      (d_b2),
+    .d_b3      (d_b3),
     .d_d       (d_new),
     .space     (iq_space),
     .wk_v      (wk_v[NWK-2:0]),                  // (all but load hits: it knows those)
@@ -835,10 +877,15 @@ module rv64_ooo_core
     .i_s2      (i_s2),
     .i_s1_ld   (i_s1_ld),
     .i_s2_ld   (i_s2_ld),
+    .i_b1      (i_b1),
+    .i_b2      (i_b2),
+    .i_b3      (i_b3),
+    .sa_b1     (sa_b1),
     .i_s3      (i_s3),
     .i_s3_ld   (i_s3_ld),
     .i_d       (i_d),
     .i_ix      (i_ix),
+    .sa_hold   (sy_rd),
     .sa_valid  (sa_v),
     .sa_rob    (sa_rob),
     .sa_s1     (sa_s1),
@@ -866,29 +913,36 @@ module rv64_ooo_core
   // Writes: port 0, port 1, loads, MUL / DIV / FP / system, port 4.
   localparam int NRC = 3 + 2 * W;                // where the commit trace begins
   localparam int NRD = NRC + W + 1 + (FPU ? 1 : 0);
-  localparam int NWR = 2 + W;
   logic [NRD-1:0][PW-1:0]  pr_ra;
+  logic [NRD-1:0][BKW:0]   pr_src;
   logic [NRD-1:0][63:0] pr_rd;
   logic [63:0]          rd_s3;
   logic [NWR-1:0]         pr_we;
   logic [NWR-1:0][PW-1:0] pr_wa;
-  logic [NWR-1:0][63:0]   pr_wd;
-  logic             sy_read;
-  logic [PW-1:0]       sy_s1;
+  logic [NWR-1:0][63:0]   pr_wd, pr_wq;          // written; the part of it that is read in the same cycle (WF)
+  logic             sy_rd;                       // the store-address port's read port is taken for
+  logic [PW-1:0]       sy_ra, sy_s1;              // a system instruction's operand (sy_ra: 0 when not)
   if (FPU) begin : g_rd3
-    assign pr_ra[NRD-1] = i_s3;
+    assign pr_ra[NRD-1]  = i_s3;
+    assign pr_src[NRD-1] = {i_b3[3], i_b3[BKW-1:0]};
     assign rd_s3        = pr_rd[NRD-1];
   end else begin : g_no_rd3
     assign rd_s3        = 64'b0;
   end
-  assign pr_ra[6:0] = {i_s2[3], i_s2[2], i_s1[2], i_s2[1], i_s1[1], i_s2[0], sy_read ? sy_s1 : i_s1[0]};
+  assign pr_ra[6:0] = {i_s2[3], i_s2[2], i_s1[2], i_s2[1], i_s1[1], i_s2[0], i_s1[0]};
+  assign pr_src[6:1] = {i_b2[3][3], i_b2[3][BKW-1:0], i_b2[2][3], i_b2[2][BKW-1:0], i_b1[2][3], i_b1[2][BKW-1:0],
+                        i_b2[1][3], i_b2[1][BKW-1:0], i_b1[1][3], i_b1[1][BKW-1:0], i_b2[0][3], i_b2[0][BKW-1:0]};
+  assign pr_src[0]   = {i_b1[0][3], i_b1[0][BKW-1:0]};
   if (W == 3) begin : g_rd4
-    assign pr_ra[8:7] = {i_s2[4], i_s1[4]};
+    assign pr_ra[8:7]  = {i_s2[4], i_s1[4]};
+    assign pr_src[8:7] = {i_b2[4][3], i_b2[4][BKW-1:0], i_b1[4][3], i_b1[4][BKW-1:0]};
   end
   assign pr_ra[NRC +: W] = c_new;
-  assign pr_ra[NRC + W]  = sa_s1;
-  rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .NW(NWR)) u_prf (
-    .clk (clk), .rst_n (rst_n), .ra (pr_ra), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd)
+  assign pr_ra[NRC + W]  = sa_s1 | sy_ra;         // (never both; p0's bank is 0)
+  assign pr_src[NRC +: W] = '0;
+  assign pr_src[NRC + W]  = {sa_b1[3], sa_b1[BKW-1:0] | lvt[sy_ra]};
+  rv64_ooo_prf #(.ROB(ROB), .NA(NA), .NR(NRD), .L0(NRC), .NL(W), .NW(NWR)) u_prf (
+    .clk (clk), .rst_n (rst_n), .ra (pr_ra), .src (pr_src), .lvt (lvt), .rd (pr_rd), .we (pr_we), .wa (pr_wa), .wd (pr_wd), .wq (pr_wq)
   );
 
   // ===========================================================================
@@ -984,18 +1038,33 @@ module rv64_ooo_core
   assign kill      = y0_v && y0_miss && !flush;
   assign kill_rob  = y0_rob;
 
-  // MUL: product at the end of EX, written in the next cycle
-  logic [63:0] mu_y, mu_q;
+  // MUL: product at the end of EX, written in the next cycle. Its registers have no reset, and the product is
+  // stored whole: so FPGAs can use those inside the DSP blocks. (As rv64_mul otherwise)
+  logic [63:0]  mu_q, mx_a, mx_b;
+  logic [1:0]   mu_op;
+  logic         mu_word;
+  /* verilator lint_off UNUSEDSIGNAL */          // (its top 2 bits are copies of the sign)
+  logic signed [129:0] mu_p;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [64:0]  mx_ax, mx_bx;
+  assign mx_ax = {(x0_f3[1:0] == 2'b01 || x0_f3[1:0] == 2'b10) && mx_a[63], mx_a};      // MULH, MULHSU
+  assign mx_bx = {(x0_f3[1:0] == 2'b01) && mx_b[63], mx_b};                             // MULH
+  assign mu_q  = mu_word ? {{32{mu_p[31]}}, mu_p[31:0]} : (mu_op == 2'b00) ? mu_p[63:0] : mu_p[127:64];
+  always_ff @(posedge clk) begin
+    mx_a    <= pr_rd[0];
+    mx_b    <= pr_rd[1];
+    mu_p    <= $signed(mx_ax) * $signed(mx_bx);
+    mu_op   <= x0_f3[1:0];
+    mu_word <= x0_word;
+  end
   logic [PW-1:0]  mu_d;
-  rv64_mul u_mul (.op (x0_f3[1:0]), .word (x0_word), .a (x0_r1), .b (x0_r2), .y (mu_y));
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      mu_v <= 1'b0;  mu_rob <= '0;  mu_d <= '0;  mu_q <= 64'b0;
+      mu_v <= 1'b0;  mu_rob <= '0;  mu_d <= '0;
     end else begin
       mu_v   <= x0_live && x0_mul;
       mu_rob <= x0_rob;
       mu_d   <= x0_d;
-      mu_q   <= mu_y;
     end
   end
 
@@ -1226,13 +1295,13 @@ module rv64_ooo_core
     .i_op2        (pr_rd[5]),
     .i_ix         (i_ix),
     .i_op1_ld     (i_s1_ld[2]),
-    .i_op2_ld     (i_s2_ld[2]),
     .i_imm        ({{32{m_im[31]}}, m_im}),
     .i_funct3     (m_ctl[21:19]),
     .i_box        (pl_box[i_rob[2]]),
     .i_we         (m_ctl[22]),
     .i_amo        (m_ctl[23]),
     .i_amo_op     (m_ctl[28:24]),
+    .i_rl         (m_ctl[18]),
     .i_cbo        (m_ctl[31:30]),
     .i_fence      (m_ctl[29]),
     .i_sq         (i_pos[SW+KW:KW]),
@@ -1369,8 +1438,31 @@ module rv64_ooo_core
   logic [63:0] sy_tval;
 
   assign sy_seq  = sy_pc + (sy_c ? 64'd2 : 64'd4);
-  // everything older has committed: nothing issues, so port 0's read port is free
-  assign sy_read = sy_v && (sy_st == Y_WAIT) && head_valid && rb_sys[h0];
+  // The operand is read as soon as it is there: a cycle after `prdy` says so the store-address port pauses.
+  // It executes when it is the oldest
+  logic          sy_got, sy_head, sy_young, sy_rdy;
+  logic [RW-1:0] sy_rob, sy_age;
+  assign sy_rdy   = sy_v && (sy_st == Y_WAIT) && !sy_got && !sy_rd && prdy[sy_s1];
+  assign sy_head  = head_valid && (sy_rob == h0);
+  assign sy_age   = sy_rob - h0;
+  assign sy_young = sy_age > kill_age;
+  // Younger instructions may be running behind it. If it changes how they are translated or whether they are
+  // legal, the cycle after it squashes them (nothing commits in that cycle), and next time it goes alone (`lw_tab`).
+  // Every CSR write has such a cycle: `irq_pending` still is what the old state allowed
+  logic       sy_chk, p3_busy;
+  logic [4:0] sy_env, sy_env_q;
+  assign sy_env = {d_priv, sum, mxr, fs_off};
+  assign sy_chg = sy_chk && (sy_env != sy_env_q);
+  // Its result needs the register-file port of MUL, DIV and FP
+  assign p3_busy = mu_v || fp_v || dv_fin || fd_fin;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      sy_chk <= 1'b0;  sy_env_q <= '0;
+    end else begin
+      sy_chk   <= sy_commit && sy_bg && csr_wr;
+      sy_env_q <= sy_env;
+    end
+  end
 
   // ---- CSR access and legality, as in the in-order core's EX
   logic [11:0] csr_addr;
@@ -1425,7 +1517,7 @@ module rv64_ooo_core
           sy_code = CAUSE_BREAKPOINT;
           sy_tval = sy_pc;
         end else begin
-          sy_commit = !sy_fencei;
+          sy_commit = !sy_fencei && !p3_busy;
         end
       end
       Y_WALK: if (iw_done) begin
@@ -1447,7 +1539,7 @@ module rv64_ooo_core
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      sy_v <= 1'b0;  sy_st <= Y_WAIT;
+      sy_v <= 1'b0;  sy_st <= Y_WAIT;  sy_bg <= 1'b0;  sy_got <= 1'b0;  sy_rd <= 1'b0;  sy_ra <= '0;  sy_rob <= '0;
       {sy_csr, sy_ecall, sy_ebreak, sy_mret, sy_sret, sy_wfi, sy_sfence, sy_fencei, sy_illegal} <= '0;
       {sy_refetch, sy_pt, sy_pthi, sy_c, sy_after, sy_rdwe} <= '0;
       sy_fault <= 2'd0;  sy_ftval <= 64'b0;  sy_raw <= 32'b0;  sy_inst <= 32'b0;  sy_pc <= 64'b0;
@@ -1455,6 +1547,11 @@ module rv64_ooo_core
     end else if (fire[0] && d_sys[0]) begin
       sy_v       <= 1'b1;
       sy_st      <= Y_WAIT;
+      sy_bg      <= d_bg[0] && !d_wait[0];
+      sy_rob     <= d_rob[0];
+      sy_got     <= d_rs1[0] == '0;              // (x0, or none)
+      sy_rd      <= 1'b0;  sy_ra <= '0;
+      sy_op      <= 64'b0;
       sy_csr     <= d_csr[0];
       sy_ecall   <= d_ecall[0];
       sy_ebreak  <= d_ebreak[0];
@@ -1478,16 +1575,23 @@ module rv64_ooo_core
       sy_s1      <= d_s1[0];
       sy_d       <= d_new[0];
       sy_ck      <= q_ck[0];
-    end else if (flush || kill || sy_commit) begin               // (it is the youngest: any kill hits it)
+    end else if (flush || (kill && sy_young) || sy_commit) begin
       sy_v  <= 1'b0;
       sy_st <= Y_WAIT;
+      sy_rd <= 1'b0;  sy_ra <= '0;
     end else if (sy_v) begin
       case (sy_st)
-        Y_WAIT: if (sy_read) begin
-          sy_op <= pr_rd[0];
-          sy_st <= Y_EXEC;
+        Y_WAIT: begin
+          sy_rd <= sy_rdy;
+          sy_ra <= sy_rdy ? sy_s1 : '0;
+          if (sy_rd) begin
+            sy_op  <= pr_rd[NRC + W];
+            sy_got <= 1'b1;
+          end
+          if (sy_head && sy_got) sy_st <= Y_EXEC;
         end
-        Y_EXEC: sy_st <= (sy_fault == 2'd3) ? Y_WALK : Y_FLUSH;   // (else it has finished)
+        Y_EXEC: if (sy_fault == 2'd3) sy_st <= Y_WALK;            // (else it has finished, or waits for the port)
+                else if (sy_fencei)   sy_st <= Y_FLUSH;
         default: ;
       endcase
     end
@@ -1496,14 +1600,15 @@ module rv64_ooo_core
   // ===========================================================================
   // Commit
   // ===========================================================================
-  logic        exc_take, trap;
+  logic        exc_take, trap, c_hold;
   logic [W-1:0] c_ok;
   logic [63:0] irq_cause, cause, tval;
-  assign irq_take = irq_pending && head_valid && !sp_lock && !fa_pend &&
+  assign c_hold   = fa_pend || sy_chk;           // the instruction before may still squash all others
+  assign irq_take = irq_pending && head_valid && !sp_lock && !c_hold &&
                     (!sy_v || sy_st == Y_WAIT);
-  assign exc_take = head_valid && ex_v && (ex_rob == h0) && rb_done[h0] && !irq_take && !fa_pend;
-  assign rp_take  = head_valid && rb_rp[h0] && !irq_take && !fa_pend;
-  assign lw_set   = hpc[DPW:1];
+  assign exc_take = head_valid && ex_v && (ex_rob == h0) && rb_done[h0] && !irq_take && !c_hold;
+  assign rp_take  = head_valid && rb_rp[h0] && !irq_take && !c_hold;
+  assign lw_set   = sy_chk ? sy_pc[DPW:1] : hpc[DPW:1];
   // Together with the oldest go those behind it, unless one of them has to be alone
   for (genvar g = 0; g < W; g++) begin : g_cok
     logic          ok;
@@ -1511,7 +1616,7 @@ module rv64_ooo_core
     assign n  = hw[g];
     assign ok = hw_v[g] && rb_done[n] && !(ex_v && ex_rob == n) && !rb_rp[n];   // (system instructions are never `rb_done`)
     if (g == 0) begin : g_0
-      assign c_ok[g]   = ok && !irq_take && !fa_pend;
+      assign c_ok[g]   = ok && !irq_take && !c_hold;
       assign commit[g] = c_ok[g] || sy_commit;
     end else begin : g_1
       assign c_ok[g]   = c_ok[g-1] && ok && !rb_fa[h0] && !rb_fa[n];
@@ -1582,13 +1687,14 @@ module rv64_ooo_core
   // Redirects and predictor
   // ===========================================================================
   logic sy_go;                                   // system instruction restarts fetch behind it
-  assign flush = trap || sy_again || fa_pend || rp_take;
+  assign flush = trap || sy_again || fa_pend || rp_take || sy_chg;
   assign sy_go = sy_commit && (sy_mret || sy_sret || sy_fencei || sy_sfence || satp_wr || sy_pt);
   assign redirect = flush || sy_go || kill;
   always_comb begin
     if (trap)          redirect_pc = trap_vec;
     else if (fa_pend)  redirect_pc = fa_pc;
     else if (sy_again) redirect_pc = sy_pc;
+    else if (sy_chg)   redirect_pc = sy_seq;     // (sy_* keep their values for a cycle)
     else if (rp_take)  redirect_pc = hpc;
     else if (sy_go)    redirect_pc = sy_mret ? mepc : sy_sret ? sepc : sy_seq;
     else               redirect_pc = y0_next;
@@ -1598,13 +1704,14 @@ module rv64_ooo_core
   assign bp_rec_apply = kill;
   always_comb begin
     if (fa_pend)            {bp_rec_after, bp_rec_ck} = {fa_after, fa_ck};
+    else if (sy_chg)        {bp_rec_after, bp_rec_ck} = {sy_after, sy_ck};
     else if (flush)         {bp_rec_after, bp_rec_ck} = hck;       // the oldest instruction
     else if (sy_go)         {bp_rec_after, bp_rec_ck} = {sy_after, sy_ck};
     else                    {bp_rec_after, bp_rec_ck} = {y0_after, y0_ck};
   end
   // Checkpoints older than the last committed instruction's are free
   assign bp_rel_valid = commit[0] || flush;
-  assign bp_rel_ck    = fa_pend ? fa_ck : hckn[CK_IW-1:0];
+  assign bp_rel_ck    = fa_pend ? fa_ck : sy_chg ? sy_ck : hckn[CK_IW-1:0];
   // Stale BTB entries
   assign bp_kill_valid = fa_pend || (sy_again && sy_refetch) || (sy_commit && sy_pt);
   assign bp_kill_pc    = fa_pend ? fa_kpc : sy_pc + (sy_pthi ? 64'd2 : 64'd0);
@@ -1620,7 +1727,9 @@ module rv64_ooo_core
                   wbm_v && wbm_d != '0, x1_v[0] && x1_d[0] != '0, x0_wr && x0_d != '0};
   assign pr_wa[3:0] = {mu_v ? mu_d : fp_v ? fp_d : dv_fin ? dv_d : fd_fin ? fd_d : sy_d, wbm_d, x1_d[0], x0_d};
   assign pr_wd[3:0] = {mu_v ? mu_q : fp_v ? fp_y : dv_fin ? dv_y : fd_fin ? fd_y : csr_rdata, wbm_data, x1_y[0], x0_link ? x0_seq : x0_y};
+  assign pr_wq[3:0] = {mu_v ? mu_q : fp_y, ld_val, x1_y[0], x0_link ? x0_seq : x0_y};
   if (W == 3) begin : g_w4
+    assign pr_wq[4] = x1_y[1];
     assign pr_we[4] = x1_v[1] && x1_d[1] != '0;
     assign pr_wa[4] = x1_d[1];
     assign pr_wd[4] = x1_y[1];
@@ -1646,6 +1755,23 @@ module rv64_ooo_core
   // ===========================================================================
   // CSR file
   // ===========================================================================
+  // An interrupt acts a cycle after it is there. What may forbid it changes with system instructions and traps
+  // only, and behind those the ROB is empty for longer than that
+  logic        irq_now;
+  logic [63:0] irq_cause_now;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      irq_pending <= 1'b0;  irq_cause <= 64'b0;
+    end else begin
+      irq_pending <= irq_now;  irq_cause <= irq_cause_now;
+    end
+  end
+  // The time, a cycle old: the CLINT may be far away
+  logic [63:0] mtime_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) mtime_q <= 64'b0;
+    else        mtime_q <= mtime;
+  end
   rv64_csr #(.MTVEC_RESET(MTVEC_RESET), .FPU(FPU)) u_csr (
     .clk             (clk),
     .rst_n           (rst_n),
@@ -1677,9 +1803,9 @@ module rv64_ooo_core
     .fp_dirty        (c_fwe),
     .frm_o           (frm),
     .fs_off          (fs_off),
-    .mtime           (mtime),
-    .irq_pending     (irq_pending),
-    .irq_cause       (irq_cause),
+    .mtime           (mtime_q),
+    .irq_pending     (irq_now),
+    .irq_cause       (irq_cause_now),
     .minstret_lo     (trap_instret),
     .priv_o          (priv),
     .mpp_o           (mpp),

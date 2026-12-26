@@ -26,7 +26,7 @@ export SIM CORE
 
 RTL = rtl/rv64_pkg.sv rtl/rv64_alu.sv rtl/rv64_regfile.sv rtl/rv64_imm_gen.sv \
       rtl/rv64_decoder.sv rtl/rv64_branch_unit.sv rtl/rv64_forward_unit.sv \
-      rtl/rv64_lsu.sv rtl/rv64_mul.sv rtl/rv64_div.sv rtl/rv64_csr.sv rtl/rv64_bpu.sv \
+      rtl/rv64_lsu.sv rtl/rv64_ldfmt.sv rtl/rv64_mul.sv rtl/rv64_div.sv rtl/rv64_csr.sv rtl/rv64_bpu.sv \
       rtl/rv64_rvc_expand.sv rtl/rv64_plru.sv rtl/rv64_icache.sv rtl/rv64_dcache.sv rtl/rv64_dpf.sv rtl/rv64_dmem.sv \
       rtl/rv64_tlb.sv rtl/rv64_itlb2.sv rtl/rv64_pte_perm.sv rtl/rv64_ptw.sv rtl/rv64_fetch.sv rtl/rv64_biu.sv \
       rtl/rv64_fpu_pkg.sv rtl/rv64_fpu_unpack.sv rtl/rv64_fpu_round.sv rtl/rv64_fpu.sv \

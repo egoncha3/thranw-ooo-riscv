@@ -837,6 +837,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
                 base = f"addi x28, x31, {rng.randrange(0, BUF_WORDS * 4, al)}"
             else:
                 base = f"li x28, {big_offset(rng, al)}\n    add x28, x28, x19"
+            m += ("", ".rl", ".aqrl", "", ".aq")[len(items) % 5]
             items.append(f"{base}\n    {m} {rd()}, {rs()}, (x28)")
         elif kind == "lrsc":
             # LR/SC pair: same address (succeeds), another address or none (fails)
@@ -1153,6 +1154,7 @@ def random_device(seed: int, length: int = 160, paged: dict | None = None) -> st
             reg = "x14"
         elif atomic and not load and rng.random() < 0.15:
             m, n = rng.choice([("amoadd.d", 8), ("amoxor.w", 4), ("amoswap.d", 8)])
+            m += ("", ".rl", "", ".aqrl", "")[len(out) % 5]
             out.append(f"    addi x12, {reg}, {off & -n}\n    {m} {r()}, {r()}, (x12)\n")
             dirty[b] = True
             return
