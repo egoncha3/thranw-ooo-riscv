@@ -82,6 +82,7 @@ module rv64_soc #(
   output logic [4:0]  retire_fflags1,
   output logic [63:0] retire_wdata1,
   output logic [31:0] retire_inst1,
+  output logic        retire_swap,        // lane 1's instruction is the older one (in-order core)
   output logic        retire_st1,
   output logic [31:0] retire_st_addr1,
   output logic [7:0]  retire_st_be1,
@@ -167,6 +168,7 @@ module rv64_soc #(
     );
     assign retire_late   = 1'b0;                 // values are known at commit
     assign retire_lid    = 2'd0;
+    assign retire_swap   = 1'b0;
     assign late_wb_valid = 1'b0;
     assign late_wb_lid   = 2'd0;
     assign late_wb_data  = 64'b0;
@@ -199,13 +201,13 @@ module rv64_soc #(
       .retire_st (retire_st), .retire_st_addr (retire_st_addr), .retire_st_be (retire_st_be),
       .retire_st_data (retire_st_data), .retire_pc1 (retire_pc1), .retire_we1 (retire_we1),
       .retire_rd1 (retire_rd1[4:0]), .retire_wdata1 (retire_wdata1),
+      .retire_inst1 (retire_inst1), .retire_swap (retire_swap),
       .trap_valid (trap_valid), .trap_cause (trap_cause), .trap_pc (trap_pc),
       .trap_instret (trap_instret), .bp_mispredict (bp_mispredict),
       .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1] || plic_m),
       .irq_external_s (plic_s),
       .mtime (mtime)
     );
-    assign retire_inst1    = 32'b0;              // lane 1 is ALU only: not traced
     assign retire_st1      = 1'b0;
     assign retire_st_addr1 = 32'b0;
     assign retire_st_be1   = 8'b0;

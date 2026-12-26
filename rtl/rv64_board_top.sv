@@ -186,7 +186,7 @@ module rv64_board_top #(
       .retire_we (), .retire_rd (), .retire_wdata (), .retire_late (), .retire_lid (),
       .retire_fp (), .retire_fid (), .fp_wb_valid (), .fp_wb_id (), .fp_wb_data (), .fp_wb_fflags (),
       .late_wb_valid (), .late_wb_lid (), .late_wb_data (), .retire_st (), .retire_st_addr (),
-      .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_we1 (), .retire_rd1 (),
+      .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_inst1 (), .retire_swap (), .retire_we1 (), .retire_rd1 (),
       .retire_wdata1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
       .irq_software (msip), .irq_timer (mtip), .irq_external (plic_m), .irq_external_s (plic_s), .mtime (mtime)
