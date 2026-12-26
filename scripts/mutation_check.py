@@ -1652,10 +1652,8 @@ MUTATIONS = {
         "rv64_core.sv",
         "assign commit0        = ex_adv && ex0_valid && !irq_take &&",
         "assign commit0        = ex_adv && ex0_valid &&"),
-    "minstret_write_drops_lane1": (
-        "rv64_csr.sv",
-        "(!inhibit_ir && instret_inc[1]) ? wdata_p1 : wdata;",
-        "wdata;"),
+    # (no bug for `instret_inc[1]` beside a write of minstret: since nothing is issued or committed together with a CSR
+    # write, that never happens. checks.sv watches it; the logic in rv64_csr.sv can go)
     "mret_keeps_mie": (
         'rv64_csr.sv',
         'st_mie  <= st_mpie;',
