@@ -1042,15 +1042,15 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
     return wrap("".join(out), rng, paged=paged)
 
 
-def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None) -> str:
-    """I-cache stress: short blocks of code at the same places of six pages (more lines per
-    set than ways), visited in random order through a list of addresses. Some run on into the
+def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None, pages: int = 6) -> str:
+    """I-cache stress: short blocks of code at the same places of `pages` pages (more
+    lines per set than ways, if there are enough), visited in random order through a list of addresses. Some run on into the
     next line, some end with the page. Now and then a block is patched, then FENCE.I."""
     rng = random.Random(seed)
     slots = {0: 16, 64: 16, 128: 16, 4096 - 64: 8, 4096 - 32: 8}     # place: instructions that fit
     step = "    ld   x12, 0(x11)\n    addi x11, x11, 8\n    jr   x12\n"      # on to the next in the list
     code, n_blk = "", 0
-    for _ in range(6):
+    for _ in range(pages):
         code += "    .balign 4096\n"
         at = 0
         for place, room in slots.items():

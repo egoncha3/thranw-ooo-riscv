@@ -49,8 +49,17 @@ proc write_reports {out period title mhz {clock ""}} {
     set text  "$title: $fmax MHz (target $mhz, slack $slack ns)
 slowest path: [get_property LOGIC_LEVELS $worst] levels of logic, [get_property STARTPOINT_PIN $worst] -> [get_property ENDPOINT_PIN $worst]"
     set f [open [file join $out size.txt]]; set size [read $f]; close $f
-    foreach what {"CLB LUTs" "CLB Registers" "Block RAM Tile" "DSPs"} {
+    foreach what {"CLB LUTs" "CLB Registers" "Block RAM Tile" "URAM" "DSPs"} {
         if {[regexp -line "^\\| $what\\*? *\\| *(\[0-9.\]+)" $size -> n]} { append text "\n$what: $n" }
+    }
+    # What the chip has. (A property that a version of Vivado doesn't know must not cost the results of an hour)
+    catch {
+        set part [get_property PART [current_design]]
+        append text "\nthe chip, $part:"
+        foreach {p what} {LUT_ELEMENTS LUTs BLOCK_RAMS "block RAMs" ULTRA_RAMS UltraRAMs DSP DSPs} {
+            if {![catch {get_property $p [get_parts $part]} n]} { append text " $n $what," }
+        }
+        set text [string trimright $text ,]
     }
     set f [open [file join $out summary.txt] w]; puts $f $text; close $f
     puts "\n$text\n(all reports: $out)"

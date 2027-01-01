@@ -8,6 +8,7 @@
 #   fpu=1|0            with F and D                                              (default 1)
 #   l2=<KiB>           second-level cache; this design needs one                 (default 512)
 #   uram=0|1           its data in UltraRAM, for l2=1024 or 2048                 (default 0)
+#   rob=32|64          instructions in flight, out of order                      (default 32)
 #   mhz=<n>            core clock                                                (default 100)
 #   effort=fast|high   high: more optimisation, 2 to 3 times as long             (default fast)
 #   jobs=<n>           CPUs                                                      (default 4)
@@ -26,7 +27,7 @@
 # boots from the SD card, before this bitstream is loaded, so those settings have no effect.
 
 if {![info exists argv]} { set argv {} }
-set opt [dict create core ooo fpu 1 l2 512 uram 0 mhz 100 effort fast jobs 4 stop bit out ""]
+set opt [dict create core ooo fpu 1 l2 512 uram 0 rob 32 mhz 100 effort fast jobs 4 stop bit out ""]
 # On Windows vivado.bat splits its arguments at "=": core=ooo arrives as two words
 foreach {k v} [split [join $argv =] =] {
     if {![dict exists $opt $k] || ($v eq "" && $k ne "out")} { error "unknown option or no value: $k=$v" }
@@ -47,7 +48,7 @@ if {$out eq ""} { set out [file join $here build ${core}_$mhz] }
 set out [file normalize $out]
 file mkdir $out
 if {[string length $out] > 90 && $::tcl_platform(platform) eq "windows"} { puts "WARNING: $out is long, Vivado may fail with paths over 260 characters. See out=" }
-puts "== $core, fpu=$fpu, l2=$l2 KiB, uram=$uram, $mhz MHz, effort $effort, into $out"
+puts "== $core, fpu=$fpu, l2=$l2 KiB, uram=$uram, rob=$rob, $mhz MHz, effort $effort, into $out"
 
 # --------------------------------------------------------------------------- project
 create_project -force rv64 [file join $out p] -part $part
@@ -114,7 +115,7 @@ set hz [get_property CONFIG.FREQ_HZ [get_bd_pins clk/clk_out1]]
 if {![string is integer -strict $hz]} { set hz [expr {round($mhz * 1000000)}] }
 puts "== core clock: $hz Hz"
 create_bd_cell -type module -reference rv64_board cpu
-set_property -dict [list CONFIG.OOO [expr {$core eq "ooo"}] CONFIG.FPU $fpu CONFIG.L2_KB $l2 CONFIG.L2_URAM $uram CONFIG.CLK_HZ $hz] [get_bd_cells cpu]
+set_property -dict [list CONFIG.OOO [expr {$core eq "ooo"}] CONFIG.FPU $fpu CONFIG.L2_KB $l2 CONFIG.L2_URAM $uram CONFIG.ROB $rob CONFIG.CLK_HZ $hz] [get_bd_cells cpu]
 net ddr4/c0_init_calib_complete cpu/mem_ok
 net cpu/irq_host ps/pl_ps_irq0
 create_bd_port -dir O -from 3 -to 0 led
@@ -176,7 +177,7 @@ run impl_1 -to_step write_bitstream
 
 # --------------------------------------------------------------------------- results
 open_run impl_1
-write_reports $out [format %.3f [expr {1e9 / $hz}]] "board $core fpu=$fpu l2=$l2 effort=$effort" $mhz [get_clocks -quiet clk_out1_*]
+write_reports $out [format %.3f [expr {1e9 / $hz}]] "board $core fpu=$fpu l2=$l2 uram=$uram rob=$rob effort=$effort" $mhz [get_clocks -quiet clk_out1_*]
 report_drc         -file [file join $out drc.txt]
 report_clock_interaction -file [file join $out clocks.txt]
 report_cdc         -file [file join $out cdc.txt]

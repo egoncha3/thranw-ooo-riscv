@@ -61,12 +61,14 @@ proc create_project {args} { set ::project [lindex $args 2]; if {[lindex $args 1
 proc add_files {args} { must_exist [lindex $args end]
     foreach f [lindex $args end] { if {[string match */rv64_board.v $f]} { set ::ours $f }; if {[string match *.xdc $f]} { set ::xdc $f }; lappend ::files $f } }
 proc update_compile_order {args} {}
+proc current_design {} { return design_1 }
 proc current_fileset {} { return sources_1 }
 proc get_files {p} { return $p }
 proc get_property {p o} {
     switch -glob $p {
         CONFIG.FREQ_HZ { return 100000000 }  PROGRESS { return [expr {[dict get $::runs $o] ? "100%" : "0%"}] }  STATUS { return "failed" }
         SLACK { return 0.250 } LOGIC_LEVELS { return 12 } DATAPATH_DELAY { return 9.5 }
+        PART { return xczu7ev-ffvc1156-2-e } LUT_ELEMENTS { return 1001 } BLOCK_RAMS { return 1002 } ULTRA_RAMS { return 1003 } DSP { return 1004 }
         STARTPOINT_PIN { return u_core/a_reg\[3\]/C } ENDPOINT_PIN { return u_core/b_reg\[4\]/D }
     }
     fail "get_property $p $o"
