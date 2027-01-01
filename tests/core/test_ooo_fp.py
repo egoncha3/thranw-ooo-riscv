@@ -20,7 +20,7 @@ import sim  # noqa: E402
 from ooo_monitor import FP_EVENTS  # noqa: E402
 from test_core import check_vs_iss, cycles_of  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not sim.OOO, reason="out-of-order core only")
+pytestmark = pytest.mark.skipif(not sim.OOO or not sim.FPU, reason="out-of-order core with F and D only")
 
 SETUP = """
     li   x7, 3
@@ -33,6 +33,32 @@ SETUP = """
     fmv.d.x f4, x29
     csrw fflags, x0
 """
+
+FS_OFF_ON = SETUP + """
+    li   x20, 6
+    li   x6, 0x6000
+    li   x10, -1
+    li   x11, 1
+1:
+""" + "".join(f"""
+    divu x13, x10, x11
+    csrrc x12, mstatus, x6             # off: what is behind it is illegal, although it has been dispatched
+    {op}
+    divu x13, x10, x11
+    csrrs x12, mstatus, x6
+    fadd.d f11, f1, f3
+    fmv.x.d x9, f11
+    add  x8, x8, x9
+""" for op in ("fadd.d f10, f1, f2", "fsd f1, 0(x31)", "fmv.x.d x9, f3", "csrr x9, fflags")) + """
+    addi x20, x20, -1
+    bnez x20, 1b
+"""
+
+
+def test_fp_switched_off_in_front():
+    seen = check_vs_iss("fp_switched_off", programs.wrap(FS_OFF_ON, fp=True), fp=True, min_traps=24, bp_check=True)["ooo_seen"]
+    assert seen["CSR write squashes what is behind it"] >= 4, dict(seen)
+
 
 # Behind a branch that waits for a divide and goes the other way half the time: work
 # that must leave nothing behind (registers, flags, the divider)

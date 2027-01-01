@@ -3,7 +3,7 @@
 import json, math, pathlib, re
 root = pathlib.Path(__file__).resolve().parents[2]
 res = json.loads((root / "build/boom/results.json").read_text()); doc = root / "docs/boom-comparison.md"
-SIMS = [("boom-medium", "BOOM medium"), ("boom-large", "BOOM large"), ("boom-mega", "BOOM mega"), ("ours_two-wide", "Ours, 2 wide"), ("ours_next-port", "Ours, 3 wide")]
+SIMS = [("boom-medium", "BOOM medium"), ("boom-large", "BOOM large"), ("boom-mega", "BOOM mega"), ("ours_inorder", "Ours, in order"), ("ours", "Ours, out of order")]
 
 
 def head(sims, first=""):
@@ -50,11 +50,12 @@ def options():
     return out + ["| tree after warm-up, cycles | " + " | ".join(f"{t(x):,}" for x in s) + " |"]
 
 
-def speed():                                           # clocks by Vivado (branch vivado-results), MHz
-    mhz = {"boom-medium": 116.2, "ours_two-wide": 132.3, "ours_next-port": 131.8}
-    out = ["| | BOOM medium, at least 116.2 MHz | Ours, 2 wide, 132.3 MHz | Ours, 3 wide, 131.8 MHz | Ours 3 wide / BOOM medium |", "|---|" + "---:|" * 4]
+def speed():                                           # clocks by Vivado (branch vivado-results), MHz: see "Clock and size" in the report
+    lo, mid, hi = 125.1, 143.4, 146.3
+    mhz = {"boom-medium": 116.2, "ours_inorder": 152.7, "ours": mid}
+    out = ["| | BOOM medium, 116.2 MHz | Ours, in order, 152.7 MHz | Ours, out of order, 143.4 MHz | Ours out of order / BOOM medium | with 125.1 to 146.3 MHz |", "|---|" + "---:|" * 5]
     def line(name, per_mhz):
-        v = [per_mhz(s) * f for s, f in mhz.items()]; out.append(f"| {name} | " + " | ".join(f"{x:.0f}" for x in v) + f" | {v[2] / v[0]:.2f} |")
+        v = [per_mhz(s) * f for s, f in mhz.items()]; out.append(f"| {name} | " + " | ".join(f"{x:.0f}" for x in v) + f" | {v[2] / v[0]:.2f} | {v[2] / v[0] * lo / mid:.2f} to {v[2] / v[0] * hi / mid:.2f} |")
     for p, n in (("coremark64", "CoreMark"), ("dhrystone", "Dhrystone, DMIPS")):
         line(n, lambda s: res[f"{s}|{p}_gc|0"]["score"])
     for p, l, n in (("bench", 0, "`bench.c`, millions of instructions per second"), ("branchbench", 0, "`branchbench.c`, the same"), ("mem", 0, "`membench.c`, the same"),

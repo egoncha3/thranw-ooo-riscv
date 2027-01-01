@@ -66,7 +66,8 @@ module rv64_axi_regs (
   logic [7:0]  r_left, r_be;
 
   assign s_arready = !r_active;
-  assign s_rvalid  = r_active && !do_write && !reg_wait;   // (do_write: port busy with a write)
+  // (the port may be busy with a write. Not `do_write`: whether data comes would be a path from the master and back)
+  assign s_rvalid  = r_active && !w_active && !reg_wait;
   assign s_rresp   = 2'b00;
   assign s_rlast   = (r_left == 8'd0);
 

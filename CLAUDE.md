@@ -24,10 +24,12 @@ CORE=ooo scripts/t.sh "wrong_path"         # the same on the OOO core
 make ; CORE=ooo make                       # full suites (first run fetches the test suites)
 python3 scripts/mutation_check.py --files rv64_ooo_lsu.sv    # injected bugs, one file
 make bench ; CORE=ooo make bench           # cycles per kernel
+CORE=inorder scripts/profile/run.sh user   # where the issue slots go on Ubuntu (25 min; also coremark, membench ...; CORE=ooo)
 make synth ; python3 fpga/synth.py --check # synthesis ; does Yosys accept it? (also --fpu)
 make linux-boot ; make ubuntu-boot         # needs `make linux` / `make ubuntu` once
 ```
 Useful variables: `CORE=ooo`, `FPU=0` (no F and D), `ROB=16|32|64`, `BP_CKPTS=`, `MUL_LATENCY=1`,
+`L2_KB=` (0), `L2_PF=` (4), `DPF=` (4; 0: no data prefetcher),
 `SIM=icarus`, `BP_CHECK=1` (OOO shadow model on every test), `OOO_PROFILE=1` (where
 dispatch slots go; `pytest -s`), `N_RANDOM= N_RANDOM_IRQ= N_RANDOM_PAGED= N_MEMORY=`,
 `RTL_DIR=`, `BUILD_DIR=`, `WAVES=1`.

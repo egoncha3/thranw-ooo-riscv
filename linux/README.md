@@ -47,6 +47,29 @@ make ubuntu-boot                  # CORE=ooo for the out-of-order core
   (floating point), `dpkg -l`, `apt --version` and `sha256sum` of `bash`: 320 million cycles on the
   in-order core.
 
+## The board, and a complete Ubuntu
+
+For the RFSoC 4x2 (`docs/board.md`): kernel with virtio devices, disks as image files, and the ARM's real program at work also in simulation.
+
+```
+linux/board.sh                                    # kernel, firmware, small BusyBox disk
+linux/board.sh ubuntu                             # and Ubuntu 24.04 with systemd: 4 GB image, no root needed
+linux/qemu.sh build/linux/board/ubuntu.img        # the same kernel and disk in QEMU (ssh: port 2222)
+linux/qemu_talk.py build/linux/board/ubuntu.img --icount 'login: ' ubuntu ...    # types by itself; counts instructions
+RAM_ADDR_WIDTH=26 linux/board_sim.sh ooo          # the board's simulator, with 512 MiB
+```
+
+- `ubuntu-disk.sh` unpacks Ubuntu's base system; its packages (systemd, udev, ssh, sudo, ...) are installed by that system itself, running in
+  QEMU. First boot: ssh key and swap file.
+- QEMU first, our core second: whatever works in QEMU and not here is our fault. One known difference: QEMU offers the kernel Sv57, our core Sv39.
+- To the login prompt Ubuntu executes about 2.5 billion instructions (counted by QEMU, `--icount`). It was 5.0 until the kernel stopped making 256
+  old-style terminals (`CONFIG_LEGACY_PTYS`), each of which systemd registered. Systemd's system call filters are about 0.3 of it, the network
+  services 0.65. The first login adds 0.2 (2.7 with those terminals): systemd starts a manager for the user.
+- Measured on the out-of-order core (RTL of commit 89e2430, board simulation, 256 KiB L2): 1.87 billion clocks to the login prompt, 19 s at 100 MHz; 3.20 billion
+  before the terminals went.
+- The simulator can save itself with the disk and go on from there (`+save=`, `+load=`, header of `board_sim.cpp`), and type a script (`+talk=`).
+- The processor has no clock that knows the date. `rv64host` puts it on the kernel's command line (`systemd.clock_usec=`).
+
 ## What runs
 
 This is the BusyBox system. Ubuntu differs in the device tree (F and D, more RAM, the disk), the
@@ -91,6 +114,27 @@ A device needs `dma-noncoherent;` in the device tree, and the CPU node `riscv,cb
 `make board-boot` boots them on the board's top (`rv64_board_top`) in simulation, on either core (`CORE=`). The ARM's
 program (`fpga/rfsoc4x2/host/rv64host.c`) is compiled into the simulator, so the files, the program and the RTL are the ones the board will get. The root is
 `/dev/vda`, a file on the ARM's side, and the simulator answers pings at 10.0.0.1. Design: `docs/board.md`.
+
+## Doom, as a measurement
+
+`linux/doom/doom.sh` builds Chocolate Doom's engine without a screen (`linux/doom/headless.c`) and a disk with it and the free data of Freedoom; engine
+and data come from Ubuntu's archive and stay in `build/doom`. Out-of-order core with 256 KiB L2 in the board simulation, `-timedemo demo1`, 320x200,
+each frame also converted to 32-bit colours:
+
+| | |
+|---|---|
+| frames 51 to 250 | 2.37 million clocks, 2.32 million instructions each, IPC 0.98 |
+| at 100 MHz | 42 frames per second (groups of 10 frames: 38 to 49) |
+| at 130 MHz | at most 55: calculated from the same clocks, but memory doesn't get faster with the clock |
+| the first 40 frames | the screen wipe; Doom's own timer paces it, so it measures nothing |
+
+The last picture is the same as in QEMU, bit for bit. Doom itself moves at 35 steps per second. Without sound, and nothing has shown the picture yet.
+
+**A picture on the real board**, the simplest way (planned, not built): reserve 1 MiB of the shared memory in the device tree and describe it as a
+`simple-framebuffer`; Linux on our core then has `/dev/fb0` (the kernel needs `CONFIG_FB_SIMPLE`), and Doom copies each frame there, 256 KB. The ARM reads
+memory through the L2 but doesn't see the L1 data cache, so the area must be mapped uncached or cleaned after each frame (Zicbom, as for the disk). On the
+ARM side a small program copies it, enlarged, to the ARM's own screen on the DisplayPort output, or sends it over the network to a browser: at 35 frames
+per second that is 9 MB/s uncompressed. The network way needs no screen driver and is the better first step. Keys go the other way through the console.
 
 ## Not there yet
 

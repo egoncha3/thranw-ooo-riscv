@@ -14,6 +14,12 @@
 // each byte wins, whatever the D$ returns for the rest. A waiting load keeps
 // the bytes it found, so later stores can't change them.
 //
+// Two SD in the same 16 bytes of offset may come at once (m1_st2), into two entries.
+//
+// Whole lines: four doublewords in ascending order that fill a line are marked
+// (sb_line), and the D$ takes the line without reading it from memory. While
+// such a run is still growing, its first store waits a few cycles for the rest.
+//
 // Atomics, uncached accesses and FENCE.I run alone: they wait in M2 until
 // the store buffer and the LMQ are empty, and hold the pipe until done. So
 // device accesses stay in program order with all earlier memory accesses.
@@ -28,6 +34,7 @@ module rv64_dmem #(
   parameter int MSHRS    = 2,
   parameter int DC_SETS  = 128,                  // D$: x DC_WAYS x 32 bytes
   parameter int DC_WAYS  = 4,
+  parameter int DPF      = 4,                    // rv64_dpf: how far ahead (0: none)
   parameter int ID_W     = 12,                   // caller's tag for late loads
   parameter int LW       = $clog2(LMQ),          // (derived)
   parameter int MW       = $clog2(MSHRS)         // (derived)
@@ -39,8 +46,13 @@ module rv64_dmem #(
   input  logic          m1_req,                  // load, store or atomic
   input  logic          m1_we,
   input  logic [31:0]   m1_addr,                 // physical
+  input  logic [15:0]   m1_pc,                   // PC[16:1], for rv64_dpf
+  input  logic          m1_ptw,                  // a page-table walk
   input  logic [63:0]   m1_wdata,                // already in byte lanes
   input  logic [7:0]    m1_be,                   // bytes accessed (loads too)
+  input  logic          m1_st2,                  // a second store behind this one, both to the cache: a doubleword ...
+  input  logic [11:3]   m1_addr2,                // ... in the same page
+  input  logic [63:0]   m1_wdata2,
   input  logic          m1_flush,                // FENCE.I
   input  logic          m1_fence,                // FENCE that later loads wait for
   input  logic          m1_nc,                   // RAM, but not through the cache
@@ -127,8 +139,15 @@ module rv64_dmem #(
   logic                      sb_push, sb_pop;
   logic [SW-1:0]             sb_tail;
   assign sb_tail = sb_head + sb_cnt[SW-1:0];
-  assign sb_full = (sb_cnt == (SW+1)'(SB_DEPTH));
+  assign sb_full = (sb_cnt == (SW+1)'(SB_DEPTH)) || (m1_st2 && sb_cnt == (SW+1)'(SB_DEPTH - 1));
   assign sb_push = m1_st && !stall;
+  // (two at once: the second goes behind the first)
+  logic                      sb_push2;
+  logic [SW-1:0]             sb_tail2;
+  logic [28:0]               addr2;
+  assign sb_push2 = sb_push && m1_st2;
+  assign sb_tail2 = sb_tail + 1'b1;
+  assign addr2    = {m1_addr[31:12], m1_addr2};
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -144,9 +163,60 @@ module rv64_dmem #(
           sb_addr[i] <= m1_addr[31:3];
           sb_data[i] <= m1_wdata;
           sb_be[i]   <= m1_be;
+        end else if (sb_push2 && sb_tail2 == SW'(i)) begin
+          sb_addr[i] <= addr2;
+          sb_data[i] <= m1_wdata2;
+          sb_be[i]   <= 8'hFF;
         end
       if (sb_pop) sb_head <= sb_head + 1'b1;
-      sb_cnt <= sb_cnt + (SW+1)'(sb_push) - (SW+1)'(sb_pop);
+      sb_cnt <= sb_cnt + (SW+1)'(sb_push) + (SW+1)'(sb_push2) - (SW+1)'(sb_pop);
+    end
+  end
+
+  // Four stores one behind the other that write a whole line, in ascending order and a doubleword each: it needn't be
+  // read (rv64_dcache). `run_n`: so many of the last stores begin such a line. While they are all there is in the buffer,
+  // the first waits for the rest, but not for long: 15 cycles, as in a copy the rest waits for loads that miss
+  logic [SB_DEPTH-1:0] sb_line, sb_skip;         // the first of the four; refill asked for already, or not needed
+  logic [1:0]          run_n;
+  logic [26:0]         last_line;                // of the youngest store
+  logic                run_on, same_line, st_full, st_soon;
+  logic [1:0]          run_1;                    // `run_n` after the first of two
+  logic                run_on2, same_line2;
+  logic [3:0]          st_late;
+  assign same_line = (m1_addr[31:5] == last_line);
+  assign run_on    = (m1_be == 8'hFF) && (m1_addr[4:3] == run_n) && (run_n == 2'd0 || same_line);
+  assign run_1     = run_on ? run_n + 2'd1 : {1'b0, (m1_be == 8'hFF) && (m1_addr[4:3] == 2'd0)};
+  assign same_line2 = (m1_addr2[11:5] == m1_addr[11:5]);
+  assign run_on2   = (addr2[1:0] == run_1) && (run_1 == 2'd0 || same_line2);
+  assign st_full   = sb_line[sb_head];
+  assign st_soon   = (run_n != 2'd0) && (sb_cnt == (SW+1)'(run_n)) && !m2_sp && (st_late != 4'd15);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      sb_line   <= '0;
+      sb_skip   <= '0;
+      run_n     <= '0;
+      last_line <= '0;
+      st_late   <= '0;
+    end else begin
+      if (sb_push) begin
+        last_line        <= m1_st2 ? addr2[28:2] : m1_addr[31:5];
+        run_n            <= !m1_st2 ? run_1 : run_on2 ? run_1 + 2'd1 : {1'b0, addr2[1:0] == 2'd0};
+        sb_line[sb_tail] <= 1'b0;
+        sb_skip[sb_tail] <= same_line;
+        if (m1_st2) begin
+          sb_line[sb_tail2] <= 1'b0;
+          sb_skip[sb_tail2] <= same_line2;
+        end
+        if (run_on && run_n == 2'd3) begin
+          sb_line[sb_tail - SW'(3)] <= 1'b1;
+          sb_skip[sb_tail - SW'(3)] <= 1'b1;
+        end
+        if (m1_st2 && run_on2 && run_1 == 2'd3) begin
+          sb_line[sb_tail2 - SW'(3)] <= 1'b1;
+          sb_skip[sb_tail2 - SW'(3)] <= 1'b1;
+        end
+      end
+      st_late <= (st_soon && !sb_pop) ? st_late + 4'd1 : (run_n != 2'd0 && !sb_pop && !sb_push) ? st_late : 4'd0;
     end
   end
 
@@ -154,7 +224,10 @@ module rv64_dmem #(
   // at least itself) need nothing more
   logic [SW:0]   pf_n;
   logic [SW-1:0] pf_ix;
-  logic          pf_done;
+  logic          pf_done, pf_v, pf_skip, pf_hold;
+  assign pf_v    = (pf_n < sb_cnt);
+  assign pf_hold = (run_n != 2'd0) && (pf_n + (SW+1)'(run_n) == sb_cnt);   // the first of a run: it may become a whole line
+  assign pf_skip = pf_v && sb_skip[pf_ix];
   logic [28:0]   hd_addr, pf_addr;
   assign pf_ix = sb_head + pf_n[SW-1:0];
   always_comb begin
@@ -167,8 +240,8 @@ module rv64_dmem #(
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)                                pf_n <= (SW+1)'(1);
-    else if (pf_done)                          pf_n <= pf_n + 1'b1;   // (never with sb_pop)
-    else if (sb_pop && pf_n != (SW+1)'(1))     pf_n <= pf_n - 1'b1;
+    else if ((pf_done || pf_skip) && !sb_pop)  pf_n <= pf_n + 1'b1;
+    else if (sb_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1)) pf_n <= pf_n - 1'b1;
   end
 
   // ============================================================= load lookup
@@ -329,13 +402,32 @@ module rv64_dmem #(
     end
   end
 
+  // ============================================================ prefetches
+  logic        hp_req, hp_done;
+  logic [26:0] hp_line;
+  if (DPF != 0) begin : g_dpf
+    rv64_dpf #(.AHEAD (DPF)) u_dpf (
+      .clk (clk), .rst_n (rst_n), .clear (sp_req), .ld_v (m1_ld && !m1_ptw), .ld_pc (m1_pc), .ld_addr (m1_addr),
+      .req (hp_req), .line (hp_line), .done (hp_done)
+    );
+  end else begin : g_no_dpf
+    assign {hp_req, hp_line} = '0;
+  end
+
   // ================================================================== D$
-  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
+  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS), .PF_FILL(1'b1)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
     .ld_req     (lk),
     .ld_addr    (lk_addr),
     .ld_miss_ok (lmq_free_v && !covered),
+    .ld_f3      (3'd3),                          // (aligned a stage later here)
+    .ld_box     (1'b0),
+    .ld_fw      (64'b0),
+    .ld_fwm     (8'b0),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .ld_val     (),
+    /* verilator lint_on PINCONNECTEMPTY */
     .ld_hit     (dc_hit),
     .ld_data    (dc_data),
     .ld_wait    (dc_wait),
@@ -344,15 +436,21 @@ module rv64_dmem #(
     .st_addr    ({hd_addr, 3'b0}),
     .st_data    (sb_data[sb_head]),
     .st_be      (sb_be[sb_head]),
+    .st_full    (st_full),
+    .st_soon    (st_soon),
     .st_ack     (sb_pop),
-    .pf_req     (pf_n < sb_cnt),
+    .pf_req     (pf_v && !pf_skip && !pf_hold),
     .pf_addr    ({pf_addr, 3'b0}),
     .pf_done    (pf_done),
+    .hp_req     (hp_req),
+    .hp_line    (hp_line),
+    .hp_done    (hp_done),
     .fill_valid (fill_valid),
     .fill_mshr  (fill_mshr),
     .fill_beat  (fill_beat),
     .fill_data  (fill_data),
     .sp_req     (sp_req),
+    .sp_soon    (1'b0),
     .sp_flush   (m2_flush),
     .sp_amo     (m2_amo),
     .sp_cbo     (m2_cbo),
