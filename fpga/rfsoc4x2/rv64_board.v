@@ -7,6 +7,7 @@ module rv64_board #(
   parameter OOO    = 1,
   parameter FPU    = 1,
   parameter L2_KB  = 512,
+  parameter L2_URAM = 0,
   parameter CLK_HZ = 100000000
 )(
   (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
@@ -115,7 +116,7 @@ module rv64_board #(
   assign M_AXI_awprot  = 3'b000;
   assign M_AXI_arprot  = 3'b000;
 
-  rv64_board_top #(.OOO (OOO), .FPU (FPU), .L2_KB (L2_KB), .CLK_HZ (CLK_HZ)) u_top (
+  rv64_board_top #(.OOO (OOO), .FPU (FPU), .L2_KB (L2_KB), .L2_URAM (L2_URAM), .CLK_HZ (CLK_HZ)) u_top (
     .clk (clk), .rst_n (rst_n), .mem_ok (mem_ok),
     .c_awaddr (S_AXI_CTL_awaddr), .c_awvalid (S_AXI_CTL_awvalid), .c_awready (S_AXI_CTL_awready), .c_wdata (S_AXI_CTL_wdata),
     .c_wstrb (S_AXI_CTL_wstrb), .c_wvalid (S_AXI_CTL_wvalid), .c_wready (S_AXI_CTL_wready), .c_bresp (S_AXI_CTL_bresp),

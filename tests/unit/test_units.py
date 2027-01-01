@@ -75,6 +75,8 @@ L2_RUNS = {                                 # (cache, memory latency: random up 
     "fast": (dict(L2_KB=1, L2_PF=0), 0, 0, ["prefetch starts", "prefetch: line already there", "prefetch dropped", "read takes over a prefetch",
                                             "miss waits: write-back queue full", "miss waits: no free MSHR", "first read of a prefetched line",
                                             "prefetch stops at the end of 4 KiB", "a second prefetch job waits"]),
+    "uram": (dict(L2_KB=1, L2_URAM=1), 15, 20, []),
+    "uram_8ways": (dict(L2_KB=4, L2_WAYS=8, L2_URAM=1), 3, 25, ["miss waits: no free MSHR", "read takes over a prefetch"]),
     "none": (dict(L2_KB=0), 6, 10, []),
 }
 
@@ -93,7 +95,8 @@ def test_l2_prefetch_less():
                  plusargs=["+mem_maxlat=0", "+mem_minlat=5"])
 
 
-def test_l2_timing():
+@pytest.mark.parametrize("uram", [0, 1])
+def test_l2_timing(uram):
     """What a hit and a miss cost."""
-    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / "l2_timing", test_filter="l2_timing|l2_write_beside_misses|l2_read_after_write|l2_device", params=(("L2_KB", 4), ("L2_PF", 0)),
+    sim.run_test("rv64_l2_tb", "tb_l2", sim.BUILD / "unit" / f"l2_timing{uram}", test_filter="l2_timing|l2_write_beside_misses|l2_read_after_write|l2_device", params=(("L2_KB", 4), ("L2_PF", 0), ("L2_URAM", uram)),
                  plusargs=["+mem_maxlat=0", "+mem_minlat=30"])

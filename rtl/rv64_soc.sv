@@ -33,6 +33,7 @@ module rv64_soc #(
   parameter int          WIDTH          = OOO ? 3 : 2,   // instructions per cycle (out-of-order: 2 or 3)
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
+  parameter bit          L2_URAM        = 1'b0,     // ... its data in UltraRAM: a hit takes a cycle longer
   parameter int          L2_PF          = 4,        // ... lines it prefetches ahead
   parameter int          IC_PF          = (L2_KB != 0) ? 1 : 2  // I$ lines prefetched ahead: fewer if a refill is quick
 )(
@@ -328,12 +329,12 @@ module rv64_soc #(
   );
 
   if (L2_KB != 0) begin : g_l2
-    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .PREFETCH (L2_PF)) u_l2 (
+    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .URAM (L2_URAM), .PREFETCH (L2_PF)) u_l2 (
       .clk (clk), .rst_n (rst_n),
       .s_awaddr (x_awaddr), .s_awlen (x_awlen), .s_awvalid (x_awvalid), .s_awready (x_awready),
       .s_wdata (x_wdata), .s_wstrb (x_wstrb), .s_wlast (x_wlast), .s_wvalid (x_wvalid), .s_wready (x_wready),
       .s_bresp (s_bresp[0]), .s_bvalid (x_bvalid), .s_bready (x_bready),
-      .s_arid (x_arid), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
+      .s_arid (x_arid), .s_arkill (1'b0), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
       .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]), .s_rlast (s_rlast[0]),
       .s_rvalid (x_rvalid), .s_rready (x_rready),
       .m_awaddr (y_awaddr), .m_awlen (y_awlen), .m_awvalid (y_awvalid), .m_awready (y_awready),

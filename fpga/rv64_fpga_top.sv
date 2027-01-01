@@ -14,7 +14,8 @@ module rv64_fpga_top #(
   parameter bit FPU       = 1'b0,                // F and D
   parameter int ROB       = 32,                  // its reorder buffer entries
   parameter int L2_KB     = 0,                   // second-level cache: only of use with a slower memory
-  parameter int L2_WAYS   = 4
+  parameter int L2_WAYS   = 4,
+  parameter bit L2_URAM   = 1'b0
 )(
   input  logic       clk,
   input  logic       rst_n,
@@ -145,12 +146,12 @@ module rv64_fpga_top #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   if (L2_KB != 0) begin : g_l2
-    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS)) u_l2 (
+    rv64_l2 #(.KB (L2_KB), .WAYS (L2_WAYS), .URAM (L2_URAM)) u_l2 (
       .clk (clk), .rst_n (rst_n_i),
       .s_awaddr (s_awaddr[0]), .s_awlen (s_awlen[0]), .s_awvalid (s_awvalid[0]), .s_awready (s_awready[0]),
       .s_wdata (s_wdata[0]), .s_wstrb (s_wstrb[0]), .s_wlast (s_wlast[0]), .s_wvalid (s_wvalid[0]), .s_wready (s_wready[0]),
       .s_bresp (s_bresp[0]), .s_bvalid (s_bvalid[0]), .s_bready (s_bready[0]),
-      .s_arid (s_arid[0]), .s_araddr (s_araddr[0]), .s_arlen (s_arlen[0]), .s_arvalid (s_arvalid[0]), .s_arready (s_arready[0]),
+      .s_arid (s_arid[0]), .s_arkill (1'b0), .s_araddr (s_araddr[0]), .s_arlen (s_arlen[0]), .s_arvalid (s_arvalid[0]), .s_arready (s_arready[0]),
       .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]), .s_rlast (s_rlast[0]),
       .s_rvalid (s_rvalid[0]), .s_rready (s_rready[0]),
       .m_awaddr (y_awaddr), .m_awlen (y_awlen), .m_awvalid (y_awvalid), .m_awready (y_awready),

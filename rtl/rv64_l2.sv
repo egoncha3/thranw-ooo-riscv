@@ -33,6 +33,12 @@
 // Can't be done now: the line is on its way in or out, no free MSHR, write-back queue full,
 // the way to replace is itself being filled, or (reads) the line is in the write queue.
 //
+// URAM: the data (not the tags) go into UltraRAM, which has eight times as much per block. It is slower, above all with
+// several blocks one behind the other, so its output goes into another register. The tags answer as before,
+// so the way is known when the data come: only the beats to the requester and to the write-back queue are a
+// cycle later, nothing else waits, and operations still follow every 4 cycles. What is being written at the same
+// address isn't read with UltraRAM either (`behind`); it can't be initialised, and need not be.
+//
 // After reset it clears its tags, one set per cycle, and accepts nothing meanwhile.
 
 module rv64_l2 #(
@@ -40,7 +46,9 @@ module rv64_l2 #(
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
   parameter int PREFETCH = 4,                    // lines ahead (0..7; 0: none)
-  parameter int PF_GOOD  = 4                     // it pays if one line in so many gets read
+  parameter int PF_GOOD  = 4,                    // it pays if one line in so many gets read
+  parameter bit URAM     = 1'b0,                 // 1: data in UltraRAM, a hit takes a cycle longer (below)
+  parameter int IDW      = 4                     // width of the slave port's read IDs
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -60,14 +68,15 @@ module rv64_l2 #(
   output logic [1:0]  s_bresp,
   output logic        s_bvalid,
   input  logic        s_bready,
-  input  logic [3:0]  s_arid,
+  input  logic [IDW-1:0] s_arid,
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [31:0] s_araddr,
   input  logic [7:0]  s_arlen,                   // 0..3
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic        s_arvalid,
   output logic        s_arready,
-  output logic [3:0]  s_rid,
+  input  logic        s_arkill,                  // the read accepted in the cycle before is void: no answer (rv64_hub; else 0)
+  output logic [IDW-1:0] s_rid,
   output logic [63:0] s_rdata,
   output logic [1:0]  s_rresp,
   output logic        s_rlast,
@@ -130,17 +139,28 @@ module rv64_l2 #(
 
   for (genvar w = 0; w < WAYS; w++) begin : g_way
     logic [TW+2:0] tags [SETS];
-    logic [63:0]   data [SETS*4];
     logic [TW+2:0] tq;
     logic [63:0]   dq;
     always_ff @(posedge clk) begin
       if (rd_first) tq <= tags[rd_idx];
       if (tw_en[w]) tags[tw_idx] <= tw_data;
     end
-    always_ff @(posedge clk) begin
-      dq <= data[{rd_idx, rd_beat}];
-      for (int b = 0; b < 8; b++)
-        if (dw_en[w] && dw_be[b]) data[dw_addr][8*b +: 8] <= dw_data[8*b +: 8];
+    if (URAM) begin : g_ultra
+      (* ram_style = "ultra" *) logic [63:0] data [SETS*4];
+      logic [63:0] d1;
+      always_ff @(posedge clk) begin
+        d1 <= data[{rd_idx, rd_beat}];
+        dq <= d1;
+        for (int b = 0; b < 8; b++)
+          if (dw_en[w] && dw_be[b]) data[dw_addr][8*b +: 8] <= dw_data[8*b +: 8];
+      end
+    end else begin : g_block
+      logic [63:0] data [SETS*4];
+      always_ff @(posedge clk) begin
+        dq <= data[{rd_idx, rd_beat}];
+        for (int b = 0; b < 8; b++)
+          if (dw_en[w] && dw_be[b]) data[dw_addr][8*b +: 8] <= dw_data[8*b +: 8];
+      end
     end
     assign tag_q[w*(TW+3) +: TW+3] = tq;
     assign data_q[w*64 +: 64]      = dq;
@@ -155,7 +175,7 @@ module rv64_l2 #(
   // ============================================================ read queue
   // [0] is the oldest. `rq_w`: tried in vain, waits for `rel`
   logic [2:0]  rq_n;
-  logic [3:0]  rq_id   [RQ];
+  logic [IDW-1:0] rq_id [RQ];
   logic [26:0] rq_line [RQ];
   logic [1:0]  rq_off  [RQ];
   logic [1:0]  rq_len  [RQ];
@@ -165,6 +185,13 @@ module rv64_l2 #(
   logic [1:0]  rq_sel, op_src;                   // chosen now; of the operation under way
   logic [2:0]  rq_at;                            // where a new one goes
   assign s_arready = !rq_n[2] && !init;
+  // Called back: taken out by an operation that does nothing. It can't have begun to do anything yet
+  logic [RQ-1:0] rq_dead, dead_now;
+  logic          op_dead, new_v;
+  logic [1:0]    new_at;                         // where the last one went
+  for (genvar g = 0; g < RQ; g++) begin : g_dead
+    assign dead_now[g] = rq_dead[g] || (s_arkill && new_v && new_at == 2'(g));
+  end
   assign rq_push   = s_arvalid && s_arready;
   assign rq_at     = rq_n - 3'(rq_pop);
 
@@ -196,7 +223,7 @@ module rv64_l2 #(
   logic [MSHRS-1:0] ms_v, ms_sent, ms_dem;       // in use; address sent; somebody waits for it
   logic [26:0]      ms_line [MSHRS];
   logic [WW-1:0]    ms_way  [MSHRS];
-  logic [3:0]       ms_id   [MSHRS];
+  logic [IDW-1:0]   ms_id   [MSHRS];
   logic [1:0]       ms_off  [MSHRS];
   logic [1:0]       ms_len  [MSHRS];
   logic [1:0]       ms_cnt  [MSHRS];             // beats written
@@ -223,7 +250,7 @@ module rv64_l2 #(
   logic [1:0]  op_kind;
   logic [26:0] op_line;
   logic [1:0]  op_off, op_len;
-  logic [3:0]  op_id;
+  logic [IDW-1:0] op_id;
   logic        can_rd, can_wr, wr_urgent, w_first;
   logic        start, behind;
   logic [1:0]  st_kind;
@@ -246,7 +273,7 @@ module rv64_l2 #(
     rq_sel = 2'd0;
     for (int i = RQ - 1; i >= 0; i--) if (rq_v[i] && !rq_w[i]) rq_sel = 2'(i);
   end
-  assign can_rd  = (rq_v & ~rq_w) != '0 && of_n < 4'd4;       // (4 + the last beat of the one before)
+  assign can_rd  = (rq_v & ~rq_w) != '0 && of_n < (URAM ? 4'd3 : 4'd4);  // (4 + the last beat of the one before; or the last two)
   assign can_wr  = wq_have != 3'd0 && !wq_wait && late != 3'd7;
   // A read that begins in the upper half of the line would be too early for a doubleword that is
   // being written just now: by the write before (its beats 2 and 3), or the last one from memory
@@ -318,7 +345,7 @@ module rv64_l2 #(
   assign hit      = hit_w != '0;                 // (also a line that is still coming)
   assign coming   = ms_same != '0;
   assign free     = !in_eq && ms_clash == '0 && !(vic_dirty && (eq_a - eq_b) == 3'd4) && (op_full || !ms_full);
-  assign take     = dec && !(op_kind == READ && in_wq);
+  assign take     = dec && !op_dead && !(op_kind == READ && in_wq);
   assign go_hit   = take && hit && !coming;
   assign go_miss  = take && !hit && free;
   assign go_join  = take && op_kind == READ && (ms_same & ~ms_dem & ~ms_begun) != '0;
@@ -352,11 +379,12 @@ module rv64_l2 #(
   assign go_read  = go_hit && op_kind == READ;
   assign go_write = (go_hit && op_kind == WRITE) || (go_miss && op_full);
   assign go_fetch = go_miss && !op_full;
-  assign retry    = dec && !(go_read || go_write || go_join || (go_miss && op_kind == READ));
+  assign retry    = dec && !op_dead && !(go_read || go_write || go_join || (go_miss && op_kind == READ));
   assign rq_pop   = dec && op_kind == READ && !retry;
 
   // ========================================== the beats of an operation (ph 1..3, 0)
-  // Beat by beat, a cycle after its address: out to the requester or the write-back queue
+  // Beat by beat, a cycle after its address (b_*): into the RAM. Out to the requester or the write-back queue
+  // in the same cycle, or a cycle later with UltraRAM (r_*)
   logic [WAYS-1:0] way_q, b_way;
   logic            b_read_q, b_evict_q, b_write_q;     // decided in ph 1, for the beats after the first
   logic            b_read, b_evict, b_write;
@@ -367,23 +395,48 @@ module rv64_l2 #(
   logic            b_last_q;                     // the fourth one comes while the next operation starts
   assign b_n     = b_last_q ? 2'd3 : ph - 2'd1;
   logic [1:0]      off_q, len_q;
-  logic [3:0]      id_q;
+  logic [IDW-1:0]  id_q;
   assign b_way   = dec ? use_w : way_q;
   assign b_read  = dec ? go_read  : b_read_q  && (b_v || b_last_q);
   assign b_evict = dec ? go_evict : b_evict_q && (b_v || b_last_q);
   assign b_write = dec ? go_write : b_write_q && (b_v || b_last_q);
   assign b_at    = off_q + b_n;
+  logic            r_read, r_evict;
+  logic [WAYS-1:0] r_way, r_vic;                 // the way read, or replaced
+  logic [1:0]      r_n, r_at, r_len;
+  logic [IDW-1:0]  r_id;
+  if (URAM) begin : g_later
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        r_read <= 1'b0;  r_evict <= 1'b0;  r_way <= '0;
+        r_n    <= '0;    r_at    <= '0;    r_len <= '0;  r_id <= '0;
+      end else begin
+        r_read <= b_read;  r_evict <= b_evict;  r_way <= b_way;
+        r_n    <= b_n;     r_at    <= b_at;     r_len <= len_q;  r_id <= id_q;
+      end
+    end
+    assign r_vic = r_way;
+  end else begin : g_now
+    assign r_read = b_read;
+    assign r_evict = b_evict;
+    assign r_way  = dec ? hit_w : way_q;         // (rather than `use_w`: less to wait for)
+    assign r_vic  = dec ? vic_w : way_q;
+    assign r_n    = b_n;
+    assign r_at   = b_at;
+    assign r_len  = len_q;
+    assign r_id   = id_q;
+  end
   always_comb begin
     b_data = '0;
     e_data = '0;
     for (int w = 0; w < WAYS; w++) begin
-      if (dec ? hit_w[w] : way_q[w]) b_data = b_data | data_q[w*64 +: 64];
-      if (dec ? vic_w[w] : way_q[w]) e_data = e_data | data_q[w*64 +: 64];
+      if (r_way[w]) b_data = b_data | data_q[w*64 +: 64];
+      if (r_vic[w]) e_data = e_data | data_q[w*64 +: 64];
     end
   end
 
   always_ff @(posedge clk) begin
-    if (b_evict) eq_data[{eq_f[1:0], b_at}] <= e_data;
+    if (r_evict) eq_data[{eq_f[1:0], r_at}] <= e_data;
   end
 
   // Writing: one register between the write queue and the RAM
@@ -419,15 +472,15 @@ module rv64_l2 #(
 
   // ================================================================ output
   // Beats of hits that find the output register taken wait in a queue
-  logic [68:0] of_data [8];
+  logic [IDW+64:0] of_data [8];
   logic [2:0]  of_rd, of_wr;
   logic        of_push, of_pop, h_v, turn;       // turn: the memory's beat goes first
-  logic [68:0] h_beat, b_beat;                   // {last, ID, data}
-  assign b_beat  = {b_n == len_q, id_q, b_data};
+  logic [IDW+64:0] h_beat, b_beat;                   // {last, ID, data}
+  assign b_beat  = {r_n == r_len, r_id, b_data};
   assign h_beat  = (of_n != 4'd0) ? of_data[of_rd] : b_beat;
   logic        b_out, h_may;                     // (h_may: before it is known whether a read hits)
-  assign h_may   = of_n != 4'd0 || (dec ? op_kind == READ : b_out);
-  assign b_out   = b_read && b_n <= len_q;
+  assign h_may   = of_n != 4'd0 || ((dec && !URAM) ? op_kind == READ : b_out);
+  assign b_out   = r_read && r_n <= r_len;
   assign h_v     = of_n != 4'd0 || b_out;
   assign o_ld    = !s_rvalid || s_rready;
   assign o_fill  = o_ld && fr_v && fr_out && !wr_v && (!h_may || turn);
@@ -502,6 +555,7 @@ module rv64_l2 #(
       t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_pf <= 1'b0;  t_tree <= '0;
       wr_v     <= 1'b0;  wr_way <= '0;  wr_addr <= '0;  wr_be <= '0;  wr_data <= '0;
       rq_n     <= '0;  rq_v <= '0;  rq_w <= '0;
+      rq_dead  <= '0;  op_dead <= 1'b0;  new_v <= 1'b0;  new_at <= '0;
       wq_aw    <= '0;  wq_w <= '0;  wq_ap <= '0;  wq_b <= '0;  wq_beat <= '0;
       wq_wait  <= 1'b0;  w_first <= 1'b0;
       eq_a     <= '0;  eq_f <= '0;  eq_aw <= '0;  eq_w <= '0;  eq_b <= '0;  eq_beat <= '0;
@@ -526,6 +580,7 @@ module rv64_l2 #(
       // --- the operation
       if (start) begin
         op_v <= 1'b1;  ph <= 2'd1;
+        op_dead <= st_kind == READ && dead_now[rq_sel];
         op_kind <= st_kind;  op_line <= st_line;  op_off <= st_off;
         op_len  <= rq_len[rq_sel];  op_id <= rq_id[rq_sel];  op_src <= rq_sel;
         line_q  <= st_line;  off_q <= st_off;  len_q <= rq_len[rq_sel];  id_q <= rq_id[rq_sel];
@@ -561,7 +616,7 @@ module rv64_l2 #(
         eq_line[eq_a[1:0]] <= {vic_tag, op_line[IW-1:0]};
         eq_a               <= eq_a + 3'd1;
       end
-      if (b_evict && b_n == 2'd3) eq_f <= eq_f + 3'd1;
+      if (r_evict && r_n == 2'd3) eq_f <= eq_f + 3'd1;
       wr_v    <= b_write;
       wr_way  <= b_way;
       wr_addr <= {line_q[IW-1:0], b_at};
@@ -580,7 +635,13 @@ module rv64_l2 #(
         rq_off[rq_at[1:0]]  <= s_araddr[4:3];
         rq_len[rq_at[1:0]]  <= s_arlen[1:0];
       end
-      rq_n <= rq_at + 3'(rq_push);
+      rq_n   <= rq_at + 3'(rq_push);
+      new_v  <= rq_push;
+      new_at <= rq_at[1:0];
+      for (int i = 0; i < RQ; i++) begin
+        if (rq_pop && 2'(i) >= op_src) rq_dead[i] <= (i < RQ - 1) && dead_now[(i + 1) % RQ];    // (free places: 0)
+        else                           rq_dead[i] <= dead_now[i];
+      end
       for (int i = 0; i < RQ; i++) begin
         rq_v[i] <= 3'(i) < rq_at + 3'(rq_push);
         if (rel) rq_w[i] <= 1'b0;

@@ -16,7 +16,7 @@ def run(script: str, *args: str, root: Path = ROOT, **env: str) -> subprocess.Co
                           env={**os.environ, **env})
 
 
-@pytest.mark.parametrize("args", [(), ("core=inorder", "mhz=50", "effort=high"), ("windows", "core=ooo", "l2=128", "jobs=2")])
+@pytest.mark.parametrize("args", [(), ("core=inorder", "mhz=50", "effort=high"), ("windows", "core=ooo", "l2=1024", "uram=1", "jobs=2")])
 def test_board_build(tmp_path, args):
     r = run("fpga/rfsoc4x2/build.tcl", *args, f"out={tmp_path}")
     assert r.returncode == 0, r.stderr
@@ -51,7 +51,7 @@ def test_stand_in_notices(tmp_path, old, new):
     assert r.returncode and "STAND-IN" in r.stderr, r.stdout
 
 
-@pytest.mark.parametrize("args", [(), ("core=inorder", "l2=256"), ("top=board", "mhz=100"), ("windows", "top=board", "core=inorder")])
+@pytest.mark.parametrize("args", [(), ("core=inorder", "l2=256"), ("top=board", "mhz=100", "l2=2048", "uram=1"), ("windows", "top=board", "core=inorder")])
 def test_timing(tmp_path, args):
     for d in ("fpga/vivado", "rtl"):
         shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("build"))

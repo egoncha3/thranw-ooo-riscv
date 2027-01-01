@@ -7,6 +7,7 @@
 #   core=inorder|ooo   which core                                  (default ooo)
 #   fpu=0|1            with F and D                                (default 1)
 #   l2=<KiB>           second-level cache                          (default 0: none)
+#   uram=0|1           its data in UltraRAM, for l2=1024 or 2048   (default 0)
 #   mhz=<n>            clock to aim for                            (default 125)
 #   part=<name>        chip (default: the RFSoC 4x2's ZU48DR; without a licence for it the
 #                      ZU7EV, which has the same kind of logic at the same speed grade and
@@ -23,7 +24,7 @@
 # Run with Vivado 2025.1 on Windows (ZU7EV): results in fpga/README.md.
 
 if {![info exists argv]} { set argv {} }
-set opt [dict create core ooo fpu 1 l2 0 mhz 125 part "" effort fast top soc]
+set opt [dict create core ooo fpu 1 l2 0 uram 0 mhz 125 part "" effort fast top soc]
 # On Windows vivado.bat splits its arguments at "=": core=ooo arrives as two words
 foreach {k v} [split [join $argv =] =] {
     if {![dict exists $opt $k] || ($v eq "" && $k ne "part")} { error "unknown option or no value: $k=$v" }
@@ -43,13 +44,13 @@ if {$part eq ""} {
 }
 
 set root [file normalize [file join [file dirname [info script]] .. ..]]
-set out  [file join $root fpga vivado build [expr {$top eq "board" ? "board_" : ""}]${core}_fpu${fpu}[expr {$l2 ? "_l2_$l2" : ""}]_${mhz}MHz_[lindex [split $part -] 0]]
+set out  [file join $root fpga vivado build [expr {$top eq "board" ? "board_" : ""}]${core}_fpu${fpu}[expr {$l2 ? "_l2_$l2" : ""}][expr {$uram ? "_uram" : ""}]_${mhz}MHz_[lindex [split $part -] 0]]
 file mkdir $out
 
 source [file join $root fpga vivado common.tcl]
 set files [rtl_files $root [expr {$top eq "board"}]]
 set module rv64_board_top
-set generics [list OOO=1'b[expr {$core eq "ooo"}] FPU=1'b$fpu L2_KB=$l2]
+set generics [list OOO=1'b[expr {$core eq "ooo"}] FPU=1'b$fpu L2_KB=$l2 L2_URAM=1'b$uram]
 if {$top eq "board"} {
     lappend generics CLK_HZ=[expr {round($mhz * 1000000)}]
 } else {

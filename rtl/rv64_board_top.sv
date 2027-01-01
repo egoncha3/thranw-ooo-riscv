@@ -18,6 +18,7 @@ module rv64_board_top #(
   parameter bit FPU    = 1'b1,
   parameter int ROB    = 32,
   parameter int L2_KB  = 512,                    // (not 0: this path needs the L2)
+  parameter bit L2_URAM = 1'b0,                  // its data in UltraRAM: for 1 MiB and more
   parameter int CLK_HZ = 100_000_000,
   parameter int RX_PACE = 12
 )(
@@ -268,12 +269,12 @@ module rv64_board_top #(
     .m_rid (s_rid[0]), .m_rvalid (x_rvalid), .m_rready (x_rready)
   );
 
-  rv64_l2 #(.KB (L2_KB)) u_l2 (
+  rv64_l2 #(.KB (L2_KB), .URAM (L2_URAM)) u_l2 (
     .clk (clk), .rst_n (mem_rst_n),
     .s_awaddr (x_awaddr), .s_awlen (x_awlen), .s_awvalid (x_awvalid), .s_awready (x_awready),
     .s_wdata (x_wdata), .s_wstrb (x_wstrb), .s_wlast (x_wlast), .s_wvalid (x_wvalid), .s_wready (x_wready),
     .s_bresp (s_bresp[0]), .s_bvalid (x_bvalid), .s_bready (x_bready),
-    .s_arid (x_arid), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
+    .s_arid (x_arid), .s_arkill (1'b0), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
     .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]), .s_rlast (s_rlast[0]),
     .s_rvalid (x_rvalid), .s_rready (x_rready),
     .m_awaddr (m_awaddr), .m_awlen (m_awlen), .m_awvalid (m_awvalid), .m_awready (m_awready),

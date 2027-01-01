@@ -78,7 +78,7 @@ lint:
 	verilator --lint-only -Wall --top-module rv64_soc $(RTL)
 	verilator --lint-only -Wall --top-module rv64_soc -GOOO=1 $(RTL)
 	verilator --lint-only -Wall --top-module rv64_soc -GL2_KB=256 $(RTL)
-	verilator --lint-only -Wall --top-module rv64_soc -GL2_KB=4 -GL2_WAYS=8 -GL2_PF=0 $(RTL)
+	verilator --lint-only -Wall --top-module rv64_soc -GL2_KB=4 -GL2_WAYS=8 -GL2_PF=0 -GL2_URAM=1 $(RTL)
 	for ooo in 0 1; do for fpu in 0 1; do \
 	    verilator --lint-only -Wall --top-module rv64_fpga_top -GOOO=$$ooo -GFPU=$$fpu $(FPGA_RTL) || exit 1; done; done
 	verilator --lint-only -Wall --top-module rv64_fpga_top -GL2_KB=256 $(FPGA_RTL)

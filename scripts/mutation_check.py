@@ -3388,9 +3388,33 @@ MUTATIONS = {
         'rv64_l2.sv',
         "(wr_v || (fr_v && fr_beat == 2'd3));",
         'wr_v;'),
+    "l2_uram_no_second_register": (
+        "rv64_l2.sv",
+        "        dq <= d1;", "        dq <= data[{rd_idx, rd_beat}];"),
+    "l2_uram_output_queue_overflows": (
+        "rv64_l2.sv",
+        "(URAM ? 4'd3 : 4'd4)", "(URAM ? 4'd4 : 4'd4)"),
+    "l2_uram_read_not_delayed": (
+        "rv64_l2.sv",
+        "r_read <= b_read;  r_evict <= b_evict;", "r_read <= b_evict_q;  r_evict <= b_evict;"),
+    "l2_uram_evicted_line_moved": (
+        "rv64_l2.sv",
+        "r_at    <= b_at; ", "r_at    <= b_at + 2'd1; "),
+    "l2_uram_length_of_the_next": (
+        "rv64_l2.sv",
+        "r_read && r_n <= r_len;", "r_read && r_n <= len_q;"),
+    "l2_uram_id_of_the_next": (
+        "rv64_l2.sv",
+        "{r_n == r_len, r_id, b_data}", "{r_n == r_len, id_q, b_data}"),
+    "l2_uram_line_complete_too_early": (
+        "rv64_l2.sv",
+        "if (r_evict && r_n == 2'd3)", "if (r_evict && r_n == (URAM ? 2'd2 : 2'd3))"),
+    "l2_uram_way_from_the_decision": (
+        "rv64_l2.sv",
+        "r_way <= b_way;", "r_way <= dec ? vic_w : way_q;"),
     "l2_read_ignores_write_queue": (
         'rv64_l2.sv',
-        'assign take     = dec && !(op_kind == READ && in_wq);',
+        'assign take     = dec && !op_dead && !(op_kind == READ && in_wq);',
         'assign take     = dec;'),
     "l2_hits_line_on_its_way": (
         'rv64_l2.sv',
@@ -3470,8 +3494,8 @@ MUTATIONS = {
         ''),
     "l2_output_queue_overflows": (
         'rv64_l2.sv',
-        "of_n < 4'd4;       // (4",
-        "of_n < 4'd7;       // (4"),
+        "of_n < (URAM ? 4'd3 : 4'd4);",
+        "of_n < 4'd7;"),
     "l2_beat_of_miss_lost": (
         'rv64_l2.sv',
         'assign fr_go     = fr_v && !wr_v && (!fr_out || o_fill);',
@@ -3482,8 +3506,8 @@ MUTATIONS = {
         'assign fr_go     = fr_v &&'),
     "l2_part_read_last_beat": (
         'rv64_l2.sv',
-        'assign b_beat  = {b_n == len_q, id_q, b_data};',
-        "assign b_beat  = {b_n == 2'd3, id_q, b_data};"),
+        'assign b_beat  = {r_n == r_len, r_id, b_data};',
+        "assign b_beat  = {r_n == 2'd3, r_id, b_data};"),
     "l2_part_read_miss_from_start": (
         'rv64_l2.sv',
         'fr_beat >= ms_off[fr_ms] && fr_rel <= ms_len[fr_ms];',

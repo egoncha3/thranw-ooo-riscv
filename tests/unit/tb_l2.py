@@ -270,13 +270,14 @@ async def l2_timing(dut):
                 return list(beats)
         raise AssertionError("hangs")
 
+    late = i(dut.L2_URAM)                      # UltraRAM: a hit comes a cycle later, a miss doesn't
     a = [0x8000_0000 + 32 * x for x in range(8)]
     cold = await run(a)
     one = await run(a[2:3])
     warm = await run(a)
     dut._log.info(f"cold {cold}, one hit {one}, eight {warm}")
-    assert one == [3, 4, 5, 6], one
-    assert warm == list(range(3, 35)), warm
+    assert one == [3 + late, 4 + late, 5 + late, 6 + late], one
+    assert warm == list(range(3 + late, 35 + late)), warm
     assert cold[0] == 30 + 7, cold
 
 
