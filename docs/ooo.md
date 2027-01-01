@@ -421,7 +421,9 @@ of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4
 | ... and the L2 prefetches 7 lines, not 4 | 34.90 | | | no |
 | ... and the I$ prefetches 2 lines, not 1 | 34.96 | | | no |
 | ROB of 64, without the larger I$ | 35.06 (-1.3%) | | | |
-| ROB64_ROWS
+| ROB of 64, with it | 34.21 (-1.6%) | | | |
+| ... and a store queue of 24 | 33.95 (-2.3%) | | | |
+| **... and a store queue of 32: `ROB=64`** | **33.79 (-2.8%)** | | | not the default: the clock must show it first |
 | a second load per cycle, D$ in two banks | *1.5% faster* | | *3.2%* | D$ and LSU change |
 | every load hit a cycle sooner | *1.1%* | | *2.2%* | no way at this clock; with base `sp`, `gp`, `tp` only: 0.2% |
 | L2 hits two cycles sooner; L2 of 2 MiB | *2.6%; 6.5%* | | 0 | |
