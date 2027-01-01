@@ -1,0 +1,28 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2025 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2025.1 (win64) Build 6140274 Thu May 22 00:12:29 MDT 2025
+| Date         : Fri Jan  1 05:07:20 2027
+| Command      : report_design_analysis -logic_level_distribution -file fpga/vivado/build/ooo_fpu1_154MHz_xczu7ev/logic_levels.txt
+| Design       : rv64_fpga_top
+| Device       : xczu7ev
+| Design State : Routed
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+Report Design Analysis
+
+Table of Contents
+-----------------
+1. Logic Level Distribution
+
+1. Logic Level Distribution
+---------------------------
+
++-----------------+-------------+---+----+----+----+-----+-----+-----+----+-----+-----+----+----+----+----+
+| End Point Clock | Requirement | 0 |  8 |  9 | 10 |  11 |  12 |  13 | 14 |  15 |  16 | 17 | 18 | 19 | 20 |
++-----------------+-------------+---+----+----+----+-----+-----+-----+----+-----+-----+----+----+----+----+
+| clk             | 6.494ns     | 8 | 16 | 14 | 51 | 143 | 191 | 126 | 63 | 116 | 160 | 49 | 37 | 10 | 16 |
++-----------------+-------------+---+----+----+----+-----+-----+-----+----+-----+-----+----+----+----+----+
+* Columns represent the logic levels per end point clock
+** Distribution is for top worst 1000 paths
+
+
