@@ -1,0 +1,6 @@
+BOOM medium xczu7ev-ffvc1156-2-e effort=fast retiming=1: 115.8 MHz (target 130, slack -0.940 ns)
+slowest path: 20 levels of logic, lsu/fired_sta_incoming_REG_reg/C -> lsu/r_xcpt_valid_reg/D
+CLB LUTs: 120195
+CLB Registers: 61974
+Block RAM Tile: 35
+DSPs: 61

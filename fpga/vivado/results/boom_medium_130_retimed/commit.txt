@@ -1,0 +1,2 @@
+branch boom-comparison, commit 5988dc141860d821b6fad43624bd24ac12689266
+size=medium mhz=130 retiming=1, Vivado 2025.1, effort=fast. Retiming was on, but Vivado moved no registers. The session was interrupted during placement: optimisation, placement and routing were run again from the finished synthesis (synth.dcp) with the same settings.
