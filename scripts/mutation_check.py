@@ -2939,7 +2939,7 @@ MUTATIONS = {
         "assign st_hit   = st_req && !pf_turn &&", "assign st_hit   = st_req &&"),
     "dcache_no_refill_for_later_stores": (
         "rv64_dcache.sv",
-        "&& !fill_valid && pf_req) || hp_go;", "&& 1'b0) || hp_go;"),
+        "&& !(PF_FILL ? p1_fill : fill_valid) && pf_req) || hp_go;", "&& 1'b0) || hp_go;"),
     "sb_later_stores_lost_track_of": (
         'rv64_dmem.sv',
         "    else if (sb_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1)) pf_n <= pf_n - 1'b1;\n",
@@ -4168,14 +4168,26 @@ MUTATIONS = {
         'rv64_dmem.sv',
         "          sb_line[sb_tail2] <= 1'b0;\n",
         ''),
+    "line_waits_too_short": (
+        'rv64_dmem.sv',
+        "(st_late != 4'd15);",
+        "(st_late != 4'd7);"),
+    "later_refill_waits_for_any_beat": (
+        'rv64_dmem.sv',
+        ".PF_FILL(1'b1)",
+        ".PF_FILL(1'b0)"),
+    "later_refill_beside_own_beat": (
+        'rv64_dcache.sv',
+        "p1_fill = fill_valid && (fill_mshr == MW'(i));",
+        "p1_fill = 1'b0;"),
     "line_never_waits": (
         'rv64_dmem.sv',
-        "&& !m2_sp && (st_late != 3'd7);",
+        "&& !m2_sp && (st_late != 4'd15);",
         "&& 1'b0;"),
     "line_waits_for_ever": (
         'rv64_dmem.sv',
-        "&& !m2_sp && (st_late != 3'd7);",
-        "&& (st_late <= 3'd7);"),
+        "&& !m2_sp && (st_late != 4'd15);",
+        "&& (st_late <= 4'd15);"),
     "line_never_found": (
         'rv64_dmem.sv',
         "        if (run_on && run_n == 2'd3) begin\n",
@@ -4247,7 +4259,7 @@ def tests_for(name: str) -> list[str]:
     if name.startswith("itlb2_"):
         first = ("test_unit[rv64_itlb2]", "test_itlb_second", "timing_fetch_walk", "test_paged[")
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "tests/core/" in t]
-    if name.startswith(("lane1_", "sd2_", "line_", "sb_two", "sb_second", "pair_")):
+    if name.startswith(("lane1_", "sd2_", "line_", "later_", "sb_two", "sb_second", "pair_")):
         return sorted(TESTS, key=lambda t: not any(p in t for p in ("test_inorder", "test_predictor_checkpoints")))
     if name.startswith("dpf_"):        # (mostly only a matter of cycles)
         first = ("test_unit[rv64_dpf]", "prefetch_doesnt", "loads_in_steps", "prefetch_corner")

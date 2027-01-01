@@ -175,21 +175,21 @@ module rv64_dmem #(
 
   // Four stores one behind the other that write a whole line, in ascending order and a doubleword each: it needn't be
   // read (rv64_dcache). `run_n`: so many of the last stores begin such a line. While they are all there is in the buffer,
-  // the first waits for the rest, but not for long
+  // the first waits for the rest, but not for long: 15 cycles, as in a copy the rest waits for loads that miss
   logic [SB_DEPTH-1:0] sb_line, sb_skip;         // the first of the four; refill asked for already, or not needed
   logic [1:0]          run_n;
   logic [26:0]         last_line;                // of the youngest store
   logic                run_on, same_line, st_full, st_soon;
   logic [1:0]          run_1;                    // `run_n` after the first of two
   logic                run_on2, same_line2;
-  logic [2:0]          st_late;
+  logic [3:0]          st_late;
   assign same_line = (m1_addr[31:5] == last_line);
   assign run_on    = (m1_be == 8'hFF) && (m1_addr[4:3] == run_n) && (run_n == 2'd0 || same_line);
   assign run_1     = run_on ? run_n + 2'd1 : {1'b0, (m1_be == 8'hFF) && (m1_addr[4:3] == 2'd0)};
   assign same_line2 = (m1_addr2[11:5] == m1_addr[11:5]);
   assign run_on2   = (addr2[1:0] == run_1) && (run_1 == 2'd0 || same_line2);
   assign st_full   = sb_line[sb_head];
-  assign st_soon   = (run_n != 2'd0) && (sb_cnt == (SW+1)'(run_n)) && !m2_sp && (st_late != 3'd7);
+  assign st_soon   = (run_n != 2'd0) && (sb_cnt == (SW+1)'(run_n)) && !m2_sp && (st_late != 4'd15);
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       sb_line   <= '0;
@@ -216,7 +216,7 @@ module rv64_dmem #(
           sb_skip[sb_tail2 - SW'(3)] <= 1'b1;
         end
       end
-      st_late <= (st_soon && !sb_pop) ? st_late + 3'd1 : (run_n != 2'd0 && !sb_pop && !sb_push) ? st_late : 3'd0;
+      st_late <= (st_soon && !sb_pop) ? st_late + 4'd1 : (run_n != 2'd0 && !sb_pop && !sb_push) ? st_late : 4'd0;
     end
   end
 
@@ -415,7 +415,7 @@ module rv64_dmem #(
   end
 
   // ================================================================== D$
-  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
+  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS), .PF_FILL(1'b1)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
     .ld_req     (lk),

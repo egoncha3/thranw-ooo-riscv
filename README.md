@@ -283,24 +283,26 @@ that are overwritten completely were read all the same:
 
 | Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| triad | 17811 | 19241 | 24207 | 24160 |
-| copy | 11922 | 11635 | 11401 | 16265 |
+| triad | 16762 | 19241 | 24207 | 24160 |
+| copy | 8838 | 11635 | 11401 | 16265 |
 | stride | 24023 | 24292 | 19074 | 19071 |
 | chase | 35231 | 35231 | 36127 | 36125 |
 | update | 41172 | 42197 | 14332 | 14391 |
 | histogram | 16287 | 18337 | 23815 | 23833 |
-| scatter | 27504 | 26316 | 26947 | 26958 |
+| scatter | 25622 | 26316 | 26947 | 26958 |
 
 With 256 KiB of second-level cache, which holds all their data (so this shows what a hit is worth, not what a program gains):
 
 | | triad | copy | stride | chase | update | histogram | scatter |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| In-order | 12570 | 8336 | 8837 | 9829 | 16960 | 14714 | 17479 |
+| In-order | 12571 | 8323 | 8837 | 9829 | 16960 | 14714 | 17156 |
 | In-order, before | 14623 | 8327 | 9006 | 9829 | 17985 | 16764 | 17507 |
 | Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
-The kernels start with a clean D$. In order, `scatter` got 4.5% and `copy` 2.5% slower with the changes of the second lane and the
-whole lines; the whole program, which also fills the arrays, takes 21% fewer cycles. `triad` got 4% slower out of order: early refills for its stores
+The kernels start with a clean D$. In order, `copy` and `scatter` had first become 2.5% and 4.5%
+slower with the second lane. In `copy` the stores waited at most 7 cycles for the rest of their line, which itself waited for loads from
+memory, and then read the line after all: 15 now. In `scatter` no refill for a later store could start while data of any line came in: now
+only the oldest store's own line holds it back. `triad` got 4% slower out of order: early refills for its stores
 take MSHRs that its loads could use. Three instructions per cycle bring nothing here; the store queue of 16
 entries helps `copy`, and the whole program (which also fills the arrays): 577,000 -> 416,000 cycles.
 
@@ -531,7 +533,7 @@ the cache itself.
   other cycle and starts their refills.
 - **Whole lines:** four SD in ascending order that fill a line (page copies, `memset`) are marked as one, and the line isn't
   read from memory: a miss only takes a place in the cache. While a run of them is still growing at the head of the buffer, its
-  first store waits up to 7 cycles for the rest (not if a load, atomic or walk needs the buffer empty).
+  first store waits up to 15 cycles for the rest (not if a load, atomic or walk needs the buffer empty).
 - **Loads** look up D$ and store buffer in M1.
   - *hit:* data in M2, as before
   - *miss:* the load leaves the pipe and waits in a 4-entry **load-miss

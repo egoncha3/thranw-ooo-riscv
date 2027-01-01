@@ -92,6 +92,44 @@ def test_timing_whole_lines():
     assert whole < 8 and single < 9 and part > 1.3 * whole, (whole, single, part)
 
 
+def test_timing_copy():
+    """A copy from memory: the stores wait for the rest of their line even if that waits for a load that misses, so no line of
+    the copy is read. Scattered stores and loads: the next refill starts while another one's data comes in."""
+    copy = """
+        mv   x5, x19
+        li   x7, 16384
+        add  x7, x7, x5
+        li   x6, 256
+1:      ld   x8, 0(x5)
+        addi x5, x5, 8
+        sd   x8, 0(x7)
+        addi x7, x7, 8
+        addi x6, x6, -1
+        bnez x6, 1b
+"""
+    res = check_vs_iss("io_copy", programs.wrap(_ALIGNED + timed(copy, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30, mem_check=True)
+    lines, cycles = res["mem_seen"][NEW], res["signature"][SIG_X24]
+    scatter = """
+        mv   x5, x19
+        li   x6, 400
+        li   x7, 0
+        mv   x10, x19
+1:      addi x7, x7, 1056            # the 33rd line from here
+        slli x8, x7, 49
+        srli x8, x8, 49              # (32 KiB)
+        add  x8, x8, x5
+        sw   x6, 0(x8)
+        lw   x9, 0(x10)              # (loads whose lines come in between)
+        addi x10, x10, 8
+        addi x6, x6, -1
+        bnez x6, 1b
+"""
+    res = check_vs_iss("io_scatter", programs.wrap(_ALIGNED + timed(scatter, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30, mem_check=True)
+    overlap, scattered = res["mem_seen"]["refill for a later store, while another line comes in"], res["signature"][SIG_X24]
+    print("copy:", lines, "lines not read,", cycles, "cycles; scattered stores:", overlap, "refills beside another,", scattered, "cycles")
+    assert lines >= 60 and overlap >= 20, (lines, cycles, overlap, scattered)
+
+
 # ------------------------------------------------ the second lane
 def test_timing_pairs():
     """What issues together: any two of ALU work, a load or store, a branch or jump, but one of each unit only."""
