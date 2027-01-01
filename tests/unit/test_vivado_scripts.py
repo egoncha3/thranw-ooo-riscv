@@ -62,6 +62,24 @@ def test_timing(tmp_path, args):
     assert len(list(tmp_path.glob("fpga/vivado/build/*/summary.txt"))) == 1
 
 
+@pytest.mark.parametrize("args,folder,directive", [
+    (("mhz=150",), "ooo_fpu1_150MHz_xczu7ev", "Default"), (("mhz=150", "effort=high"), "ooo_fpu1_150MHz_xczu7ev", "ExtraNetDelay_high"),
+    (("mhz=140", "top=board", "place=AltSpreadLogic_high"), "board_ooo_fpu1_l2_512_140MHz_xczu7ev_AltSpreadLogic_high", "AltSpreadLogic_high"),
+    (("windows", "mhz=150", "effort=high", "place=Explore"), "ooo_fpu1_150MHz_xczu7ev_Explore", "Explore")])
+def test_timing_place(tmp_path, args, folder, directive):
+    """place= replaces effort's directive and names the folder; without it both are as they always were."""
+    for d in ("fpga/vivado", "rtl"):
+        shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("build"))
+    for f in ("synth.py", "rv64_axi_bram.sv", "rv64_fpga_top.sv"):
+        shutil.copy(ROOT / "fpga" / f, tmp_path / "fpga")
+    r = run("fpga/vivado/timing.tcl", *args, root=tmp_path, NO_ZU48DR="1")
+    assert r.returncode == 0, r.stderr
+    assert [p.name for p in tmp_path.glob("fpga/vivado/build/*")] == [folder]
+    assert f"place_design {directive}\n" in r.stdout
+    assert ("place=" in (tmp_path / "fpga/vivado/build" / folder / "summary.txt").read_text()) == any("place=" in a for a in args)
+    assert "not a directive" in run("fpga/vivado/timing.tcl", "place=Explor", root=tmp_path, NO_ZU48DR="1").stderr
+
+
 def test_addresses_agree():
     """The script, the ARM's program and the design note name the same addresses."""
     tcl = (ROOT / "fpga/rfsoc4x2/build.tcl").read_text()
