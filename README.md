@@ -23,7 +23,7 @@ Both have:
   ([linux/README.md](linux/README.md))
 - a TAGE branch predictor (five tagged tables, up to 200 bits of path history) with an
   8192-entry block-based BTB, a history-indexed table for indirect jumps, and a return stack
-- 16 KiB, 4-way I- and D-caches (out of order, an I$ of 32 KiB and 8 ways is there, but switched off: `OOO_IC_KB` in `rv64_pkg.sv`) with 64-bit datapaths; the I$ prefetches the next
+- 16 KiB, 4-way I- and D-caches (out of order: an I$ of 32 KiB, 8-way) with 64-bit datapaths; the I$ prefetches the next
   line or two and the targets of jumps, the D$ is non-blocking and has a stride prefetcher
 - optional second-level cache in block RAM, in front of the memory (`L2_KB`, 0 = none; 512 KiB
   recommended): devices see it too, so software doesn't have to know about it
@@ -281,7 +281,7 @@ rows below the second one are hacks for simulation only, with 16 KiB unless it s
 
 With the changes for the clock merged afterwards: 35.50 -> 34.62, -2.5% again. Path estimates (Yosys, `rv64_fetch` alone, two builds)
 show no clear loss: longest path 20.4 / 21.6 -> 19.6 / 21.6 ns, longest one starting in a register 17.8 / 18.0 -> 19.0 / 18.4 (noise 3 to 7%).
-Not checked in Vivado yet, so it is switched off for now (`OOO_IC_KB` in `rtl/rv64_pkg.sv` is the only switch).
+In Vivado it costs no clock that can be seen (`fpga/README.md`), so it is the default; `OOO_IC_KB` in `rtl/rv64_pkg.sv` is the only switch.
 
 Waiting for the I$ still costs 6.0% of the commit slots in the programs (6.5% before): twice the size removes only a part, so most of
 what is left are lines not used for long, or never before.
@@ -304,24 +304,26 @@ that are overwritten completely were read all the same:
 
 | Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| triad | 17811 | 19241 | 24207 | 24160 |
-| copy | 11922 | 11635 | 11401 | 16265 |
+| triad | 16762 | 19241 | 24207 | 24160 |
+| copy | 8838 | 11635 | 11401 | 16265 |
 | stride | 24023 | 24292 | 19074 | 19071 |
 | chase | 35231 | 35231 | 36127 | 36125 |
 | update | 41172 | 42197 | 14332 | 14391 |
 | histogram | 16287 | 18337 | 23815 | 23833 |
-| scatter | 27504 | 26316 | 26947 | 26958 |
+| scatter | 25622 | 26316 | 26947 | 26958 |
 
 With 256 KiB of second-level cache, which holds all their data (so this shows what a hit is worth, not what a program gains):
 
 | | triad | copy | stride | chase | update | histogram | scatter |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| In-order | 12570 | 8336 | 8837 | 9829 | 16960 | 14714 | 17479 |
+| In-order | 12571 | 8323 | 8837 | 9829 | 16960 | 14714 | 17156 |
 | In-order, before | 14623 | 8327 | 9006 | 9829 | 17985 | 16764 | 17507 |
 | Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
-The kernels start with a clean D$. In order, `scatter` got 4.5% and `copy` 2.5% slower with the changes of the second lane and the
-whole lines; the whole program, which also fills the arrays, takes 21% fewer cycles. `triad` got 4% slower out of order: early refills for its stores
+The kernels start with a clean D$. In order, `copy` and `scatter` had first become 2.5% and 4.5%
+slower with the second lane. In `copy` the stores waited at most 7 cycles for the rest of their line, which itself waited for loads from
+memory, and then read the line after all: 15 now. In `scatter` no refill for a later store could start while data of any line came in: now
+only the oldest store's own line holds it back. `triad` got 4% slower out of order: early refills for its stores
 take MSHRs that its loads could use. Three instructions per cycle bring nothing here; the store queue of 16
 entries helps `copy`, and the whole program (which also fills the arrays): 577,000 -> 416,000 cycles.
 
@@ -552,7 +554,7 @@ the cache itself.
   other cycle and starts their refills.
 - **Whole lines:** four SD in ascending order that fill a line (page copies, `memset`) are marked as one, and the line isn't
   read from memory: a miss only takes a place in the cache. While a run of them is still growing at the head of the buffer, its
-  first store waits up to 7 cycles for the rest (not if a load, atomic or walk needs the buffer empty).
+  first store waits up to 15 cycles for the rest (not if a load, atomic or walk needs the buffer empty).
 - **Loads** look up D$ and store buffer in M1.
   - *hit:* data in M2, as before
   - *miss:* the load leaves the pipe and waits in a 4-entry **load-miss
@@ -603,7 +605,7 @@ the cache itself.
   software has just dropped must not come back because of an earlier load.
 
 ### I-cache, bus
-- **I$:** 16 KiB, 4-way (out of order also 32 KiB, 8-way: `OOO_IC_KB`), 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
+- **I$:** 16 KiB, 4-way (out of order 32 KiB, 8-way: `OOO_IC_KB` in `rv64_pkg.sv`), 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
   fetch block per row). Up to 4 refills in flight. They write beats as they arrive,
   and each can be fetched from the next cycle on; the line they replace stays usable
   until the first beat.
@@ -615,7 +617,7 @@ the cache itself.
   missed which line was fetched four lines earlier. When that one comes by again, the line that
   missed is fetched ahead. It knows nothing of jumps; it learns the order of the lines.
 - **Size:** both caches are looked up with untranslated address bits, so a way is at most
-  a page (4 KiB). More than 16 KiB takes more ways: the out-of-order core's I$ can have 8 (`IC_KB=32`).
+  a page (4 KiB). More than 16 KiB takes more ways: the out-of-order core's I$ has 8 (`IC_KB=32`).
 - **BIU:** one AXI4 master port with independent reads and writes:
   - reads: AXI IDs 0-3 are the D$'s misses, 8-11 the I$'s, 15 uncached. All can
     be in flight together and their data may interleave.
@@ -961,7 +963,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 1110 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 1113 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

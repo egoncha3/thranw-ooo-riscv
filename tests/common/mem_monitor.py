@@ -15,6 +15,7 @@ async def monitor(dut, seen: Counter) -> None:
     def i(h):
         return int(h.value)
 
+    own = filling = 0                                          # a refill beat came in, a cycle ago
     while True:
         await RisingEdge(dut.clk)
         await ReadOnly()
@@ -34,6 +35,10 @@ async def monitor(dut, seen: Counter) -> None:
         seen["store waits for the bank"] += i(c.st_hit) and i(c.st_clash)
         seen["two misses in flight"] += bin(i(c.m_v)).count("1") >= 2
         seen["refill for a later store"] += i(c.pf_turn) and i(c.go1)
+        seen["refill for a later store, while another line comes in"] += i(c.pf_turn) and i(c.go1) and not i(c.pf_hw) and filling
+        assert not (i(c.pf_turn) and not i(c.pf_hw) and own), "a later store is looked up as the oldest one's data comes in"
+        filling = i(c.fill_valid)
+        own = filling and i(c.p1_mm) and i(c.f_line) == i(c.p1_line)
         seen["later store's line already there or on its way"] += i(c.pf_done) and not i(c.go1)
         seen["store starts a miss"] += i(c.go1) and i(c.state) == 0
         seen["atomic starts a miss"] += i(c.go1) and i(c.state) != 0
@@ -62,7 +67,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["line that isn't read, no free MSHR"] += new and not i(c.free_v)
         seen["line that isn't read replaces a dirty one"] += new and i(c.go_dirty)
         seen["store waits for the rest of its line"] += i(m.st_soon)
-        seen["store has waited long enough for the rest of its line"] += i(m.sb_cnt) and not i(m.sb_pop) and i(m.st_late) == 7 and i(m.run_n) and i(m.sb_cnt) == i(m.run_n)
+        seen["store has waited long enough for the rest of its line"] += i(m.sb_cnt) and not i(m.sb_pop) and i(m.st_late) == 15 and i(m.run_n) and i(m.sb_cnt) == i(m.run_n)
         seen["store in a line that needn't be asked for again"] += i(m.pf_skip)
         if new:                                   # four stores at the head, in ascending order, and nothing else fills a line
             head, depth = i(m.sb_head), len(m.sb_line)

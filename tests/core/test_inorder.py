@@ -22,11 +22,29 @@ NEW, WAITS, GIVES_UP = "line that isn't read", "store waits for the rest of its 
 
 
 # ------------------------------------------------ lines that are overwritten completely
+# The rest of the line comes later than the store buffer waits
+LATE = "".join(f"""
+        li   x20, {64 * (k * 13 % 64) + 2048 * (k % 5) + 32}
+        add  x20, x20, x19
+        li   x7, -1
+        li   x6, 3
+        fence                        # (nothing else in the store buffer)
+        sd   x1, 0(x20)
+        sd   x2, 8(x20)
+        sd   x3, 16(x20)
+        divu x4, x7, x6
+        divu x5, x4, x6
+        divu x4, x7, x5
+        sd   x4, 24(x20)
+        ld   x5, 24(x20)
+        add  x3, x3, x5""" for k in range(8))
+
+
 @pytest.mark.parametrize("kind", list(WHOLE_LINES))
 def test_whole_lines(kind):
     """Lines that four stores overwrite completely aren't read first."""
-    seen = check_vs_iss(f"io_whole_lines_{kind}", programs.wrap(_ALIGNED + WHOLE_LINES[kind]), mem_check=True, mem_minlat=20, mem_maxlat=3)["mem_seen"]
-    want = {"copy": [WAITS], "busy": [], "one_set": ["line that isn't read replaces a dirty one"], "order": [], "between": [], "almost": [WAITS, GIVES_UP]}[kind]
+    seen = check_vs_iss(f"io_whole_lines_{kind}", programs.wrap(_ALIGNED + WHOLE_LINES[kind] + (LATE if kind == "almost" else "")), mem_check=True, mem_minlat=20, mem_maxlat=3)["mem_seen"]
+    want = {"copy": [WAITS], "busy": [], "one_set": ["line that isn't read replaces a dirty one"], "order": [], "again": [], "between": [], "almost": [WAITS, GIVES_UP]}[kind]
     for what in want + [NEW] * (kind != "between"):
         assert seen[what] >= (1 if kind == "order" else 3), (what, {k: v for k, v in seen.items() if "line" in k})
 
@@ -90,6 +108,44 @@ def test_timing_whole_lines():
     whole, single, part = cost("io_clear", 24), cost("io_clear_single", 24, gap), cost("io_clear_part", 16)
     print("cycles per line:", whole, single, part)
     assert whole < 8 and single < 9 and part > 1.3 * whole, (whole, single, part)
+
+
+def test_timing_copy():
+    """A copy from memory: the stores wait for the rest of their line even if that waits for a load that misses, so no line of
+    the copy is read. Scattered stores and loads: the next refill starts while another one's data comes in."""
+    copy = """
+        mv   x5, x19
+        li   x7, 16384
+        add  x7, x7, x5
+        li   x6, 256
+1:      ld   x8, 0(x5)
+        addi x5, x5, 8
+        sd   x8, 0(x7)
+        addi x7, x7, 8
+        addi x6, x6, -1
+        bnez x6, 1b
+"""
+    res = check_vs_iss("io_copy", programs.wrap(_ALIGNED + timed(copy, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30, mem_check=True)
+    lines, cycles = res["mem_seen"][NEW], res["signature"][SIG_X24]
+    scatter = """
+        mv   x5, x19
+        li   x6, 400
+        li   x7, 0
+        mv   x10, x19
+1:      addi x7, x7, 1056            # the 33rd line from here
+        slli x8, x7, 49
+        srli x8, x8, 49              # (32 KiB)
+        add  x8, x8, x5
+        sw   x6, 0(x8)
+        lw   x9, 0(x10)              # (loads whose lines come in between)
+        addi x10, x10, 8
+        addi x6, x6, -1
+        bnez x6, 1b
+"""
+    res = check_vs_iss("io_scatter", programs.wrap(_ALIGNED + timed(scatter, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30, mem_check=True)
+    overlap, scattered = res["mem_seen"]["refill for a later store, while another line comes in"], res["signature"][SIG_X24]
+    print("copy:", lines, "lines not read,", cycles, "cycles; scattered stores:", overlap, "refills beside another,", scattered, "cycles")
+    assert lines >= 60 and overlap >= 20, (lines, cycles, overlap, scattered)
 
 
 # ------------------------------------------------ the second lane

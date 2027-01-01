@@ -1,4 +1,4 @@
-// rv64_icache.sv - instruction cache: 16 KiB, 4-way (out of order also 32 KiB, 8-way), 32-byte lines, pseudo-LRU,
+// rv64_icache.sv - instruction cache: 16 KiB, 4-way (out of order: 32 KiB, 8-way), 32-byte lines, pseudo-LRU,
 //                   MSHRS refills in flight, prefetch of next lines and jump targets
 //
 // Virtually indexed, physically tagged: the set and the 8-byte block within

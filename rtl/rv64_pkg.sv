@@ -9,9 +9,9 @@ package rv64_pkg;
 
   localparam int XLEN = 64;
 
-  // The out-of-order core's I$ in KiB: 16 (4-way) or 32 (8-way: 2.5% fewer cycles on Ubuntu, twice its size). This line
+  // The out-of-order core's I$ in KiB: 32 (8-way) or 16 (4-way: 2.5% more cycles on Ubuntu, 8,000 LUTs less). This line
   // is the only switch: the SoC, the board and the tests go by it
-  localparam int OOO_IC_KB = 16;
+  localparam int OOO_IC_KB = 32;
 
   // ---------------------------------------------------------------------------
   // Major opcodes (inst[6:0])
