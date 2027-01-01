@@ -46,6 +46,7 @@ WIDTH=2 CORE=ooo make  # out-of-order core with two instructions per cycle inste
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
+L2_KB=1024 L2_URAM=1 make        # a large L2 with the timing of UltraRAM
 DPF=0 L2_KB=256 L2_PF=2 make   # no stride prefetcher; with an L2 that fetches 2 lines ahead
 make mutation          # inject 811 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
@@ -586,7 +587,7 @@ the cache itself.
 `rv64_l2.sv`, on the memory side: behind the interconnect and in front of the memory controller, AXI4
 slave to one and master to the other. Every access to RAM goes through it, a device's too
 (`rv64_axi_merge.sv`). So nobody can see it, cleaning a line to it is enough (`cbo.clean`), and
-nothing in the core or in software changes. `L2_KB` sets the size (0: none), `L2_WAYS` 4 or 8 ways.
+nothing in the core or in software changes. `L2_KB` sets the size (0: none), `L2_WAYS` 4 or 8 ways, `L2_URAM=1` puts the data into UltraRAM (for 1 MiB and more; a hit a cycle later).
 
 - 32-byte lines like the first-level caches, write-back, tree pseudo-LRU. Tags, data and the LRU
   tree are block RAMs with registered reads, one read and one write port each. After reset it clears

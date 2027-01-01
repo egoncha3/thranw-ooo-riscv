@@ -574,7 +574,7 @@ def test_ooo_atomic_beside_every_beat(op):
         addi x20, x20, 64
 """ for k in range(96))
     seen = Counter()
-    for lat in (6, 7, 9):                        # (the program has a rhythm of its own, another one for each WIDTH)
+    for lat in (6, 7, 8, 9, 11):                 # (the program has a rhythm of its own, another one for each WIDTH and L2)
         seen.update(check_vs_iss(f"every_beat_{op}{lat}", programs.wrap(body), bp_check=True, mem_minlat=lat, mem_maxlat=0)["ooo_seen"])
     assert seen["atomic waits for the bank that a refill writes"] >= 4, dict(seen)
 

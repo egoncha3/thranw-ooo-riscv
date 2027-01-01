@@ -65,6 +65,20 @@ core has 24 to 30: scaled by that core's real clock, 4 to 4.5 ns on the chip. In
 paths are all in the core's fetch unit. If Vivado disagrees, the block RAMs' output registers are the next step: a hit would take a cycle more,
 which costs 1.0 to 1.3% of the cycles in Ubuntu.
 
+**1 and 2 MiB** (`l2=1024` or `l2=2048`, with `uram=1`: data in UltraRAM, tags in block RAM, a hit a cycle later). `rv64_l2` alone,
+Yosys for UltraScale+; not through Vivado. The chips' totals are from secondary sources (boards.fpgadeveloper.com for the ZU48DR;
+ZCU104 guide for the ZU7EV: 11 Mb and 27 Mb, which are 312 and 96 blocks), not read in AMD's own tables:
+
+| | 36 Kb block RAMs | UltraRAMs | of a ZU48DR (1,080 / 80) | of a ZU7EV (312 / 96) |
+|---|---:|---:|---:|---:|
+| 512 KiB | 136.5 | 0 | 13% | 44% |
+| 1 MiB in block RAM | 273 | 0 | 25% | 88%: leaves little room |
+| **1 MiB, UltraRAM** | 17 | 32 | 2% / 40% | 5% / 33% |
+| 2 MiB in block RAM | 545 | 0 | 50% | doesn't fit |
+| **2 MiB, UltraRAM** | 33.5 | 64 | 3% / 80% | 11% / 67% |
+
+With 2 MiB, 16 UltraRAMs of each way stand one behind the other. Whether one output register is enough for that at 130 MHz only Vivado can say.
+
 Vivado stops once the target is met, so there may be more in both. Next in the out-of-order core, all within
 0.3 ns: FP divider state -> wakeup -> ready table, load lookup -> multiplier operands, parcel buffer ->
 decode -> rename -> ready bits, load lookup -> D$ write enables.

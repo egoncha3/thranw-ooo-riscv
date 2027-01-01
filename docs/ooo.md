@@ -411,7 +411,7 @@ the 35.71 in the table is from a prototype of the copies alone).
 Measured in the RTL on top and not kept: 8 D$ misses in flight +0.3%, with a store queue of 32 as well +1.6% (the queue is on one
 of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4 to 7 are the devices' (`rv64_axi_merge`).
 
-**Winter round** (L2 512 KiB, memory 30 cycles away; million cycles, in brackets against the line above "base"; *model*: `scripts/widthmodel`):
+**Winter round** (L2 512 KiB, memory 30 cycles away; million cycles, in brackets against "base"; the ROB rows from the second on are on top of the larger I$, in brackets against that; *model*: `scripts/widthmodel`):
 
 | | Ubuntu, user part | kernel start | CoreMark | |
 |---|---:|---:|---:|---|
@@ -424,9 +424,14 @@ of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4
 | ROB of 64, with it | 34.21 (-1.6%) | | | |
 | ... and a store queue of 24 | 33.95 (-2.3%) | | | |
 | **... and a store queue of 32: `ROB=64`** | **33.79 (-2.8%)** | | | not the default: the clock must show it first |
+| **L2 of 1 MiB** | **34.12 (-4.0%)** | 25.57 (-0.7%) | | model for 2 MiB: 6.5% |
+| **L2 of 2 MiB** | **33.02 (-7.0%)** | 25.56 (-0.7%) | | |
+| L2 of 1 MiB, data in UltraRAM (`L2_URAM=1`: a hit a cycle later) | 34.66 (-2.4%) | | | the cycle costs 1.6% |
+| **L2 of 2 MiB, data in UltraRAM** | **33.57 (-5.5%)** | 25.81 (+0.2%) | | the cycle costs 1.7%; blocks: `fpga/README.md` |
+| L2 of 1 and 2 MiB, prefetching 7 lines | 34.20, 33.15 | | | no: 0.2 and 0.4% slower than with 4 |
 | a second load per cycle, D$ in two banks | *1.5% faster* | | *3.2%* | D$ and LSU change |
 | every load hit a cycle sooner | *1.1%* | | *2.2%* | no way at this clock; with base `sp`, `gp`, `tp` only: 0.2% |
-| L2 hits two cycles sooner; L2 of 2 MiB | *2.6%; 6.5%* | | 0 | |
+| L2 hits two cycles sooner | *2.6%* | | 0 | |
 | two branches per cycle; branches commit a cycle sooner | *0.2% each* | | 0 | |
 
 ## Next steps, not in this version
