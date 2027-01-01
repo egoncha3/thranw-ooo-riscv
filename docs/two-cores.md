@@ -80,7 +80,7 @@ and the rare clean victim with an open write-back, which the trial doesn't hold 
 **Searched completely, no fault:** 3.0 million states (smallest machine), 5.9 (two write-backs), 18.3 (two memory instructions in core 0), 0.9 (2 ways, 3 lines, core 1 idle).
 Only without the check for waiting for ever: 49.7 (2 words per line), 81.8 (3 lines). **Not completely:** 2 ways, 3 lines and both cores busy, 100 million states without a fault.
 With a store queue in each core (2 ways): 0.3 million states with 2 lines, 42.3 with 3; with one write-back place and 3 lines 19.9 (that one showed a probe waiting for ever for a place, hence the rule).
-With whole lines owned ahead: 0.6 with 2 lines; 3 lines not searched completely. The default run takes 20 seconds, `--full` 15 minutes.
+With whole lines owned ahead: 0.6 with 2 lines, 71.6 with 3. The default run takes 20 seconds, `--full` 15 minutes.
 
 **Not covered:** devices, uncached accesses, I$ misses, page-table walks, CBO.INVAL and FLUSH, fences, prefetchers, more than 2 ways or 2 misses at a time, more than one memory instruction
 in the second core, the inside of the L2 and its memory side. Time is not modelled: the LR/SC window counts as "long enough", and every event that stays possible happens some time.
@@ -243,14 +243,14 @@ replay does the rest. Nothing younger commits before that. A load that waits for
 - **Found:** a deadlock in the D$. A load waited for a line that was protected because it was half written, and the store that would complete it waited for that load (so as not to write into a line about to be replaced).
 - Not checked: that a load sees a write *soon* (only that nothing waits for ever), order between different words other than by FENCE (dependencies, `.aq`, `.rl`), programs that change page tables or code from the other side.
 
-**With one core** (`COH = 0`): `excl` constant 1, no probe, no waiting for write addresses, whole lines valid at once. Yosys proves that the logic is the same as in 4872a82
-(all outputs and registers; at 2 sets, 2 ways, 2 miss registers, 2 write-backs, as the full size takes too long). Cycles against 4872a82: identical in all kernels
-of `make bench` (memory kernels included) on both cores, without L2 and with 512 KiB, and in CoreMark.
+**With one core** (`COH = 0`): `excl` constant 1, no probe, no waiting for write addresses, whole lines valid at once. Yosys proves that the logic is the same as in c81a023, with `PF_FILL` 0 and 1
+(all outputs and registers; at 2 sets, 2 ways, 2 miss registers, 2 write-backs, as the full size takes too long). Cycles against c81a023: identical in all kernels
+of `make bench` (memory kernels included) on the out-of-order core, without L2 and with 512 KiB, and in CoreMark.
 
 **Tested** (`tests/unit/tb_dcache2.py`): two real D$s with the bus unit, crossbar, hub port and hub, and a model that knows each value a doubleword ever had. It plays two load/store units: store queue with
 refills for later stores and whole lines, loads, prefetches, all atomics (also past older stores), LR/SC loops, CBOs, uncached accesses, and I$ misses, in 17 mixtures. Behind the hub a memory with random order, or the
 real L2 (two configurations). Checked besides the data: one writer or many readers, the hub knows each line, `lost` tells of each line that leaves, lines are protected only for who waits for them, nothing waits
-longer than 4,000 cycles. All 52 injected bugs (`coh_*`) are caught. Not in it: store-to-load forwarding, sizes of loads, and the load/store units themselves.
+longer than 4,000 cycles. All 63 injected bugs (`coh_*`) are caught. Not in it: store-to-load forwarding, sizes of loads, and the load/store units themselves.
 - **Bugs found in the D$** (and one more with the real core, above): a probe's turn changed the line number of a load's write-back in the same cycle (data lost); a write-back beside an uncached store took that store's confirmation; an
   atomic that wasn't announced started beside a half-written line.
 - An LR/SC loop with up to 30 cycles between the two always gets through. One with more than 127 may fail for ever while the other core keeps writing the line; the ISA allows that.
