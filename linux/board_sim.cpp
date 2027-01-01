@@ -19,6 +19,7 @@
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <sys/ioctl.h>
+#include <poll.h>
 #include <unistd.h>
 #include <verilated_save.h>
 #include <cstdio>
@@ -33,6 +34,8 @@
 #include "../fpga/rfsoc4x2/host/platform.h"
 
 static Vrv64_board_sim* top;
+static std::deque<std::vector<uint8_t>> inbox;  // frames for the processor
+static int tap = -1;
 static uint64_t cyc, cyc_max;
 static std::string type_, after, seen;
 static size_t typed; static bool typing;
@@ -78,8 +81,9 @@ void reg_wr(uint32_t off, uint32_t v) {
 }
 // Big blocks go in bursts, small ones (rings, headers) as the ARM would do them: 8 bytes each
 static size_t beats(uint32_t a, size_t n) {
-    size_t m = (n + 7) / 8, page = (4096 - (a & 4095)) / 8;
-    return n < 256 ? 1 : m < page ? (m < 256 ? m : 256) : (page < 256 ? page : 256);
+    static const size_t most = strtoul(arg("burst=", "2048").c_str(), nullptr, 0) / 8;      // +burst=8: by hand, 256: the DMA engine
+    size_t m = (n + 7) / 8, line = (most * 8 - (a & (most * 8 - 1))) / 8;
+    return n < 256 ? 1 : m < line ? m : line;
 }
 void mem_rd(uint32_t a, void* to, size_t n) {
     uint8_t* p = (uint8_t*)to;
@@ -120,12 +124,25 @@ static void save() {
     if (!disk_name.empty() && system(("cp --sparse=always '" + disk_name + "' '" + n + ".img'").c_str())) fprintf(stderr, "can't copy the disk\n");
     fprintf(stderr, "\n--- saved %s at %llu clocks\n", n.c_str(), (unsigned long long)cyc);
 }
-void idle(int busy) {                                   // (no access is under way here, and every request served)
+static void quiet(int busy) {                           // (no access is under way here, and every request served)
     if (!save_name.empty() && !busy && (cyc >= save_next || talk_over)) { save(); save_next = cyc + save_every; }
     if (!busy && talk_over && strlen(arg("stop=", "").c_str())) end("the talk is over");
     if (!busy) talk_over = false;
-    for (int i = busy ? 200 : 2000; i; i--) clock_();
 }
+void idle(int busy) { quiet(busy); for (int i = busy ? 200 : 2000; i; i--) clock_(); }
+int wait_event(int net, double max) {                   // +irq=0: none there, +irq=dead: one that never comes
+    static const std::string irq = arg("irq=", "1");
+    quiet(0);
+    if (irq == "0") return -1;
+    for (uint64_t n = max * 100e6; n; n--) {
+        if (top->irq_host && irq != "dead") return 1;
+        if ((typing && typed < type_.size()) || (net && !inbox.empty())) return 2;
+        if (tap >= 0 && n % 2000 == 0) { struct pollfd p = {tap, POLLIN, 0}; if (net && poll(&p, 1, 0) > 0) return 2; }
+        clock_();
+    }
+    return 0;
+}
+int mem_dma(int on) { if (on) fprintf(stderr, "(simulation: big copies always go in bursts, as by a DMA engine)\n"); return on; }
 double seconds(void) { return cyc / 100e6; }
 uint64_t today(void) { return strtoull(arg("date=", "1798106400").c_str(), nullptr, 0) * 1000000 + cyc / 100; }     // (always the same: every run is alike)
 
@@ -159,9 +176,8 @@ void put(const void* text, size_t n) {
 }
 
 // --- a network with one other machine
-static std::deque<std::vector<uint8_t>> inbox;
 static const uint8_t MAC[6] = {2, 0, 0, 0, 0, 1}, IP[4] = {10, 0, 0, 1};
-static unsigned pings; static int tap = -1;
+static unsigned pings;
 int net_open(const char* name) {
     if (!strcmp(name, "sim")) return 0;
     struct ifreq r; memset(&r, 0, sizeof r);
