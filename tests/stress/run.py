@@ -37,7 +37,7 @@ SIGNED = 1 << 63
 
 
 def build(a) -> Path:
-    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("_2wide" if a.width == 2 else "") + ("_nofp" if a.no_fpu else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
+    tag = f"{a.core}_rob{a.rob}_l2{a.l2}{"u" * a.uram}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("_2wide" if a.width == 2 else "") + ("_nofp" if a.no_fpu else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
     out = BUILD / tag
     out.mkdir(parents=True, exist_ok=True)
     make = subprocess.run(["make", "-s", "--no-print-directory", "print-rtl"], cwd=ROOT, capture_output=True, text=True, check=True)
@@ -45,7 +45,7 @@ def build(a) -> Path:
     ooo = a.core == "ooo"
     cmd = ["verilator", "-cc", "--exe", "--build", "--build-jobs", "0", "-O3", "--x-assign", "unique", "--x-initial", "unique",
            "-Wno-fatal", "-Wno-lint", "-Wno-style", "-CFLAGS", "-O2", "--top-module", "rv64_soc",
-           f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={a.cache}", f"-GDC_KB={a.cache}",
+           f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GL2_URAM={int(a.uram)}", f"-GIC_KB={a.cache}", f"-GDC_KB={a.cache}",
            f"-GWIDTH={a.width}", f"-GFPU={int(not a.no_fpu)}", "-Mdir", str(out)]
     if a.bp_small:
         cmd.append("-DBP_SMALL")
@@ -116,6 +116,7 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=0, help="the first one")
     p.add_argument("--one", type=int)
     p.add_argument("--l2", type=int, default=0)
+    p.add_argument("--uram", action="store_true", help="the second-level cache as with UltraRAM")
     p.add_argument("--rob", type=int, default=32)
     p.add_argument("--cache", type=int, default=16, help="KiB of I$ and D$: 4, 8, 16")
     p.add_argument("--bp-small", action="store_true", help="tiny predictor tables")

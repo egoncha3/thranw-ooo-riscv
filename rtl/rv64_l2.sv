@@ -138,7 +138,7 @@ module rv64_l2 #(
   logic [63:0]             dw_data;
 
   for (genvar w = 0; w < WAYS; w++) begin : g_way
-    logic [TW+2:0] tags [SETS];
+    (* ram_style = "block" *) logic [TW+2:0] tags [SETS];   // (never UltraRAM: the answer is needed in the next cycle)
     logic [TW+2:0] tq;
     logic [63:0]   dq;
     always_ff @(posedge clk) begin
@@ -166,7 +166,7 @@ module rv64_l2 #(
     assign data_q[w*64 +: 64]      = dq;
   end
 
-  logic [WAYS-2:0] lru [SETS];
+  (* ram_style = "block" *) logic [WAYS-2:0] lru [SETS];
   always_ff @(posedge clk) begin
     if (rd_first) lru_q <= lru[rd_idx];
     if (lw_en) lru[tw_idx] <= lw_data;
