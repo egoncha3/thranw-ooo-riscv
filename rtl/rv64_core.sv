@@ -63,7 +63,7 @@ module rv64_core
   parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
   parameter int          MUL_LATENCY = 2,         // 1: multiply in EX, 2: in M1
   parameter logic        FPU         = 1'b0,      // F and D extensions
-  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way); IC_KB also 32 (4-way)
+  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
   parameter int          DC_KB       = 16,
   parameter int          DC_MSHRS    = 4,         // D$ misses in flight
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
@@ -201,7 +201,7 @@ module rv64_core
   logic              icache_miss, dcache_miss;
 
   // Caches: a way is at most 4 KiB, the page offset
-  localparam int IC_SETS = (IC_KB == 4) ? 64 : (IC_KB == 32) ? 256 : 128, IC_WAYS = IC_KB * 32 / IC_SETS;
+  localparam int IC_SETS = (IC_KB == 4) ? 64 : 128, IC_WAYS = IC_KB * 32 / IC_SETS;
   localparam int DC_SETS = (DC_KB == 4) ? 64 : 128, DC_WAYS = DC_KB * 32 / DC_SETS;
   localparam int IMW     = $clog2(IC_MSHRS);
 

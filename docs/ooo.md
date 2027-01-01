@@ -417,7 +417,7 @@ of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4
 |---|---:|---:|---:|---|
 | base (copies, second set of cuts for the clock) | 35.53 | 25.75 | 11.86 | |
 | store queue of 24 | 35.39 (-0.4%) | 25.56 (-0.7%) | 11.86 | no; C kernels 0.3%, memory kernels 0.7% slower |
-| **I$ of 32 KiB** | **34.76 (-2.2%)** | **25.25 (-1.9%)** | the same | the model had said 4.8% |
+| I$ of 32 KiB, 4 x 8 KiB (not here: in the history, bfbdfc2; 8 x 4 KiB is on its way from another branch) | **34.76 (-2.2%)** | **25.25 (-1.9%)** | the same | the model had said 4.8% |
 | ... and the L2 prefetches 7 lines, not 4 | 34.90 | | | no |
 | ... and the I$ prefetches 2 lines, not 1 | 34.96 | | | no |
 | ROB of 64, without the larger I$ | 35.06 (-1.3%) | | | |

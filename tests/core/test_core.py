@@ -3459,7 +3459,7 @@ def test_cache_dcache_conflicts():
 def test_cache_icache_lru():
     # The same with functions a way apart: A, B, A, C, A, D, A, E
     funcs = "".join(f"""
-        .balign {sim.IC_WAY}
+        .balign {WAY}
         .space {WAY // 2}              # move the functions off the main loop's set
 {20 + k}:     addi x{7 + k}, x{7 + k}, 1
         ret
@@ -3481,7 +3481,7 @@ def test_cache_icache_lru():
 
 @default_caches
 def test_cache_icache_warm():
-    # 12 KiB of code stay in the I$ (16 KiB or more). Cold, only the first line of each
+    # 12 KiB of code stay in the 16 KiB I$. Cold, only the first line of each
     # page is a miss: the others have been asked for when fetch gets there
     n = 12 * 1024 // 4
     loop = "    .option push\n    .option norvc\n" + \
@@ -3525,12 +3525,12 @@ def test_cache_icache_jumps():
 
 @default_caches
 def test_cache_icache_jumps_far_apart():
-    """A line that has a jump target in the table is left after one cycle, for one 64 KB away (128 with
-    32 KiB of I$: another tag). The target is asked for all the same."""
+    """A line that has a jump target in the table is left after one cycle, for one 64 KB away (another
+    tag). The target is asked for all the same."""
     # near -> far -> c -> d -> five lines of one set, which throw each other out; the first of
     # them is stored under `near`
     order = ["near", "far", "c", "d"] + [f"m{k}" for k in range(5)]
-    place = {"near": 0, "c": 0x40, "d": 0x80, **{f"m{k}": 0x1100 + sim.IC_WAY * k for k in range(5)}, "far": 0x11020 if sim.IC_WAY <= 4096 else 0x21020}
+    place = {"near": 0, "c": 0x40, "d": 0x80, **{f"m{k}": 0x1100 + 0x1000 * k for k in range(5)}, "far": 0x11020}
     code, at = "", 0
     for name in sorted(place, key=place.get):
         code += f"    .space {place[name] - at}\n{name}:"
@@ -3560,7 +3560,7 @@ def test_random_fetch(seed):
     """Code that keeps evicting itself from the I$ and gets patched, on fast, random and
     slow memories."""
     paged = {"mode": "US"[seed % 2], "pages": "4k"} if seed % 3 == 2 else None
-    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged, way=sim.IC_WAY),
+    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged),
                  mem_minlat=(0, 0, 25, 0)[seed % 4], mem_maxlat=(None, 0, 3, 8)[seed % 4])
 
 
@@ -3584,77 +3584,13 @@ def test_fencei_waits_for_the_last_write(latency):
     check_vs_iss(f"fencei_last_write_{latency}", programs.wrap(body), mem_maxlat=0, mem_minlat=latency)
 
 
-@pytest.mark.parametrize("latency", [0, 20])
-def test_icache_two_sides(latency):
-    """The same code at two addresses that differ in bit 12. With 256 sets that bit is part of the set, so its lines are
-    there twice. It is called through both, patched (through either) and called again behind FENCE.I: nothing old may be
-    left on either side, and a line of one side must never be taken for the other's. The page behind maps
-    the frame between: the same set and side hold lines whose addresses differ in bit 12 only."""
-    n = 6                                     # pieces of code, a jump apart
-    piece = lambda k: 4096 - 64 * (n - k) - 32 * (k % 2) if k % 2 else 64 * k + 24   # noqa: E731
-    body = f"""
-        la   x7, 7f                 # page 0 and 1 of the area: both frame 0; page 2: frame 1
-        li   x6, 0x80000000
-        sub  x7, x7, x6
-        srli x7, x7, 9
-        la   x6, pt_l0
-        add  x7, x7, x6
-        ld   x8, 0(x7)
-        ld   x9, 8(x7)
-        sd   x8, 8(x7)
-        sd   x9, 16(x7)
-        sfence.vma
-        fence.i
-        la   x20, 7f
-        li   x21, 4096
-        li   x22, 24                # rounds
-        li   x16, 0x00158593        # addi x11, x11, 1: the patch, its immediate grows
-1:      add  x23, x20, x21
-        jalr x1, 0(x20)
-        jalr x1, 0(x23)
-        add  x24, x23, x21
-        jalr x1, 0(x24)
-        add  x24, x24, x21
-        jalr x1, 0(x24)
-        jalr x1, 0(x23)
-        jalr x1, 0(x20)
-        andi x8, x22, 1             # patch the last piece, through one address or the other
-        mul  x8, x8, x21
-        add  x8, x8, x20
-        li   x9, {piece(n - 1) + 4}
-        add  x8, x8, x9
-        lui  x9, 0x100
-        add  x16, x16, x9
-        sw   x16, 0(x8)
-        fence.i
-        addi x22, x22, -1
-        bnez x22, 1b
-        j    9f
-        .option push
-        .option norvc
-        .balign 8192
-7:
-"""
-    for page in range(4):
-        body += f"{100 + 10 * page}:\n"
-        for k in sorted(range(n), key=piece):
-            body += f"        .org 7b + {4096 * page + (piece(k) if k else 0)}\n{101 + 10 * page + k}:\n" if k else f"{101 + 10 * page}:\n"
-            body += f"        addi x10, x10, {page * 16 + k + 1}\n        addi x11, x11, {k}\n        slli x12, x10, {k + 1}\n        xor  x13, x13, x12\n"
-            body += "        ret\n" if k == n - 1 else f"        j    {102 + 10 * page + k}{'f' if piece(k + 1) > (piece(k) if k else 0) else 'b'}\n"
-    body += "        .balign 4096\n        .option pop\n9:\n"
-    res = check_vs_iss(f"ic_sides_{latency}", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), mem_check=True,
-                       mem_maxlat=0, mem_minlat=latency)
-    if sim.CACHES["IC_KB"] == 32:
-        assert res["mem_seen"]["a line on the other side, too"] >= 50, res["mem_seen"]
-
-
 @default_caches
 def test_icache_corner_cases():
     """The stress programs do reach every corner case of the I$."""
     seen = Counter()
     # (300 cycles: a refill that takes longer than the D$ flush of a FENCE.I)
     for k, (lat, extra, jumps) in enumerate([(None, 0, 500), (0, 25, 500), (3, 10, 500), (0, 300, 100)]):
-        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps, way=sim.IC_WAY),
+        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps),
                            mem_check=True, mem_maxlat=lat, mem_minlat=extra)
         seen.update(res["mem_seen"])
     missing = {what: seen[what] for what in ICACHE_EVENTS if seen[what] < 3}

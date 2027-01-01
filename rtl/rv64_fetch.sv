@@ -318,7 +318,7 @@ module rv64_fetch
   rv64_icache #(.SETS(IC_SETS), .WAYS(IC_WAYS), .MSHRS(IC_MSHRS), .PREFETCH(IC_PF), .FB(FB), .PAGES(TE+1)) u_icache (
     .clk        (clk),
     .rst_n      (rst_n),
-    .vidx       (pc[12:0]),
+    .vidx       (pc[11:0]),
     .paddr      (f_paddr),
     .pg_sel     (pg_sel),
     .pg_cand    (pg_cand),

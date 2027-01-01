@@ -1,16 +1,10 @@
-// rv64_icache.sv - instruction cache: 16 or 32 KiB, 4-way, 32-byte lines, pseudo-LRU,
+// rv64_icache.sv - instruction cache: 16 KiB, 4-way, 32-byte lines, pseudo-LRU,
 //                   MSHRS refills in flight, prefetch of next lines and jump targets
 //
 // Virtually indexed, physically tagged: the set and the 8-byte block within
-// the line come from untranslated address bits (the page offset, as long as a way is
-// 4 KiB), the tag compare uses the physical address. Without an MMU,
+// the line come from untranslated address bits (a way is at most 4 KiB, the
+// page offset), the tag compare uses the physical address. Without an MMU,
 // or with translation off, both are the same address.
-//
-// With 256 sets a way is 8 KiB, and one bit of the set comes from the virtual page number: the
-// line's `side`. A line may then be there twice, once on each side. That is harmless: nobody writes to it, and
-// `invalidate` clears both. But everything that names a line to find its set has to carry the side:
-// refills, prefetches (the next lines of a page are on the same side), the jump table. Lines are
-// {side, address [31:5]} below; the side is 0 with fewer sets.
 //
 // Lookup is combinational and returns one aligned fetch block of FB bytes (8 or 16). Each
 // way is a doubleword-wide array (one row per {set, doubleword}), or two of them for even and
@@ -40,7 +34,7 @@
 // (so a lookup needn't check it), and no prefetch starts.
 
 module rv64_icache #(
-  parameter int SETS     = 128,                  // 64, 128 or 256: 128 sets x 4 ways x 32 B = 16 KiB
+  parameter int SETS     = 128,                  // 128 sets x 4 ways x 32 B = 16 KiB
   parameter int WAYS     = 4,                    // 2 or 4
   parameter int MSHRS    = 4,                    // refills in flight (2..4)
   parameter int PREFETCH = 2,                    // lines ahead (0..3; 0: none)
@@ -54,7 +48,7 @@ module rv64_icache #(
   input  logic         rst_n,
 
   /* verilator lint_off UNUSEDSIGNAL */
-  input  logic [12:0]  vidx,                   // virtual address bits
+  input  logic [11:0]  vidx,                   // untranslated address bits
   input  logic [31:0]  paddr,                  // physical address (tag, refill)
   /* verilator lint_on UNUSEDSIGNAL */
   // The page once more, for the tag compare: PAGES candidates, and which of them it is (one-hot; none: no hit).
@@ -80,9 +74,7 @@ module rv64_icache #(
 );
 
   localparam int IW = $clog2(SETS);
-  localparam int PI = (IW > 7) ? 7 : IW;          // index bits from the page offset
-  localparam int TW = 32 - 5 - PI;
-  localparam int LW = 28;                         // a line: {side, address [31:5]}
+  localparam int TW = 32 - 5 - IW;
 
   function automatic logic [WAYS-1:0] lowest(input logic [WAYS-1:0] x);
     lowest = x & (~x + 1'b1);
@@ -90,7 +82,7 @@ module rv64_icache #(
 
   // ---------------------------------------------------------------- state
   logic [MSHRS-1:0]           m_v, m_sent;
-  logic [MSHRS-1:0][LW-1:0]   m_line;
+  logic [MSHRS-1:0][26:0]     m_line;            // address [31:5]
   logic [MSHRS-1:0][WAYS-1:0] m_way;             // one-hot
   logic [MSHRS-1:0][3:0]      m_got;             // blocks already written
   logic                       inv_pending;
@@ -98,41 +90,31 @@ module rv64_icache #(
   // Prefetch candidate, and where it comes from: the lines after `pf_base`, the line
   // looked up last, or a jump target
   logic                       pf_v;
-  logic [LW-1:0]              pf_line, pf_base;
+  logic [26:0]                pf_line, pf_base;
   logic [2:0]                 pf_n;              // next of the lines after it (0: no lookup yet)
   logic                       jp_v;              // a jump target waits to be the candidate
-  logic [LW-1:0]              jp_line;
+  logic [26:0]                jp_line;
 
   // --------------------------------------------------------------- lookup
-  logic [LW-1:0]         line;
-  logic                  side;
+  logic [26:0]           line;
   logic [IW-1:0]         idx, pf_idx, f_idx;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [LW-1:0]         f_line;                 // the refill whose beat arrives
-  /* verilator lint_on UNUSEDSIGNAL */
+  logic [26:0]           f_line;                 // the refill whose beat arrives
   logic [WAYS-1:0]       f_way;
   logic [WAYS-1:0]       h, v, pf_h, pf_vl, sel;
   logic [WAYS*8*FB-1:0]  d;
-  assign side   = (IW > 7) && vidx[12];
-  assign line   = {side, paddr[31:5]};
-  if (IW > 7) begin : g_sides
-    assign idx    = vidx[12:5];
-    assign pf_idx = {pf_line[LW-1], pf_line[6:0]};
-    assign f_idx  = {f_line[LW-1],  f_line[6:0]};
-  end else begin : g_page
-    assign idx    = vidx[IW+4:5];
-    assign pf_idx = pf_line[IW-1:0];
-    assign f_idx  = f_line[IW-1:0];
-  end
-  always_comb begin                              // (an index into 28-bit elements would be a multiplication)
+  assign line   = paddr[31:5];
+  assign idx    = vidx[IW+4:5];
+  assign pf_idx = pf_line[IW-1:0];
+  always_comb begin                              // (an index into 27-bit elements would be a multiplication)
     f_line = '0;
     for (int i = 0; i < MSHRS; i++) if (bus_rid == MW'(i)) f_line = m_line[i];
   end
   assign f_way  = m_way[bus_rid];
+  assign f_idx  = f_line[IW-1:0];
 
-  logic [PAGES-1:0][LW-1:0] c_line;                // the line looked up, for each candidate
+  logic [PAGES-1:0][26:0] c_line;                // the line looked up, for each candidate
   for (genvar e = 0; e < PAGES; e++) begin : g_cand
-    assign c_line[e] = {side, pg_cand[20*e +: 20], vidx[11:5]};
+    assign c_line[e] = {pg_cand[20*e +: 20], vidx[11:5]};
   end
 
   for (genvar w = 0; w < WAYS; w++) begin : g_way
@@ -142,15 +124,15 @@ module rv64_icache #(
     initial for (int i = 0; i < SETS; i++) tag[i] = '0;
     assign v[w]     = valid[idx];
     for (genvar e = 0; e < PAGES; e++) begin : g_c
-      assign ceq[e] = (tag[idx] == c_line[e][26:PI]);
+      assign ceq[e] = (tag[idx] == c_line[e][26:IW]);
     end
     assign h[w]     = valid[idx] && (ceq & pg_sel) != '0;
     assign pf_vl[w] = valid[pf_idx];
-    assign pf_h[w]  = valid[pf_idx] && (tag[pf_idx] == pf_line[26:PI]);
+    assign pf_h[w]  = valid[pf_idx] && (tag[pf_idx] == pf_line[26:IW]);
 
     always_ff @(posedge clk) begin               // no reset: distributed RAM
       if (bus_rvalid && f_way[w]) begin
-        tag[f_idx] <= f_line[26:PI];
+        tag[f_idx] <= f_line[26:IW];
       end
     end
     always_ff @(posedge clk or negedge rst_n) begin
@@ -176,7 +158,6 @@ module rv64_icache #(
   end
 
   // Refills in flight: the line looked up, the candidate, and their sets
-  logic [MSHRS-1:0][IW-1:0] m_idx;
   logic [MSHRS-1:0] m_hit, m_early, m_same, pf_mh, pf_same;
   for (genvar g = 0; g < MSHRS; g++) begin : g_m
     logic [3:0] got;
@@ -188,13 +169,11 @@ module rv64_icache #(
     assign m_hit[g]    = m_v[g] && (ceq & pg_sel) != '0;
     // (beats come in order: with the odd doubleword of 16 bytes the even one is there, too)
     assign m_early[g]  = m_hit[g] && got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}];
-    if (IW > 7) begin : g_s assign m_idx[g] = {m_line[g][LW-1], m_line[g][6:0]}; end
-    else        begin : g_p assign m_idx[g] = m_line[g][IW-1:0]; end
-    assign m_same[g]   = m_v[g] && (m_idx[g] == idx);
+    assign m_same[g]   = m_v[g] && (m_line[g][IW-1:0] == idx);
     assign pf_mh[g]    = m_v[g] && (m_line[g] == pf_line);
-    assign pf_same[g]  = m_v[g] && (m_idx[g] == pf_idx);
+    assign pf_same[g]  = m_v[g] && (m_line[g][IW-1:0] == pf_idx);
     assign bus_req[g]  = m_v[g] && !m_sent[g];
-    assign bus_addr[g] = {m_line[g][26:0], 5'b0};
+    assign bus_addr[g] = {m_line[g], 5'b0};
   end
 
   // A line in flight isn't valid, so at most one bit of `sel` is set
@@ -270,7 +249,7 @@ module rv64_icache #(
 
       if (look) begin
         pf_base <= line;
-        pf_line <= {line[LW-1:7], line[6:0] + 7'd1};
+        pf_line <= {line[26:7], line[6:0] + 7'd1};
         pf_v    <= (PREFETCH != 0) && line[6:0] != '1;
         pf_n    <= 3'd2;
       end else if (pf_next) begin
@@ -280,7 +259,7 @@ module rv64_icache #(
           pf_line <= jp_line;
         end else if (pf_n != '0 && pf_n <= 3'(PREFETCH) && !pf_seq[7]) begin
           pf_v    <= 1'b1;
-          pf_line <= {pf_base[LW-1:7], pf_seq[6:0]};
+          pf_line <= {pf_base[26:7], pf_seq[6:0]};
           pf_n    <= pf_n + 3'd1;
         end
       end
@@ -290,34 +269,31 @@ module rv64_icache #(
   // -------------------------------------------------------- jump prefetch
   if (JUMP_ENTRIES != 0) begin : g_jump
     localparam int JW = $clog2(JUMP_ENTRIES);
-    localparam int JL = (IW > 7) ? 28 : 27;      // a line: the side only if there are two
-    localparam int JT = 35 - JL;                 // tag bits (a wrong match only costs a refill); 36 bits are a block RAM's width
+    localparam int JT = 8;                       // tag bits (a wrong match only costs a refill)
     // {valid, tag, line}. (No no_rw_check: a mixture of two lines might not be in RAM, and is never to be fetched)
-    logic [JT+JL:0] tab [JUMP_ENTRIES];
-    logic [JL*(JUMP_BACK+1)-1:0] past;           // the last lines looked up, the newest in the lowest bits
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [JL-1:0]           src;                // (the side isn't part of the index)
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic [JT+27:0] tab [JUMP_ENTRIES];
+    logic [27*(JUMP_BACK+1)-1:0] past;           // the last lines looked up, the newest in [26:0]
+    logic [26:0]             src;
     logic [JW-1:0]           r_i, s_i, w_i;
     logic [JT-1:0]           r_t, r_tq, s_t;
-    logic [JT+JL:0]          rd, w_d;
+    logic [JT+27:0]          rd, w_d;
     logic                    look_q, look_q2, miss_q, miss_q2, w_v;
     initial begin
       for (int i = 0; i < JUMP_ENTRIES; i++) tab[i] = '0;
       past = '0;
     end
-    assign src = past[JL*JUMP_BACK +: JL];
+    assign src = past[27*JUMP_BACK +: 27];
     assign r_i = pf_base[JW-1:0] ^ pf_base[2*JW-1:JW];
     assign s_i = src[JW-1:0]     ^ src[2*JW-1:JW];
-    assign r_t = pf_base[18 -: JT] ^ pf_base[26 -: JT];
-    assign s_t = src[18 -: JT]     ^ src[26 -: JT];
+    assign r_t = pf_base[18:11] ^ pf_base[26:19];
+    assign s_t = src[18:11]     ^ src[26:19];
 
     always_ff @(posedge clk) begin
-      if (look_q) past <= {past[JL*JUMP_BACK-1:0], pf_base[JL-1:0]};
+      if (look_q) past <= {past[27*JUMP_BACK-1:0], pf_base};
       rd   <= tab[r_i];
       r_tq <= r_t;
       w_i  <= s_i;
-      w_d  <= {1'b1, s_t, past[JL-1:0]};         // (`past` has the missing line two cycles after `start`)
+      w_d  <= {1'b1, s_t, past[26:0]};         // (`past` has the missing line two cycles after `start`)
       if (w_v) tab[w_i] <= w_d;
     end
     always_ff @(posedge clk or negedge rst_n) begin
@@ -335,9 +311,9 @@ module rv64_icache #(
         miss_q  <= start;
         miss_q2 <= miss_q;
         w_v     <= miss_q2;
-        if (look_q2 && rd[JT+JL] && rd[JL +: JT] == r_tq) begin
+        if (look_q2 && rd[JT+27] && rd[27 +: JT] == r_tq) begin
           jp_v    <= 1'b1;
-          jp_line <= LW'(rd[JL-1:0]);
+          jp_line <= rd[26:0];
         end else if (pf_next && !look) begin
           jp_v    <= 1'b0;
         end

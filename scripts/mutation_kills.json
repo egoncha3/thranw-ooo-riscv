@@ -985,11 +985,5 @@
  "ooo_store_address_valid_too_early": "tests/core/test_ooo.py::test_ooo_wrong_path[exceptions]",
  "ooo_stport_address_valid_too_early": "tests/core/test_ooo.py::test_ooo_wrong_path[mret]",
  "ooo_load_waits_with_stale_address": "tests/core/test_ooo.py::test_ooo_memory_order[late_data]",
- "ooo_fetch_head_places_differ": "tests/core/test_core.py::test_directed[fence_i_selfmod_straddle]",
- "ooo_icache_side_not_compared_in_flight": "tests/core/test_core.py::test_icache_two_sides[20]",
- "ooo_icache_side_lost_by_refill": "tests/core/test_core.py::test_icache_two_sides[20]",
- "ooo_icache_side_lost_by_prefetch": "tests/core/test_core.py::test_icache_corner_cases",
- "ooo_icache_side_lost_by_jump_table": "tests/core/test_core.py::test_icache_corner_cases",
- "ooo_icache_side_not_in_tag": "tests/core/test_core.py::test_icache_two_sides[20]",
- "ooo_icache_sides_share_a_set_in_flight": "tests/core/test_core.py::test_icache_two_sides[20]"
+ "ooo_fetch_head_places_differ": "tests/core/test_core.py::test_directed[fence_i_selfmod_straddle]"
 }
