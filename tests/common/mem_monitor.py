@@ -146,6 +146,10 @@ async def icache(dut, f, seen: Counter) -> None:
         want = i(u.fetch_req)
         assert not (want and i(u.inv_busy)), "fetch asks the I$ while it is being emptied"
         flying = i(u.m_v)
+        if want and i(u.pg_sel):
+            lines, width = i(u.m_line), len(u.m_line.value) // len(u.m_v.value)
+            there = sum(1 << k for k in range(len(u.m_v.value)) if flying >> k & 1 and lines >> width * k & (1 << width) - 1 == i(u.line))
+            assert i(u.m_hit) == there, ("the line looked up is on its way, or isn't", there, i(u.m_hit))
         if sides and want and i(u.hit):
             side, line = divmod(i(u.line), 1 << 27)
             seen["a line on the other side, too"] += on_side.get(line, side) != side

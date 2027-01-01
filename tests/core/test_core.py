@@ -3588,23 +3588,21 @@ def test_fencei_waits_for_the_last_write(latency):
 def test_icache_two_sides(latency):
     """The same code at two addresses that differ in bit 12. With 256 sets that bit is part of the set, so its lines are
     there twice. It is called through both, patched (through either) and called again behind FENCE.I: nothing old may be
-    left on either side, and a line of one side must never be taken for the other's. The two pages behind map
-    different frames, in the other order: the same set and side hold lines that differ only in the address."""
+    left on either side, and a line of one side must never be taken for the other's. The page behind maps
+    the frame between: the same set and side hold lines whose addresses differ in bit 12 only."""
     n = 6                                     # pieces of code, a jump apart
     piece = lambda k: 4096 - 64 * (n - k) - 32 * (k % 2) if k % 2 else 64 * k + 24   # noqa: E731
     body = f"""
-        la   x7, 7f                 # page 0 and 1 of the area: both frame 0; page 2 and 3: frames 3 and 2
+        la   x7, 7f                 # page 0 and 1 of the area: both frame 0; page 2: frame 1
         li   x6, 0x80000000
         sub  x7, x7, x6
         srli x7, x7, 9
         la   x6, pt_l0
         add  x7, x7, x6
         ld   x8, 0(x7)
+        ld   x9, 8(x7)
         sd   x8, 8(x7)
-        ld   x8, 16(x7)
-        ld   x9, 24(x7)
         sd   x9, 16(x7)
-        sd   x8, 24(x7)
         sfence.vma
         fence.i
         la   x20, 7f
@@ -3634,7 +3632,7 @@ def test_icache_two_sides(latency):
         j    9f
         .option push
         .option norvc
-        .balign 4096
+        .balign 8192
 7:
 """
     for page in range(4):

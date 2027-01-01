@@ -23,7 +23,7 @@ Both have:
   ([linux/README.md](linux/README.md))
 - a TAGE branch predictor (five tagged tables, up to 200 bits of path history) with an
   8192-entry block-based BTB, a history-indexed table for indirect jumps, and a return stack
-- 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next
+- 16 KiB, 4-way I- and D-caches (out-of-order core: 32 KiB of I$) with 64-bit datapaths; the I$ prefetches the next
   line or two and the targets of jumps, the D$ is non-blocking and has a stride prefetcher
 - optional second-level cache in block RAM, in front of the memory (`L2_KB`, 0 = none; 512 KiB
   recommended): devices see it too, so software doesn't have to know about it
@@ -574,7 +574,9 @@ the cache itself.
   missed which line was fetched four lines earlier. When that one comes by again, the line that
   missed is fetched ahead. It knows nothing of jumps; it learns the order of the lines.
 - **Size:** both caches are looked up with untranslated address bits, so a way is at most
-  a page (4 KiB). More than 16 KiB takes more ways.
+  a page (4 KiB). More than 16 KiB takes more ways, or, for the I$ only, a virtual bit in the set:
+  `IC_KB=32` (default of the out-of-order core) has 256 sets. Then a line may be there twice, once per value of that
+  bit (its *side*). Nobody writes to the I$ and `FENCE.I` empties it, so that is harmless. In the D$ it would not be.
 - **BIU:** one AXI4 master port with independent reads and writes:
   - reads: AXI IDs 0-3 are the D$'s misses, 8-11 the I$'s, 15 uncached. All can
     be in flight together and their data may interleave.

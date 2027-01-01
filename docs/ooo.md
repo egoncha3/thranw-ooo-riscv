@@ -411,6 +411,22 @@ the 35.71 in the table is from a prototype of the copies alone).
 Measured in the RTL on top and not kept: 8 D$ misses in flight +0.3%, with a store queue of 32 as well +1.6% (the queue is on one
 of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4 to 7 are the devices' (`rv64_axi_merge`).
 
+**Winter round** (L2 512 KiB, memory 30 cycles away; million cycles, in brackets against the line above "base"; *model*: `scripts/widthmodel`):
+
+| | Ubuntu, user part | kernel start | CoreMark | |
+|---|---:|---:|---:|---|
+| base (copies, second set of cuts for the clock) | 35.53 | 25.75 | 11.86 | |
+| store queue of 24 | 35.39 (-0.4%) | 25.56 (-0.7%) | 11.86 | no; C kernels 0.3%, memory kernels 0.7% slower |
+| **I$ of 32 KiB** | **34.76 (-2.2%)** | **25.25 (-1.9%)** | the same | the model had said 4.8% |
+| ... and the L2 prefetches 7 lines, not 4 | 34.90 | | | no |
+| ... and the I$ prefetches 2 lines, not 1 | 34.96 | | | no |
+| ROB of 64, without the larger I$ | 35.06 (-1.3%) | | | |
+| ROB64_ROWS
+| a second load per cycle, D$ in two banks | *1.5% faster* | | *3.2%* | D$ and LSU change |
+| every load hit a cycle sooner | *1.1%* | | *2.2%* | no way at this clock; with base `sp`, `gp`, `tp` only: 0.2% |
+| L2 hits two cycles sooner; L2 of 2 MiB | *2.6%; 6.5%* | | 0 | |
+| two branches per cycle; branches commit a cycle sooner | *0.2% each* | | 0 | |
+
 ## Next steps, not in this version
 
 1. A second load, with the D$ in two banks: about 1.5% more on Ubuntu, 3% on CoreMark by the model.

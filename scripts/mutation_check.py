@@ -3062,22 +3062,22 @@ MUTATIONS = {
         'rv64_dmem.sv',
         "assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF) && !m1_nc;",
         "assign m1_cacheable = (m1_addr[31:28] != 4'hF) && !m1_nc;"),
-    "icache_side_not_compared_in_flight": (
+    "ooo_icache_side_not_compared_in_flight": (
         "rv64_icache.sv",
         "assign c_line[e] = {side, pg_cand", "assign c_line[e] = {1'b0, pg_cand"),
-    "icache_side_lost_by_refill": (
+    "ooo_icache_side_lost_by_refill": (
         "rv64_icache.sv",
         "assign f_idx  = {f_line[LW-1],  f_line[6:0]};", "assign f_idx  = {1'b0,  f_line[6:0]};"),
-    "icache_side_lost_by_prefetch": (
+    "ooo_icache_side_lost_by_prefetch": (
         "rv64_icache.sv",
         "{line[LW-1:7], line[6:0] + 7'd1}", "{1'b0, line[LW-2:7], line[6:0] + 7'd1}"),
-    "icache_side_lost_by_jump_table": (
+    "ooo_icache_side_lost_by_jump_table": (
         "rv64_icache.sv",
         "jp_line <= LW'(rd[JL-1:0]);", "jp_line <= LW'(rd[26:0]);"),
-    "icache_side_not_in_tag": (
+    "ooo_icache_side_not_in_tag": (
         "rv64_icache.sv",
         "localparam int PI = (IW > 7) ? 7 : IW; ", "localparam int PI = IW; "),
-    "icache_sides_share_a_set_in_flight": (
+    "ooo_icache_sides_share_a_set_in_flight": (
         "rv64_icache.sv",
         "assign m_idx[g] = {m_line[g][LW-1], m_line[g][6:0]};", "assign m_idx[g] = {1'b0, m_line[g][6:0]};"),
     "icache_lru_not_updated": (
