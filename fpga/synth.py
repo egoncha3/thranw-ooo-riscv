@@ -221,6 +221,7 @@ def main() -> int:
     ap.add_argument("--no-pnr", action="store_true", help="skip nextpnr-ecp5")
     ap.add_argument("--check", action="store_true", help="only elaborate")
     ap.add_argument("--top", help="only this module, by itself")
+    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="with --top: a parameter of it")
     args = ap.parse_args()
     kinds = ["check", "check_board"] if args.check else args.jobs.split(",")
     if bad := set(kinds) - set(TITLES):
@@ -229,7 +230,8 @@ def main() -> int:
     run = Run(prepare_sources(), args.rob, not args.no_pnr, args.fpu, args.l2)
     if args.top:
         netlist, out = BUILD / f"ecp5_{args.top}_netlist.json", BUILD / f"ecp5_{args.top}.json"
-        yosys(f"{run.read}synth_ecp5 -top {args.top} -json {netlist.relative_to(ROOT)}; "
+        params = "".join(f"chparam -set {p.replace('=', ' ')} {args.top}; " for p in args.set)
+        yosys(f"{run.read}{params}synth_ecp5 -top {args.top} -json {netlist.relative_to(ROOT)}; "
               f"tee -q -o {out.relative_to(ROOT)} stat -json", BUILD / f"ecp5_{args.top}.log")
         print("\n".join(table(summarize_ecp5(by_type(json.loads(out.read_text())["design"])))))
         return 0

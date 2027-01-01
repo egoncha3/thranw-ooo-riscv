@@ -4,7 +4,7 @@ One RISC-V machine with two interchangeable cores:
 
 | | `rv64_core` (default) | `rv64_ooo_core` (`OOO=1`) |
 |---|---|---|
-| Issue | dual, in order; lane 1 is ALU only | 3 dispatched, up to 4 issued and store data, 3 committed per cycle (`WIDTH=2`: two) |
+| Issue | dual, in order; lane 1: ALU, or one load, store, branch or jump | 3 dispatched, up to 4 issued and store data, 3 committed per cycle (`WIDTH=2`: two) |
 | Window | - | 32-entry reorder buffer (`ROB`), 32 + ROB physical registers, 16-entry issue queue |
 | Branches | 1 unresolved | 8 unresolved, recovery in one cycle from any |
 | Memory | store buffer, hits under 4 misses | 16-entry store queue, hits under 4 misses, loads run ahead of older stores and complete out of order |
@@ -13,7 +13,7 @@ Both have:
 - RV64I, M, A, F, D, C ("RV64GC"), Zba, Zbb, Zbs (ratified B), Zicsr, Zifencei. F and D
   can be left out (`FPU=0`)
 - machine, supervisor and user modes with trap delegation; precise traps
-- Sv39 virtual memory: 8-entry I- and D-TLBs (4 KiB / 2 MiB / 1 GiB pages), a second level of 128 entries for
+- Sv39 virtual memory: 8-entry I-TLB, D-TLB of 16 entries (8 out of order) (4 KiB / 2 MiB / 1 GiB pages), a second level of 128 entries for
   fetch and one of 256 entries behind both, and a hardware page-table walker that remembers the upper levels; A/D bits are managed by software
   (Svade-style page faults)
 - cache control for devices that access memory themselves: Zicbom (`cbo.clean`, `cbo.flush`,
@@ -23,7 +23,7 @@ Both have:
   ([linux/README.md](linux/README.md))
 - a TAGE branch predictor (five tagged tables, up to 200 bits of path history) with an
   8192-entry block-based BTB, a history-indexed table for indirect jumps, and a return stack
-- 16 KiB, 4-way I- and D-caches with 64-bit datapaths; the I$ prefetches the next
+- 16 KiB, 4-way I- and D-caches (out of order: an I$ of 32 KiB, 8-way) with 64-bit datapaths; the I$ prefetches the next
   line or two and the targets of jumps, the D$ is non-blocking and has a stride prefetcher
 - optional second-level cache in block RAM, in front of the memory (`L2_KB`, 0 = none; 512 KiB
   recommended): devices see it too, so software doesn't have to know about it
@@ -45,9 +45,9 @@ ROB=64 CORE=ooo make   # out-of-order core with a 64-entry reorder buffer (16, 3
 WIDTH=2 CORE=ooo make  # out-of-order core with two instructions per cycle instead of three
 BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 32)
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
-IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8): many more evictions. IC_PF=0: no prefetch
+IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8; the I$ also 32): many more evictions. IC_PF=0: no prefetch
 DPF=0 L2_KB=256 L2_PF=2 make   # no stride prefetcher; with an L2 that fetches 2 lines ahead
-make mutation          # inject 811 realistic bugs, check every one is caught
+make mutation          # inject 816 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -100,6 +100,7 @@ instruction is compared with the reference ISS (see Verification).
 | Memory shared with a device: random buffers copied behind the caches in M, S and U mode; `cbo.*` privileges and faults, page types, what FENCE and cleaning cost; the copying device itself | 30 | pass |
 | I$ stress: blocks of code that evict each other and get patched, visited in random order, on fast and slow memories; every corner case must occur | 13 | pass |
 | Predictor checkpoint monitor (random, interrupts, paged, returns, lane 1, straddlers, tagged tables at work) | 8 | pass |
+| In-order core only: lines that stores overwrite completely (alone and beside loads, atomics, page tables, code), the second lane's loads, stores, branches and jumps (failing addresses, wrong paths, stale predictions, illegal encodings, checkpoints), two SD at once | 37 | pass |
 | Out-of-order core only: timing, 14 kinds of wrong path, 12 memory-order cases, stores that still take the first memory port, a full load-miss queue, corner cases under a shadow model | 49 | pass |
 | Commit checker self-test (corrupted logs are reported) | 1 | pass |
 | FP programs: hazards, conversions, flags, FS, rounding modes, boxing, reserved encodings, faults | 35 | pass |
@@ -148,38 +149,39 @@ zero-wait memory. Cycles:
 
 | Kernel | In-order | IPC | Out-of-order | IPC | Speedup | OOO, two wide |
 |---|---:|---:|---:|---:|---:|---:|
-| matmul 16×16 | 30921 | 1.04 | 11111 | 2.90 | 2.78x | 16181 |
-| quicksort 512 | 50938 | 1.15 | 40941 | 1.43 | 1.24x | 42102 |
-| CRC32 2 KiB | 98341 | 1.54 | 88102 | 1.72 | 1.12x | 90141 |
-| sieve 4096 | 56733 | 1.20 | 34802 | 1.96 | 1.63x | 37982 |
+| matmul 16×16 | 26310 | 1.22 | 11111 | 2.90 | 2.37x | 16181 |
+| quicksort 512 | 45061 | 1.30 | 40941 | 1.43 | 1.10x | 42102 |
+| CRC32 2 KiB | 96288 | 1.57 | 88102 | 1.72 | 1.09x | 90141 |
+| sieve 4096 | 43588 | 1.57 | 34802 | 1.96 | 1.25x | 37982 |
 
 "Two wide", here and below: the out-of-order core before it took three instructions per cycle, with one or two
 pipeline registers fewer (those cost it 0.4% on CoreMark and 3.9% on small kernels).
+In order, before loads, stores and branches could use the second lane: 30921, 50938, 98341, 56733.
 
 CoreMark per MHz (`bench/coremark/run.sh`, GCC 13.2, everything in the caches):
 
 | | rv64gc | with Zba, Zbb, Zbs | IPC |
 |---|---:|---:|---:|
-| In-order | 3.75 | 4.16 | 1.28, 1.25 |
+| In-order | 4.14 | 4.67 | 1.42, 1.40 |
+| the same, second lane for ALU work only | 3.75 | 4.16 | 1.28, 1.25 |
 | **Out-of-order** | **6.76** | **7.66** | 2.31, 2.30 |
 | the same, two wide | 5.25 | 6.02 | 1.80, 1.81 |
 
 With the gshare predictor before it was 3.63 / 4.02 and (two wide) 4.96 / 5.60.
 
-Branch-heavy kernels (`bench/branchbench.c`). "Before", in order: bimodal and gshare counters with a chooser, a
-256-entry BTB:
+Branch-heavy kernels (`bench/branchbench.c`). "Before", in order: the second lane for ALU work only:
 
 | Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| lexer | 15059 | 17576 | 8525 | 11223 |
-| interpreter | 29091 | 29074 | 15538 | 22499 |
-| binary search | 42676 | 43762 | 34886 | 35220 |
-| binary tree | 19393 | 19513 | 13994 | 14215 |
-| recursion | 11143 | 11450 | 5822 | 8392 |
-| string match | 29358 | 29361 | 13814 | 19838 |
-| LZ decoder | 44188 | 44655 | 27273 | 30771 |
-| small calls | 7537 | 8522 | 4805 | 6159 |
-| mispredicts, whole program | 8655 | 10207 | 8934 | 8846 |
+| lexer | 12938 | 15059 | 8525 | 11223 |
+| interpreter | 28086 | 29091 | 15538 | 22499 |
+| binary search | 42020 | 42676 | 34886 | 35220 |
+| binary tree | 16298 | 19393 | 13994 | 14215 |
+| recursion | 9802 | 11143 | 5822 | 8392 |
+| string match | 22971 | 29358 | 13814 | 19838 |
+| LZ decoder | 39739 | 44188 | 27273 | 30771 |
+| small calls | 7416 | 7537 | 4805 | 6159 |
+| mispredicts, whole program | 8656 | 8655 | 8934 | 8846 |
 
 Linux starting: the first 45 million instructions of an Ubuntu 24.04 session. All of them are the
 kernel's (earlier versions of this file wrongly called them `ls`, `perl` and `dpkg`), 30 cycles before each read reaches the bus (`scripts/measure_ubuntu.sh`). Million cycles:
@@ -250,14 +252,39 @@ misses. 256 KiB of L2, million cycles, each row on top of the one before:
 | + jump targets and one next line prefetched into the I$ | 57.6 | 48.0 | | |
 | + fetch's own second-level I-TLB | **57.3** | **47.3** | **67.8** | **57.6** |
 | the same with 512 KiB of L2 | **54.5** | **44.9** | **62.1** | **52.4** |
+| + in order: whole lines not read | 51.6 | | | |
+| + loads, stores, branches and jumps in the second lane | 48.2 | | | |
+| + a D-TLB of 16 entries | 47.1 | | | |
+| + two neighbouring SD at once | **46.4** | | | |
 
-From the first row to the last with 256 KiB that is 12% fewer cycles in order and 14% out of order, at 60 cycles 11% and 13%.
+From the first row to the one with a second-level I-TLB that is 12% fewer cycles in order and 14% out of order, at 60 cycles 11% and 13%.
 Two second levels for fetch look like one too many: alone, the I-TLB one was worth 1.8% out of order. Beside the shared one
 it is still worth 0.6% in order and 1.3% out of order, because it saves the wait until the walk is the oldest instruction.
 Without SFENCE.VMA for one page in it, it was 0.5% and 0.9%.
 
 **L2 size: 512 KiB** is worth 5% more than 256 at 30 cycles and 8 to 9% at 60. In an earlier version (4 lines ahead, no stride
 prefetcher, out of order, 30 cycles): none 76.7, 128 KiB 57.6, 256 KiB 53.5, 512 KiB 50.8, 1 MiB 49.1.
+
+**I$ size.** Out of order, three wide, 512 KiB of L2, 30 cycles, million cycles for 45 million instructions (`scripts/profile/run.sh`; the
+rows below the second one are hacks for simulation only, with 16 KiB unless it says otherwise):
+
+| | Ubuntu's programs | Linux starting |
+|---|---:|---:|
+| 16 KiB, 4-way | 35.68 | 25.68 |
+| **32 KiB, 8-way** | **34.78** (-2.5%) | **25.06** (-2.4%) |
+| 16-line victim buffer, looked up beside the cache for free | 35.56 (-0.3%) | |
+| re-reference prediction (RRIP) instead of pseudo-LRU | 35.62 (-0.2%) | |
+| a prefetched line is the next victim until it is used | 35.67 (0.0%) | |
+| table of jump targets four times as large | 35.64 (-0.1%) | |
+| two next lines prefetched instead of one | 36.18 (+1.4%) | |
+| ... with 32 KiB, 8-way | 34.99 (-1.9%) | |
+
+With the changes for the clock merged afterwards: 35.50 -> 34.62, -2.5% again. Path estimates (Yosys, `rv64_fetch` alone, two builds)
+show no clear loss: longest path 20.4 / 21.6 -> 19.6 / 21.6 ns, longest one starting in a register 17.8 / 18.0 -> 19.0 / 18.4 (noise 3 to 7%).
+In Vivado it costs no clock that can be seen (`fpga/README.md`), so it is the default; `OOO_IC_KB` in `rtl/rv64_pkg.sv` is the only switch.
+
+Waiting for the I$ still costs 6.0% of the commit slots in the programs (6.5% before): twice the size removes only a part, so most of
+what is left are lines not used for long, or never before.
 
 The D$ misses there 28.6 times per 1000 instructions: 17.3 loads, 11.3 stores. 36% of the misses are the first touch of a line, about
 60% would need a bigger cache and 4% more ways (model): 32 KiB with 8 ways would remove 14% of them.
@@ -272,27 +299,31 @@ There are 7 mispredicts per 1000 instructions here and 2 in the kernel's start. 
 first-level caches and run without translation: within 0.4% of the cycles they took before.
 
 Memory kernels (`bench/membench.c`: 16 KiB of data per stream, or 64 KiB in random order;
-30 cycles before each read reaches the bus). "Before", in order: 16 KiB caches, but one write-back at a time
-and a refill for a store only when it is its turn:
+30 cycles before each read reaches the bus). "Before", in order: the second lane for ALU work only, and lines
+that are overwritten completely were read all the same:
 
 | Kernel | In-order | before | Out-of-order | two wide |
 |---|---:|---:|---:|---:|
-| triad | 33419 | 38557 | 24207 | 24160 |
-| copy | 25764 | 25766 | 11401 | 16265 |
-| stride | 42572 | 43623 | 19074 | 19071 |
+| triad | 16762 | 19241 | 24207 | 24160 |
+| copy | 8838 | 11635 | 11401 | 16265 |
+| stride | 24023 | 24292 | 19074 | 19071 |
 | chase | 35231 | 35231 | 36127 | 36125 |
-| update | 42197 | 42234 | 14332 | 14391 |
-| histogram | 35082 | 35082 | 23815 | 23833 |
-| scatter | 31992 | 90814 | 26947 | 26958 |
+| update | 41172 | 42197 | 14332 | 14391 |
+| histogram | 16287 | 18337 | 23815 | 23833 |
+| scatter | 25622 | 26316 | 26947 | 26958 |
 
 With 256 KiB of second-level cache, which holds all their data (so this shows what a hit is worth, not what a program gains):
 
 | | triad | copy | stride | chase | update | histogram | scatter |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| In-order | 18522 | 10808 | 13875 | 9829 | 17951 | 19222 | 17811 |
+| In-order | 12571 | 8323 | 8837 | 9829 | 16960 | 14714 | 17156 |
+| In-order, before | 14623 | 8327 | 9006 | 9829 | 17985 | 16764 | 17507 |
 | Out-of-order | 9306 | 6447 | 8250 | 10701 | 6662 | 8296 | 17521 |
 
-The kernels start with a clean D$. `triad` got 4% slower out of order: early refills for its stores
+The kernels start with a clean D$. In order, `copy` and `scatter` had first become 2.5% and 4.5%
+slower with the second lane. In `copy` the stores waited at most 7 cycles for the rest of their line, which itself waited for loads from
+memory, and then read the line after all: 15 now. In `scatter` no refill for a later store could start while data of any line came in: now
+only the oldest store's own line holds it back. `triad` got 4% slower out of order: early refills for its stores
 take MSHRs that its loads could use. Three instructions per cycle bring nothing here; the store queue of 16
 entries helps `copy`, and the whole program (which also fills the arrays): 577,000 -> 416,000 cycles.
 
@@ -363,14 +394,23 @@ entries helps `copy`, and the whole program (which also fills the arrays): 577,0
   path can lead anywhere, and reading a device register can change it.
 
 ### Issue (asymmetric dual issue)
-- **Lane 0** executes everything. **Lane 1** executes ALU work only: OP,
-  OP-IMM (including every Zba/Zbb/Zbs instruction), LUI, AUIPC, and their
-  compressed forms.
+- **Lane 0** executes everything. **Lane 1** executes ALU work (OP,
+  OP-IMM including every Zba/Zbb/Zbs instruction, LUI, AUIPC, and their
+  compressed forms), and what the other lane leaves free of the units there is one of:
+  - *a load or store* (integer; no atomic or CBO) beside ALU work, a branch or a jump
+  - *a branch or jump* beside ALU work, a multiply or divide, a load or store
+  - *a second SD* beside an SD, if both use the same base register and lie in the same 16 bytes of offset
+    (`sd ra,8(sp); sd s0,0(sp)`): function entries, `memset`, page copies
 - The two oldest instructions issue together when:
   - the second is lane-1 capable
   - it doesn't read the first's result
   - neither waits on a late result (below)
   - the first isn't a trap/MRET/SRET/SFENCE.VMA/FENCE.I/refetch/fetch fault
+  - no wrong kind of prediction sits on a load, store or branch pair, and a load beside ALU work doesn't write the same register
+- There is still one branch unit, one address adder with its D-TLB port, and one cache port; `ex_c1` and `ex_m1` say whether
+  lane 1 has them. A load or store of lane 1 changes places with its partner on the way to M1, so the memory pipe is always
+  lane 0 there. The second SD needs no address of its own: the store buffer gets both, and both must be in the same page of
+  cached RAM. If they aren't, both are fetched again and issued one by one.
 - **Late results:** loads, AMOs and (with `MUL_LATENCY=2`) multiplies produce
   their value in M2. An instruction that needs it waits one cycle in ID while
   the producer is in EX, then picks it up from M2 in EX.
@@ -394,10 +434,10 @@ entries helps `copy`, and the whole program (which also fills the arrays): 577,0
   entered EX in that cycle is dropped. Traps, MRET, SRET, FENCE.I, SFENCE.VMA,
   satp writes and refetches redirect the same way from
   lane 0. A taken prediction on a lane-1 instruction redirects and evicts
-  that BTB entry.
+  that BTB entry. A branch or jump in lane 1 is checked by the same unit, and only lane 1 behind it is wrong then.
 - EX is the commit point. Everything past EX completes, so M1/M2 never
-  squash. Lane 0 detects all exceptions (including AMO address faults) and
-  takes interrupts. Any lane-0 redirect squashes lane 1.
+  squash. Lane 0 takes all exceptions and interrupts, except those of a load or store in lane 1: then lane 0 commits
+  and lane 1 alone traps or waits for its page walk. Any lane-0 redirect squashes lane 1, whose exception then never happened.
 - An instruction that raises an exception or misses in a TLB is dropped from EX,
   with everything behind it. The trap (one cycle later) or the page walk works from
   saved registers, so the address checks don't reach the stall or the trap logic.
@@ -472,7 +512,7 @@ instruction is known.
   Only finished walks fill it. SFENCE.VMA for one page drops that page's entry
   and the superpages in the same half of the address space; every other flush empties it. A walk that
   ends during a flush fills nothing.
-- **D-TLB** (in EX, with its own address adder): same structure. EX is the commit
+- **D-TLB** (in EX, with its own address adder): same structure, 16 entries (8 in the out-of-order core). EX is the commit
   point, so page faults are precise like every other exception, and M1/M2
   and the D$ only see physical addresses.
 - Entries keep R/W/X/U/D and whether the page is cached, and are rechecked on every access (privilege, SUM
@@ -512,6 +552,9 @@ the cache itself.
   from the youngest store that has it, the rest from the cache.
   While the oldest store waits for its line, the D$ looks up the ones behind it every
   other cycle and starts their refills.
+- **Whole lines:** four SD in ascending order that fill a line (page copies, `memset`) are marked as one, and the line isn't
+  read from memory: a miss only takes a place in the cache. While a run of them is still growing at the head of the buffer, its
+  first store waits up to 15 cycles for the rest (not if a load, atomic or walk needs the buffer empty).
 - **Loads** look up D$ and store buffer in M1.
   - *hit:* data in M2, as before
   - *miss:* the load leaves the pipe and waits in a 4-entry **load-miss
@@ -562,7 +605,7 @@ the cache itself.
   software has just dropped must not come back because of an earlier load.
 
 ### I-cache, bus
-- **I$:** 16 KiB, 4-way, 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
+- **I$:** 16 KiB, 4-way (out of order 32 KiB, 8-way: `OOO_IC_KB` in `rv64_pkg.sv`), 32-byte lines, tree pseudo-LRU, doubleword rows (one 8-byte
   fetch block per row). Up to 4 refills in flight. They write beats as they arrive,
   and each can be fetched from the next cycle on; the line they replace stays usable
   until the first beat.
@@ -574,7 +617,7 @@ the cache itself.
   missed which line was fetched four lines earlier. When that one comes by again, the line that
   missed is fetched ahead. It knows nothing of jumps; it learns the order of the lines.
 - **Size:** both caches are looked up with untranslated address bits, so a way is at most
-  a page (4 KiB). More than 16 KiB takes more ways.
+  a page (4 KiB). More than 16 KiB takes more ways: the out-of-order core's I$ has 8 (`IC_KB=32`).
 - **BIU:** one AXI4 master port with independent reads and writes:
   - reads: AXI IDs 0-3 are the D$'s misses, 8-11 the I$'s, 15 uncached. All can
     be in flight together and their data may interleave.
@@ -920,7 +963,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 1102 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 1164 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any
@@ -968,8 +1011,7 @@ From v6:
 * 0 PMP entries (OpenSBI works without them, but warns); no ASIDs; no
   debug triggers; no Zcb/Zbc/Zbkb.
 * One page walk at a time.
-* The in-order core's lane 1 is ALU-only, which limits load/multiply-heavy
-  code (see matmul).
+* The in-order core has one memory port, one branch unit and one multiplier: two loads never issue together.
 * Out-of-order core: CSR accesses serialise, one dirty line is written back at
   a time, and the issue queue and register file are written for
   clarity rather than FPGA speed. Next steps are in `docs/ooo.md`.

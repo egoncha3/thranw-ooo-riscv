@@ -53,7 +53,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 152 MHz in order, 137 MHz out of order** (ZU7EV; `fpga/README.md`).
+  earlier versions. **Vivado: 152.7 MHz in order, 143.4 MHz out of order** (ZU7EV; `fpga/README.md`).
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
@@ -78,10 +78,17 @@ Verilator comes first on `PATH`.
 - Cuts for the clock of the out-of-order core (`fpga/README.md`, "From 131.8 towards 150 MHz"): 131.8 -> 137.0 MHz in Vivado (commit
   7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
   cycles with 512 KiB). A second set (commit 1c99e32) went through the rest of the report, without a lost cycle by the kernels and
-  CoreMark. Neither has been through Vivado yet.
-- The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
-  before the second memory port), 5.2 billion two wide.
-- 1102 injected bugs, all with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
+  CoreMark: 138.2 MHz; 143.4 with the I$ of 32 KiB, mostly luck in placement. Wires are the limit now, not logic (`fpga/README.md`).
+- Fewer cycles in the in-order core: loads, stores, branches and jumps in lane 1 as well, whole lines not read, two neighbouring SD
+  at once, a D-TLB of 16 entries. Ubuntu's user part with 512 KiB L2: 54.53 -> 46.36 million cycles (-15%). `CORE=inorder
+  scripts/profile/run.sh` shows what each lost issue slot waited for. CoreMark 3.75 -> 4.14 per MHz.
+  The D$'s `PF_FILL` (refills for later stores start while another line comes in) is off in the out-of-order core: there it would give 0.3% on membench.
+  Vivado: 152.7 MHz, no clock lost (`fpga/README.md`, "The second lane").
+  Tried and not kept: 8 entries in the load-miss queue (0.1%), atomics that start before the store buffer is empty (0.5%).
+- The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
+  memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),
+  no failed unit, disk contents read back right, ping. Not run on our core: ssh, apt, gcc, python3, reboot, swap; the in-order core.
+- 1164 injected bugs, all with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
@@ -105,12 +112,12 @@ Verilator comes first on `PATH`.
    |---|---:|---:|---:|
    | 4 KiB, 2-way (until v7) | 63 | 13 | 31 |
    | 8 KiB, 2-way | 39 | 10 | 25 |
-   | 16 KiB, 4-way (now) | 26 | 6 | 19 |
+   | 16 KiB, 4-way (now; the out-of-order I$: 32 KiB, 8-way) | 26 | 6 | 19 |
    | 32 KiB, 4-way | 19 | 4 | 15 |
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
    (All of this is the start of the kernel. On programs the D$ misses 28.6 times per 1000 instructions; 32 KiB with 8 ways would
-   remove 14% of that.) Translation is done for now: bigger 8-entry TLBs (16 + 16) would give another 0.5%, ASIDs nothing, as Linux hardly
+   remove 14% of that.) Translation is done for now: bigger 8-entry TLBs (16 + 16) would give another 0.5% out of order (in order the D-TLB has 16: 2.1%), ASIDs nothing, as Linux hardly
    writes `satp` there (45 times in 45 million instructions).
    I$ misses still leave nothing to decode for about 9% of the out-of-order core's cycles there.
 5. Size, if it matters again: a register file of their own for f registers (`rv64_ooo_prf` has 13 read and 5 write ports now).

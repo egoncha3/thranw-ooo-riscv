@@ -64,6 +64,7 @@ module rv64_dcache #(
   parameter int MSHRS = 2,                       // 2..8
   parameter int WBS   = 4,                       // write-back queue (power of two, >= 2)
   parameter int COH   = 0,                       // 1: coherent with another D$, through rv64_hub
+  parameter bit PF_FILL = 1'b0,                  // look up later stores while a refill of another line comes in, too
   parameter int MW    = $clog2(MSHRS)            // (derived)
 )(
   input  logic          clk,
@@ -319,11 +320,11 @@ module rv64_dcache #(
   assign p1_hw = (COH != 0 && p1_wx) ? p1_h & p1_x : p1_h;
 
   // MSHRs: match, free one, ways already promised to a refill
-  logic            p0_mm, p1_mm, free_v;
+  logic            p0_mm, p1_mm, free_v, p1_fill;  // p1_fill: a beat of p1_line comes in
   logic [MW-1:0]   p0_mid, free_id;
   logic [WAYS-1:0] p0_pw, p1_pw, p0_mway;          // p0_mway: of the line being refilled
   always_comb begin
-    p0_mm = 1'b0;  p1_mm = 1'b0;  p0_mid = '0;
+    p0_mm = 1'b0;  p1_mm = 1'b0;  p0_mid = '0;  p1_fill = 1'b0;
     p0_pw = '0;    p1_pw = '0;    p0_mway = '0;
     p1_wbh = 1'b0;
     for (int i = 0; i < WBS; i++) begin
@@ -333,7 +334,7 @@ module rv64_dcache #(
     for (int i = 0; i < MSHRS; i++) begin
       if (m_v[i]) begin
         if (m_line[i] == p0_line) begin p0_mm = 1'b1; p0_mid = MW'(i); p0_mway = m_way[i]; end
-        if (m_line[i] == p1_line) p1_mm = 1'b1;
+        if (m_line[i] == p1_line) begin p1_mm = 1'b1; p1_fill = fill_valid && (fill_mshr == MW'(i)); end
         if (m_set[i] == p0_idx) p0_pw = p0_pw | m_way[i];
         if (m_set[i] == p1_idx) p1_pw = p1_pw | m_way[i];
       end
@@ -787,8 +788,8 @@ module rv64_dcache #(
       sp_wrote   <= 1'b0;
       sp_new     <= 64'b0;
     end else begin
-      // The store's line is on its way, no beat of it yet: time for a later store
-      pf_turn <= (idle && !pf_turn && !pb_turn && !pb_go && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
+      // The store's line is on its way, no beat of it yet (without PF_FILL: of no line): time for a later store
+      pf_turn <= (idle && !pf_turn && !pb_turn && !pb_go && st_req && p1_mm && !(PF_FILL ? p1_fill : fill_valid) && pf_req) || hp_go;
       pf_hw   <= hp_go;
       alt_line <= hp_go ? hp_line : pf_addr[31:5];     // (pf_req and pf_addr stay as they are for the next cycle)
       hp_late <= (!hp_req || pf_hw) ? 3'd0 : (hp_late == 3'd7) ? 3'd7 : hp_late + 3'd1;

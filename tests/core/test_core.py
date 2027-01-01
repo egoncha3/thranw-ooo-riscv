@@ -2628,8 +2628,8 @@ def test_timing_dual_issue_ipc():
 @in_order_only
 def test_timing_load_use_and_forwarding():
     # lw; add-using-it: the add can't pair with its producer and waits one
-    # cycle (load-use) -> 3 cycles per pair, vs 1 cycle when independent
-    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 3.0
+    # cycle (load-use) -> 2 cycles per pair (the next lw goes beside the add), vs 1 cycle when independent
+    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 2.0
     # ALU -> ALU dependence across cycles is forwarded with no stall
     assert slope("fwd_alu", "    add x1, x1, x2\n") == 1.0
 
@@ -2981,6 +2981,10 @@ def test_predictor_checkpoints(kind):
         .align 3
 3:      addi x17, x5, -20
         seqz x17, x17
+        divu x16, x19, x18      # (long enough for fetch to get there)
+        nop
+        nop
+        nop
 4:      divu x14, x5, x18
         bnez x14, 5f            # always taken
         addi x6, x6, 1
@@ -3457,14 +3461,15 @@ def test_cache_dcache_conflicts():
 
 @default_caches
 def test_cache_icache_lru():
-    # The same with functions a way apart: A, B, A, C, A, D, A, E
+    # The same with functions a way apart: A, B, A, C, A, D, A, E (8 ways: up to I)
+    n, cold = sim.IC_WAYS, 3 if sim.IC_WAYS == 4 else 5
     funcs = "".join(f"""
         .balign {WAY}
         .space {WAY // 2}              # move the functions off the main loop's set
 {20 + k}:     addi x{7 + k}, x{7 + k}, 1
         ret
-""" for k in range(5))
-    body = "        li   x6, 40\n1:\n" + "".join(f"        call 20f\n        call {21 + k}f\n" for k in range(4)) + f"""
+""" for k in range(n + 1))
+    body = "        li   x6, 40\n1:\n" + "".join(f"        call 20f\n        call {21 + k}f\n" for k in range(n)) + f"""
         addi x6, x6, -1
         bnez x6, 1b
         j    29f
@@ -3472,24 +3477,25 @@ def test_cache_icache_lru():
 29:     nop
     """
     res = cycles_of("ic_lru", body)
-    # C, D and E miss every call. (An unpredicted ret may fetch a cold line of the
-    # wrong path once.) If A were replaced, that would be 4 x 40 more. The jump prefetcher
+    # C, D and E miss every call (8 ways: five of the eight). (An unpredicted ret may fetch a cold line of the
+    # wrong path once.) If A were replaced, that would be 4 x 40 more (8 x 40). The jump prefetcher
     # may be in time for a few.
     # Out of order the wrong path behind one ret in each round lasts long enough to do so every time
-    assert 3 * 40 - 8 <= res["imiss"] <= (4 if sim.OOO else 3) * 40 + 4, res
+    assert cold * 40 - 8 <= res["imiss"] <= (cold + sim.OOO) * 40 + 4, res
 
 
 @default_caches
 def test_cache_icache_warm():
-    # 12 KiB of code stay in the 16 KiB I$. Cold, only the first line of each
+    # 12 KiB of code stay in the 16 KiB I$ (28 in 32). Cold, only the first line of each
     # page is a miss: the others have been asked for when fetch gets there
-    n = 12 * 1024 // 4
+    kb = sim.CACHES["IC_KB"] - 4
+    n = kb * 1024 // 4
     loop = "    .option push\n    .option norvc\n" + \
         "".join(f"    addi x{1 + i % 8}, x{1 + i % 8}, 1\n" for i in range(n)) + "    .option pop\n"
     res = cycles_of("ic_warm", loop)
     assert res["imiss"] == 0, res
     cold = cycles_of("ic_cold", loop, warm=False)
-    assert 3 <= cold["imiss"] <= 5, cold
+    assert kb // 4 <= cold["imiss"] <= kb // 4 + 2, cold
 
 
 def test_cache_icache_prefetch():
@@ -3527,14 +3533,15 @@ def test_cache_icache_jumps():
 def test_cache_icache_jumps_far_apart():
     """A line that has a jump target in the table is left after one cycle, for one 64 KB away (another
     tag). The target is asked for all the same."""
-    # near -> far -> c -> d -> five lines of one set, which throw each other out; the first of
-    # them is stored under `near`
-    order = ["near", "far", "c", "d"] + [f"m{k}" for k in range(5)]
-    place = {"near": 0, "c": 0x40, "d": 0x80, **{f"m{k}": 0x1100 + 0x1000 * k for k in range(5)}, "far": 0x11020}
+    # near -> far -> c -> d -> one more line of a set than it has ways, which throw each other out;
+    # the first of them is stored under `near`
+    n = sim.IC_WAYS + 1
+    order = ["near", "far", "c", "d"] + [f"m{k}" for k in range(n)]
+    place = {"near": 0, "c": 0x40, "d": 0x80, **{f"m{k}": 0x1100 + 0x1000 * k for k in range(n)}, "far": 0x11020}
     code, at = "", 0
     for name in sorted(place, key=place.get):
         code += f"    .space {place[name] - at}\n{name}:"
-        if name == "m4":
+        if name == f"m{n - 1}":
             code += "    addi x6, x6, -1\n    bnez x6, near\n    j    29f\n"
             at = place[name] + 12
         else:
@@ -3544,6 +3551,8 @@ def test_cache_icache_jumps_far_apart():
     res = check_vs_iss("ic_jumps_far", programs.wrap(body), mem_check=True, mem_maxlat=0, mem_minlat=10)
     assert res["mem_seen"]["jump target of a line left at once for a far one"] >= 20, res["mem_seen"]
 
+
+FETCH_PAGES = 11 if sim.IC_WAYS == 8 else 6      # more lines per set than the I$ has ways
 
 ICACHE_EVENTS = [
     "miss", "prefetch starts", "fetch from a line being refilled", "fetch waits for a line on its way",
@@ -3560,7 +3569,7 @@ def test_random_fetch(seed):
     """Code that keeps evicting itself from the I$ and gets patched, on fast, random and
     slow memories."""
     paged = {"mode": "US"[seed % 2], "pages": "4k"} if seed % 3 == 2 else None
-    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged),
+    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged, pages=FETCH_PAGES),
                  mem_minlat=(0, 0, 25, 0)[seed % 4], mem_maxlat=(None, 0, 3, 8)[seed % 4])
 
 
@@ -3590,7 +3599,7 @@ def test_icache_corner_cases():
     seen = Counter()
     # (300 cycles: a refill that takes longer than the D$ flush of a FENCE.I)
     for k, (lat, extra, jumps) in enumerate([(None, 0, 500), (0, 25, 500), (3, 10, 500), (0, 300, 100)]):
-        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps),
+        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps, pages=FETCH_PAGES),
                            mem_check=True, mem_maxlat=lat, mem_minlat=extra)
         seen.update(res["mem_seen"])
     missing = {what: seen[what] for what in ICACHE_EVENTS if seen[what] < 3}
@@ -3650,7 +3659,7 @@ def test_directed_pte_changed_without_sfence():
     """A PTE that gets another page and more rights, no SFENCE.VMA: old or new page, both are right, but nothing
     between the two. A second entry in the walker's TLB beside the old one gave the OR of both addresses."""
     pte = lambda ppn, bits: f"{ppn << 10 | bits:#x}"  # noqa: E731
-    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 12
+    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 24      # (the in-order D-TLB has 16 entries)
     body = f"""
         la   x9, pt_l0 + {8 * 0x130}      # the PTE of page 0x80130000
         li   x8, 0x80130000

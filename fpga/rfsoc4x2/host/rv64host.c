@@ -133,6 +133,14 @@ static int fdt_text(struct blob *b, const char *node, const char *prop, const ch
     return 0;
 }
 
+/* The kernel's command line, with the date for systemd: the processor has no clock that knows it. Others ignore it. */
+static int fdt_args(struct blob *b, const char *text) {
+    uint32_t n; char s[512]; uint8_t *p = fdt_find(b, "chosen", "bootargs", &n);
+    if (!p) return fail("device tree: no chosen/bootargs");
+    snprintf(s, sizeof s, "%s systemd.clock_usec=%llu", text ? text : (char *)p, (unsigned long long)today());
+    return fdt_text(b, "chosen", "bootargs", s);
+}
+
 /* ------------------------------------------------------------------ virtio */
 enum { DISK, NET, RANDOM, DEVICES };
 enum { RX = 0, TX = 1 };
@@ -142,7 +150,7 @@ enum { RX = 0, TX = 1 };
 struct queue { int ready; uint32_t num, desc, drv, dev; uint16_t seen; };
 struct piece { uint32_t addr, len; int write; };
 static struct queue queues[DEVICES][2];
-static int disk = -1, disk_ro, net_on;
+static int disk = -1, disk_ro, net_on, no_enter;
 static uint64_t disk_size;
 static struct { unsigned long reads, writes, sent, received, bad; } stats;
 
@@ -432,6 +440,7 @@ static const char *usage =
     "  --mem MiB       RAM for Linux (default 1792: all)\n"
     "  --append TEXT   kernel command line instead of the device tree's\n"
     "  --limit S       give up after so many seconds\n"
+    "  --no-enter      attach: without pressing enter for a new prompt\n"
     "Ctrl-] leaves the console; the processor goes on until `stop`.\n";
 
 int host_main(int argc, char **argv) {
@@ -442,6 +451,7 @@ int host_main(int argc, char **argv) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--ro")) { disk_ro = 1; continue; }
         if (!strcmp(a, "--no-disk")) { no_disk = 1; continue; }
+        if (!strcmp(a, "--no-enter")) { no_enter = 1; continue; }
         if (!strcmp(a, "-v")) { verbose = 1; continue; }
         if (strncmp(a, "--", 2)) { arg = a; continue; }
         if (!v) return fail("%s: what?", a);
@@ -492,7 +502,7 @@ int host_main(int argc, char **argv) {
         if (!(reg_rd(STATUS) & ON)) return fail("the processor isn't running");
         memset(queues, 0, sizeof queues);
         reg_wr(CTRL, RUN | CON_WAIT);
-        reg_wr(CON_RX, '\r');
+        if (!no_enter) reg_wr(CON_RX, '\r');
         /* requests that nobody answered meanwhile */
         serve_devices(0xFF00);
         for (int d = 0; d < DEVICES; d++) for (int q = 0; q < 2; q++) if (!(d == NET && q == RX)) serve_queue(d, q);
@@ -505,7 +515,7 @@ int host_main(int argc, char **argv) {
             for (int i = 0; i < 3; i++) { snprintf(name, sizeof name, "%s/%s", dir, f[i]); if (read_file(name, b[i])) return 1; }
             uint32_t hz = reg_rd(HZ);
             if (fdt_word(&t, "cpus", "timebase-frequency", 0, hz) || fdt_word(&t, "serial", "clock-frequency", 0, hz) ||
-                fdt_word(&t, "memory", "reg", 3, mb << 20) || (append && fdt_text(&t, "chosen", "bootargs", append))) return 1;
+                fdt_word(&t, "memory", "reg", 3, mb << 20) || fdt_args(&t, append)) return 1;
             uint32_t end = RAM + (mb << 20);
             if (initrd) {
                 struct blob r;

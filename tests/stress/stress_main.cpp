@@ -47,6 +47,11 @@ int main(int argc, char** argv) {
         t->clk = 1; t->eval(); cyc++;
         if (Verilated::gotFinish()) { reason = 3; break; }
         if (t->retire_valid || t->trap_valid) last = cyc;
+        auto lane1 = [&] {
+            log.push_back({{1, t->retire_pc1, t->retire_inst1, t->retire_we1 ? t->retire_rd1 : ~0ull, t->retire_wdata1,
+                            t->retire_st1 ? t->retire_st_addr1 : ~0ull, t->retire_st_be1, t->retire_st_data1, t->retire_fflags1}});
+        };
+        if (t->retire_valid1 && t->retire_swap) lane1();             // (the older one)
         const size_t first = log.size();
         if (t->retire_valid) {
             log.push_back({{1, t->retire_pc, t->retire_inst, t->retire_we ? t->retire_rd : ~0ull, t->retire_wdata,
@@ -54,9 +59,7 @@ int main(int argc, char** argv) {
             if (t->retire_late) late[t->retire_lid] = first;
             if (t->retire_fp) fp[t->retire_fid] = first;
         }
-        if (!ending && t->retire_valid1)
-            log.push_back({{1, t->retire_pc1, t->retire_inst1, t->retire_we1 ? t->retire_rd1 : ~0ull, t->retire_wdata1,
-                            t->retire_st1 ? t->retire_st_addr1 : ~0ull, t->retire_st_be1, t->retire_st_data1, t->retire_fflags1}});
+        if (!ending && t->retire_valid1 && !t->retire_swap) lane1();
         if (!ending && t->retire_valid1 && t->retire_valid2)
             log.push_back({{1, t->retire_pc2, t->retire_inst2, t->retire_we2 ? t->retire_rd2 : ~0ull, t->retire_wdata2,
                             t->retire_st2 ? t->retire_st_addr2 : ~0ull, t->retire_st_be2, t->retire_st_data2, t->retire_fflags2}});
