@@ -30,6 +30,8 @@ module rv64_soc #(
   parameter int          DPF            = 4,        // loads in equal steps fetched so many ahead (0: off)
   parameter int          BP_CKPTS       = OOO ? 32 : 16,
   parameter int          ROB            = 32,       // its reorder buffer entries
+  parameter bit          COPIES         = 1'b1,    // these two: rv64_ooo_core
+  parameter bit          EX_WR          = 1'b1,
   parameter int          WIDTH          = OOO ? 3 : 2,   // instructions per cycle (out-of-order: 2 or 3)
   parameter int          L2_KB          = 0,        // second-level cache (0: none), its ways, ...
   parameter int          L2_WAYS        = 4,
@@ -134,7 +136,7 @@ module rv64_soc #(
 
   // The core: in-order (rv64_core) or out-of-order (rv64_ooo_core)
   if (OOO) begin : g_ooo
-    rv64_ooo_core #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .W(WIDTH), .FPU(FPU),
+    rv64_ooo_core #(.COPIES(COPIES), .EX_WR(EX_WR), .RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .W(WIDTH), .FPU(FPU),
                     .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF), .DPF(DPF)) u_core (
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),

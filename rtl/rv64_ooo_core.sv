@@ -45,7 +45,11 @@ module rv64_ooo_core
   parameter int          LMQ         = 8,         // load-miss queue
   parameter int          MSHRS       = 4,         // D$ misses in flight (no more: read IDs 4..7 are the devices')
   parameter int          RCK         = 8,         // rename checkpoints
-  parameter int          DPW         = 8          // load-wait predictor: 2**DPW bits
+  parameter int          DPW         = 8,         // load-wait predictor: 2**DPW bits
+  // To find out what they cost in area and clock. The program sees no difference
+  parameter bit          COPIES      = 1'b1,      // readers of a copied register take the source (rv64_ooo_rename)
+  parameter bit          EX_WR       = 1'b1       // results just worked out reach EX from write registers; 0: they go into the
+                                                  // operand registers in the cycle before, the same cycles
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -370,7 +374,7 @@ module rv64_ooo_core
     assign n_link[g] = (wb_sel == WB_PC4);
     // mv rd, rs: addi rd, rs, 0 or (compressed) add rd, x0, rs. li rd, 0 is one, too
     assign n_cp2[g]  = n_inst[g][5];
-    assign n_cp[g]   = n_inst[g][14:12] == 3'd0 && n_inst[g][11:7] != 5'd0 && ((n_inst[g][6:0] == 7'h13 && n_inst[g][31:20] == 12'd0) ||
+    assign n_cp[g]   = COPIES && n_inst[g][14:12] == 3'd0 && n_inst[g][11:7] != 5'd0 && ((n_inst[g][6:0] == 7'h13 && n_inst[g][31:20] == 12'd0) ||
                        (n_inst[g][6:0] == 7'h33 && n_inst[g][31:25] == 7'd0 && n_inst[g][19:15] == 5'd0));
     assign cp_rs[g]  = n_cp2[g] ? n_inst[g][24:20] : n_inst[g][19:15];
     // Who reads what a slot before copies reads the copy's source at once. (That stays right if they don't
@@ -586,7 +590,7 @@ module rv64_ooo_core
     for (int i = W - 1; i >= 0; i--) if (d_cf[i]) ck_slot = WW'(i);
   end
 
-  rv64_ooo_rename #(.ROB(ROB), .NA(NA), .RCK(RCK), .W(W)) u_rename (
+  rv64_ooo_rename #(.COPIES(COPIES), .ROB(ROB), .NA(NA), .RCK(RCK), .W(W)) u_rename (
     .clk      (clk),
     .rst_n    (rst_n),
     .fire     (fire),
@@ -982,7 +986,7 @@ module rv64_ooo_core
   if (FPU) begin : g_rd3
     assign pr_ra[NRD-1]  = i_s3;
     assign pr_src[NRD-1] = {i_b3[3], i_b3[BKW-1:0]};
-    assign rd_s3        = pr_rd[NRD-1];
+    assign rd_s3        = pr_op[NRD-1];
   end else begin : g_no_rd3
     assign rd_s3        = 64'b0;
   end
@@ -1009,24 +1013,43 @@ module rv64_ooo_core
   (* keep = "true" *) logic [NWR-1:0][63:0] ex_wr;
   always_ff @(posedge clk) ex_wr <= pr_wd;
 
+  // What the operand registers get: what was read, or without EX_WR a result that is only just being worked out
+  logic [NRD-1:0][63:0] pr_op;
+  logic [NRD-1:0][4:0]  pr_b;                    // where each port's value is, as in the issue queue
+  always_comb begin
+    pr_b = '0;
+    pr_b[6:0]     = {i_b2[3], i_b2[2], i_b1[2], i_b2[1], i_b1[1], i_b2[0], i_b1[0]};
+    if (W == 3) pr_b[8:7] = {i_b2[NIP-1], i_b1[NIP-1]};
+    pr_b[NRC + W] = sa_b1;
+    if (FPU) pr_b[NRD-1] = i_b3;
+  end
+  for (genvar r = 0; r < NRD; r++) begin : g_op
+    logic [63:0] f;
+    always_comb begin
+      f = 64'b0;
+      for (int w = 0; w < NWR; w++) if (pr_b[r][2:0] == 3'(w)) f = f | mx_w[w];
+    end
+    assign pr_op[r] = (!EX_WR && pr_b[r][4]) ? f : pr_rd[r];
+  end
+
   // Where an operand comes from in EX, one-hot: {the write registers, align stage, read at issue}. Known at issue
   localparam int OSW = NWR + 2;
   logic [NIP-1:0][OSW-1:0] i_o1, i_o2;
   logic [OSW-1:0]          i_o3, sa_o1;
   for (genvar p = 0; p < NIP; p++) begin : g_os
     for (genvar w = 0; w < NWR; w++) begin : g_w
-      assign i_o1[p][2+w] = i_b1[p][4] && i_b1[p][2:0] == 3'(w);
-      assign i_o2[p][2+w] = i_b2[p][4] && i_b2[p][2:0] == 3'(w);
+      assign i_o1[p][2+w] = EX_WR && i_b1[p][4] && i_b1[p][2:0] == 3'(w);
+      assign i_o2[p][2+w] = EX_WR && i_b2[p][4] && i_b2[p][2:0] == 3'(w);
     end
-    assign i_o1[p][1:0] = {i_s1_ld[p], !i_s1_ld[p] && !i_b1[p][4]};
-    assign i_o2[p][1:0] = {i_s2_ld[p], !i_s2_ld[p] && !i_b2[p][4]};
+    assign i_o1[p][1:0] = {i_s1_ld[p], !i_s1_ld[p] && !(EX_WR && i_b1[p][4])};
+    assign i_o2[p][1:0] = {i_s2_ld[p], !i_s2_ld[p] && !(EX_WR && i_b2[p][4])};
   end
   for (genvar w = 0; w < NWR; w++) begin : g_os3
-    assign i_o3[2+w]  = i_b3[4]  && i_b3[2:0]  == 3'(w);
-    assign sa_o1[2+w] = sa_b1[4] && sa_b1[2:0] == 3'(w);
+    assign i_o3[2+w]  = EX_WR && i_b3[4]  && i_b3[2:0]  == 3'(w);
+    assign sa_o1[2+w] = EX_WR && sa_b1[4] && sa_b1[2:0] == 3'(w);
   end
-  assign i_o3[1:0]  = {i_s3_ld,  !i_s3_ld  && !i_b3[4]};
-  assign sa_o1[1:0] = {sa_s1_ld, !sa_s1_ld && !sa_b1[4]};
+  assign i_o3[1:0]  = {i_s3_ld,  !i_s3_ld  && !(EX_WR && i_b3[4])};
+  assign sa_o1[1:0] = {sa_s1_ld, !sa_s1_ld && !(EX_WR && sa_b1[4])};
 
   // ===========================================================================
   // EX, port 0: ALU, branches, MUL, DIV, floating point
@@ -1063,8 +1086,8 @@ module rv64_ooo_core
       x0_v     <= i_v[0];
       x0_rob   <= i_rob[0];
       x0_d     <= i_d[0];
-      x0_r1    <= pr_rd[0];
-      x0_r2    <= pr_rd[1];
+      x0_r1    <= pr_op[0];
+      x0_r2    <= pr_op[1];
       x0_o1    <= i_o1[0];
       x0_o2    <= i_o2[0];
       x0_r3    <= rd_s3;
@@ -1311,8 +1334,8 @@ module rv64_ooo_core
         x1_v[k]   <= i_v[P];
         x1_rob[k] <= i_rob[P];
         x1_d[k]   <= i_d[P];
-        r1        <= pr_rd[RD];
-        r2        <= pr_rd[RD+1];
+        r1        <= pr_op[RD];
+        r2        <= pr_op[RD+1];
         o1        <= i_o1[P];
         o2        <= i_o2[P];
         imm       <= {{32{im[31]}}, im};
@@ -1403,8 +1426,8 @@ module rv64_ooo_core
     .i_valid      (i_v[2]),
     .i_rob        (i_rob[2]),
     .i_d          (i_d[2]),
-    .i_op1        (pr_rd[4]),
-    .i_op2        (pr_rd[5]),
+    .i_op1        (pr_op[4]),
+    .i_op2        (pr_op[5]),
     .i_ix         (i_ix),
     .i_o1         (i_o1[2]),
     .i_o2         (i_o2[2]),
@@ -1421,7 +1444,7 @@ module rv64_ooo_core
     .i_sq         (i_pos[SW+KW:KW]),
     .b_valid      (sa_v),
     .b_i_rob      (sa_rob),
-    .b_i_op1      (pr_rd[NRC + W]),
+    .b_i_op1      (pr_op[NRC + W]),
     .b_i_o1       (sa_o1),
     .b_i_ix       (sa_ix),
     .b_i_imm      ({{32{sa_im[31]}}, sa_im}),
@@ -1446,7 +1469,7 @@ module rv64_ooo_core
     .s_rob        (i_rob[3]),
     .s_sq         (s_pos[SW+KW-1:KW]),
     .s_size       (s_ctl[20:19]),
-    .s_op         (pr_rd[6]),
+    .s_op         (pr_op[6]),
     .s_o          (i_o2[3]),
     .lk_tag       (lk_tag),
     .lk_hit       (lk_hit),

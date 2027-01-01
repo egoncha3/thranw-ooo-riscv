@@ -14,7 +14,9 @@ module rv64_fpga_top #(
   parameter bit FPU       = 1'b0,                // F and D
   parameter int ROB       = 32,                  // its reorder buffer entries
   parameter int L2_KB     = 0,                   // second-level cache: only of use with a slower memory
-  parameter int L2_WAYS   = 4
+  parameter int L2_WAYS   = 4,
+  parameter bit COPIES    = 1'b1,                // these two: rv64_ooo_core
+  parameter bit EX_WR     = 1'b1
 )(
   input  logic       clk,
   input  logic       rst_n,
@@ -57,7 +59,7 @@ module rv64_fpga_top #(
   // ports are open: that logic is removed.
   /* verilator lint_off PINCONNECTEMPTY */
   if (OOO) begin : g_ooo
-    rv64_ooo_core #(.ROB (ROB), .FPU (FPU)) u_core (
+    rv64_ooo_core #(.ROB (ROB), .FPU (FPU), .COPIES (COPIES), .EX_WR (EX_WR)) u_core (
       .clk (clk), .rst_n (rst_n_i),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),

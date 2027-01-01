@@ -37,7 +37,7 @@ SIGNED = 1 << 63
 
 
 def build(a) -> Path:
-    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("_2wide" if a.width == 2 else "") + ("_nofp" if a.no_fpu else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
+    tag = f"{a.core}_rob{a.rob}_l2{a.l2}_c{a.cache}" + ("_bpsmall" if a.bp_small else "") + ("_nochk" if a.no_checks else "") + ("_2wide" if a.width == 2 else "") + ("_nofp" if a.no_fpu else "") + ("_nocopies" if a.no_copies else "") + ("_noexwr" if a.no_ex_wr else "") + ("" if RTL == ROOT / "rtl" else "_" + RTL.parent.name)
     out = BUILD / tag
     out.mkdir(parents=True, exist_ok=True)
     make = subprocess.run(["make", "-s", "--no-print-directory", "print-rtl"], cwd=ROOT, capture_output=True, text=True, check=True)
@@ -47,7 +47,7 @@ def build(a) -> Path:
     cmd = ["verilator", "-cc", "--exe", "--build", "--build-jobs", "0", "-O3", "--x-assign", "unique", "--x-initial", "unique",
            "-Wno-fatal", "-Wno-lint", "-Wno-style", "-CFLAGS", "-O2", "--top-module", "rv64_soc",
            f"-GOOO={int(ooo)}", f"-GROB={a.rob}", f"-GL2_KB={a.l2}", f"-GIC_KB={big if ooo and a.cache == 16 else a.cache}", f"-GDC_KB={a.cache}",
-           f"-GWIDTH={a.width}", f"-GFPU={int(not a.no_fpu)}", "-Mdir", str(out)]
+           f"-GWIDTH={a.width}", f"-GFPU={int(not a.no_fpu)}", f"-GCOPIES={int(not a.no_copies)}", f"-GEX_WR={int(not a.no_ex_wr)}", "-Mdir", str(out)]
     if a.bp_small:
         cmd.append("-DBP_SMALL")
     if not ooo:                                               # (what isn't there can't be bound)
@@ -122,6 +122,8 @@ def main() -> int:
     p.add_argument("--bp-small", action="store_true", help="tiny predictor tables")
     p.add_argument("--no-checks", action="store_true", help="without checks.sv: only what the ISS notices")
     p.add_argument("--width", type=int, default=3, help="of the OOO core: 2 or 3")
+    p.add_argument("--no-copies", action="store_true", help="the OOO core with COPIES=0")
+    p.add_argument("--no-ex-wr", action="store_true", help="the OOO core with EX_WR=0")
     p.add_argument("--no-fpu", action="store_true", help="a core without F and D: FP instructions trap")
     p.add_argument("--jobs", type=int, default=os.cpu_count())
     p.add_argument("--stop", type=int, default=20, help="end after so many failures")

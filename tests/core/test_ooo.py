@@ -545,6 +545,7 @@ def _copies(seed: int, n: int) -> str:
 COPY_EVENTS = [e for e in EVENTS if "copy" in e or "copies" in e]
 
 
+@pytest.mark.skipif(not sim.COPIES, reason="a core without register copies")
 @pytest.mark.parametrize("seed", range(6))
 def test_ooo_copies(seed):
     seen = check_vs_iss(f"copies_{seed}", programs.wrap(_copies(seed, 900)), bp_check=True,
@@ -553,6 +554,7 @@ def test_ooo_copies(seed):
     assert not missing and len(COPY_EVENTS) == 11, missing
 
 
+@pytest.mark.skipif(not sim.COPIES, reason="a core without register copies")
 def test_ooo_copy_timing():
     """Who reads a copy doesn't wait for it: 900 additions one behind the other, with and without copies between
     them. The reader dispatches behind the copy, or is decoded and dispatched together with it."""
@@ -1279,7 +1281,7 @@ def test_ooo_corner_cases():
         run(f"atomics{lat}", programs.wrap("        mv   x20, x19\n" + ATOMIC_BESIDE_STORES), mem_minlat=lat, mem_maxlat=3)
     if sim.WIDTH == 3:
         run("groups", programs.wrap("    li x6, 1000\n    li x7, 3\n" + (_GROUPS + "    nop\n") * 6))
-    unreachable = {"load-miss queue full"} if _L2_HOLDS_ALL else set()
+    unreachable = ({"load-miss queue full"} if _L2_HOLDS_ALL else set()) | (set() if sim.COPIES else set(COPY_EVENTS))
     missing = {what: seen[what] for what in EVENTS + WIDE_EVENTS * (sim.WIDTH == 3) if seen[what] < 3 and what not in unreachable}
     assert not missing, missing
 

@@ -65,6 +65,8 @@ def test_timing(tmp_path, args):
 @pytest.mark.parametrize("args,folder,directive", [
     (("mhz=150",), "ooo_fpu1_150MHz_xczu7ev", "Default"), (("mhz=150", "effort=high"), "ooo_fpu1_150MHz_xczu7ev", "ExtraNetDelay_high"),
     (("mhz=140", "top=board", "place=AltSpreadLogic_high"), "board_ooo_fpu1_l2_512_140MHz_xczu7ev_AltSpreadLogic_high", "AltSpreadLogic_high"),
+    (("mhz=150", "copies=0", "ex_wr=0"), "ooo_fpu1_150MHz_xczu7ev_no_copies_no_ex_wr", "Default"),
+    (("mhz=140", "top=board", "ex_wr=0"), "board_ooo_fpu1_l2_512_140MHz_xczu7ev_no_ex_wr", "Default"),
     (("windows", "mhz=150", "effort=high", "place=Explore"), "ooo_fpu1_150MHz_xczu7ev_Explore", "Explore")])
 def test_timing_place(tmp_path, args, folder, directive):
     """place= replaces effort's directive and names the folder; without it both are as they always were."""

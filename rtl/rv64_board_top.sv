@@ -18,6 +18,8 @@ module rv64_board_top #(
   parameter bit FPU    = 1'b1,
   parameter int ROB    = 32,
   parameter int L2_KB  = 512,                    // (not 0: this path needs the L2)
+  parameter bit COPIES = 1'b1,                   // these two: rv64_ooo_core
+  parameter bit EX_WR  = 1'b1,
   parameter int CLK_HZ = 100_000_000,
   parameter int RX_PACE = 12
 )(
@@ -143,7 +145,7 @@ module rv64_board_top #(
   // trace ports the ARM sees a count and the PC; the logic of the others is removed.
   /* verilator lint_off PINCONNECTEMPTY */
   if (OOO) begin : g_ooo
-    rv64_ooo_core #(.ROB (ROB), .FPU (FPU), .IC_PF (1)) u_core (
+    rv64_ooo_core #(.ROB (ROB), .FPU (FPU), .IC_PF (1), .COPIES (COPIES), .EX_WR (EX_WR)) u_core (
       .clk (clk), .rst_n (core_rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),
