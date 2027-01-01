@@ -727,24 +727,34 @@ module rv64_fetch
   logic [HW*3-1:0]    hcol_nx;
   logic [BW:0]        c_pop, c_push;
   logic [3:0][XW-1:0] x_nx;
+  // ... from the head (registers) alone, for each number of parcels. (Three instructions of two and a stray one: 7)
+  logic [8*(BW+8*RW)-1:0] u_nx;
+  for (genvar u = 0; u < 8; u++) begin : g_by
+    logic [BW-1:0]   hn;
+    logic [8*RW-1:0] rn;
+    assign hn = head + BW'(u);
+    for (genvar c = 0; c < 8; c++) begin : g_row
+      assign rn[RW*c +: RW] = hn[BW-1:3] + RW'({1'b0, hn[2:0]} > 4'(c));
+    end
+    assign u_nx[(BW+8*RW)*u +: BW+8*RW] = {hn, rn};
+  end
   for (genvar k = 0; k < 4; k++) begin : g_used
     logic [3:0]       used;                       // parcels of the first k instructions
-    logic [BW-1:0]    hn;
-    logic [8*RW-1:0]  rn;
     logic [HW*3-1:0]  cn;
+    logic [BW+8*RW-1:0] un;
+    always_comb begin                             // (an index times 21 would be a multiplication)
+      un = '0;
+      for (int u = 0; u < 8; u++) if (used[2:0] == 3'(u)) un = un | u_nx[(BW+8*RW)*u +: BW+8*RW];
+    end
     logic [BW:0]      left;
     assign used = (k == 0) ? 4'd0 :
                   (k == 1) ? {1'b0, a_used} :
                   (k == 2 || SLOTS == 2) ? {1'b0, b_end} + {3'b0, b_stray} : c_used;
-    assign hn   = head + BW'(used);
     assign left = count - (BW+1)'(used);
-    for (genvar c = 0; c < 8; c++) begin : g_row
-      assign rn[RW*c +: RW] = hn[BW-1:3] + RW'({1'b0, hn[2:0]} > 4'(c));
-    end
     for (genvar i = 0; i < HW; i++) begin : g_at
       assign cn[3*i +: 3] = hcol[3*i +: 3] + used[2:0];
     end
-    assign x_nx[k] = {hn, rn, cn, left, left + 1'b1 - (BW+1)'(s)};
+    assign x_nx[k] = {un, cn, left, left + 1'b1 - (BW+1)'(s)};
   end
   assign {head_nx, hrow_nx, hcol_nx, c_pop, c_push} =
     (pop == 2'd0) ? x_nx[0] : (pop == 2'd1) ? x_nx[1] : (pop == 2'd2) ? x_nx[2] : x_nx[3];
