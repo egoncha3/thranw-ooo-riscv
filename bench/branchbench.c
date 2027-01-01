@@ -14,6 +14,10 @@
 
 #include <stdint.h>
 
+#ifndef WARM
+#define WARM 1                                 // runs before the measured one
+#endif
+
 #define N_KERNELS 8
 uint32_t results[N_KERNELS * 3];
 __asm__(".globl results_end\n.set results_end, results + 4*3*8");
@@ -215,7 +219,7 @@ typedef uint32_t (*kernel_t)(void);
 int main(void) {
     static const kernel_t ks[N_KERNELS] = { k_lexer, k_interp, k_bsearch, k_tree, k_recurse, k_match, k_lz, k_calls };
     for (int k = 0; k < N_KERNELS; k++) {
-        ks[k]();                                   // warm-up
+        for (int w = 0; w < WARM; w++) ks[k]();    // warm-up
         uint32_t c0 = rdcycle(), i0 = rdinstret();
         uint32_t h = ks[k]();
         uint32_t c1 = rdcycle(), i1 = rdinstret();

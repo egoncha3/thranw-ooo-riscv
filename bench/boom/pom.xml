@@ -1,0 +1,10 @@
+<project><modelVersion>4.0.0</modelVersion><groupId>x</groupId><artifactId>x</artifactId><version>1</version><dependencies>
+<dependency><groupId>org.scala-lang</groupId><artifactId>scala-compiler</artifactId><version>2.13.12</version></dependency>
+<dependency><groupId>org.scala-lang</groupId><artifactId>scala-reflect</artifactId><version>2.13.12</version></dependency>
+<dependency><groupId>org.chipsalliance</groupId><artifactId>chisel_2.13</artifactId><version>6.5.0</version></dependency>
+<dependency><groupId>org.chipsalliance</groupId><artifactId>chisel-plugin_2.13.12</artifactId><version>6.5.0</version></dependency>
+<dependency><groupId>com.lihaoyi</groupId><artifactId>sourcecode_2.13</artifactId><version>0.3.1</version></dependency>
+<dependency><groupId>com.lihaoyi</groupId><artifactId>mainargs_2.13</artifactId><version>0.5.0</version></dependency>
+<dependency><groupId>org.json4s</groupId><artifactId>json4s-jackson_2.13</artifactId><version>4.0.5</version></dependency>
+<dependency><groupId>org.scala-graph</groupId><artifactId>graph-core_2.13</artifactId><version>1.13.5</version></dependency>
+</dependencies></project>

@@ -338,8 +338,9 @@ nearly as long. Cutting more logic alone won't help much; what is left is fewer 
 **With an I$ of 32 KiB (commit 2fae15d): 143.4 MHz**, 108,864 LUTs. The bigger cache can't make the core faster: single runs with `effort=fast` differ
 by about 4%, and most of these 5 MHz are luck in placement. It does show that the cache costs no clock that can be seen.
 
-**The gain of the second set is unproven**: commit 75f5d7b, before it, reached 146.3 MHz with the same settings. So single runs differ by 6% or
-more, or the set gained nothing. Both versions need several runs (`mhz=152`, `mhz=154`) before more is cut.
+**The gain of the second set is unproven**: commit 75f5d7b, before it, reached 146.3 MHz with the same settings. **But the same commit reached only
+125.1 MHz with `mhz=152`.** Single runs of one version are up to 15% apart, so no comparison of single runs in this file is proven, older ones included.
+Compare several placements of each version (lowest, median, highest). Cycle counts are exact.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide
