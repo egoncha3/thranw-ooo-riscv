@@ -56,8 +56,13 @@ More needs physical addresses wider than 32 bits in core, page walker and L2 (Sv
   beats, INCR, WRAP or FIXED, any size) at 32-byte lines, one piece at a time; `rv64_axi_merge` joins the two. The first-level
   caches don't watch the bus, so for the processor the ARM is a non-coherent device: Linux cleans and invalidates (Zicbom), and maps rings uncached
   (Svpbmt), as with `copytest`.
-- **Speed of the window:** one access of the ARM at a time. Estimate: 20 to 60 MB/s. Enough for a console, SD card and
-  ssh. Later: the ARM's DMA engine, or a cached mapping.
+- **Speed of the window:** the ARM itself copies 8 bytes per access, one at a time. In simulation, with an ARM that takes no time between accesses, that gives 66 MB/s writing
+  and 138 reading; the real one waits longer for each (estimate: 20 to 60 MB/s). In bursts of 256 bytes, as the DMA engine makes them, 365 and 351 MB/s
+  (L2 256 KiB, 25 clocks of memory latency, 100 MHz): that is the window's limit, `rv64_axi_split` handles one 32-byte line after the other.
+- **DMA (`--dma`, off by default):** a channel of the ARM's own engine (FPD GDMA) copies blocks of 256 bytes and more between the window and a 2 MiB page of the
+  ARM's memory. Linux offers this engine to no program, so `platform_arm.c` uses the registers of a channel that Linux's driver knows but doesn't use, and has the
+  driver keep its clock on (`power/control`). Caches are cleaned by hand (`dc civac`). Ring entries and other small things are still written by the ARM,
+  after the data: every DMA write is followed by a read of its last 8 bytes. Any error, timeout or difference turns it off for good, and the ARM does the copy again.
 
 **Ordering.** A real controller may answer reads before older writes. Checked against the AXI rules:
 
@@ -83,7 +88,9 @@ What the devices are, their features and configuration space, is up to the ARM.
 - The device offers `ACCESS_PLATFORM` and `ORDER_PLATFORM`: that is what makes Linux clean caches and use real fences.
 - One wait remains: after a device reset, a read of `Status` waits until the ARM has let go of the old queues (at most 2^24 cycles, for
   when nobody serves).
-- The ARM polls. An interrupt to the ARM exists (`irq_host`, on pl_ps_irq0) for a later kernel driver.
+- **The ARM sleeps until `irq_host`** (pl_ps_irq0, GIC 121), a key or a network frame. No driver of our own: PYNQ's device tree has a UIO entry `fabric` for this line (according to
+  PYNQ's forum, not seen on a board). After work it looks around 50 more times before it sleeps. No such device, or three times something to do without an interrupt:
+  it looks every 200 us, as it did before.
 
 **Console:** the 16550, as in simulation, into a 2 KiB FIFO which the ARM empties. With `CTRL.CON_WAIT` the processor waits when
 it is full, otherwise new bytes are lost (and counted): firmware must not hang because nobody listens.
@@ -107,17 +114,29 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
   passes `e2fsck`, and a file of random bytes written by the processor reads back the same on the outside.
 - **Restart** (in-order): a file written before `reboot` is there after it. **`attach`** (out-of-order): the ARM's program leaves in the middle of
   300 disk reads and comes back 300,000 clocks later; all are answered.
-- **Ubuntu 24.04 with systemd**, image of `ubuntu-disk.sh`, 512 MiB of RAM, 256 KiB L2 (out-of-order only, RTL of commit 89e2430): first boot to the login prompt in
-  1.87 billion clocks, 19 s at 100 MHz. Logged in on the console: programs, perl, ping, a file of random bytes that reads back the same directly from the disk,
-  `systemctl is-system-running` says `running`, no failed units. The boots ran with a check in every clock for an atomic access beside a table walk (a bug that is
-  fixed in that commit); it never fired.
+- **Ubuntu 24.04 with systemd**, image of `ubuntu-disk.sh`, 512 MiB of RAM, one run each. First boot to the login prompt:
+
+  | Core | RTL | L2 | Clocks | At 100 MHz |
+  |---|---|---|---:|---:|
+  | Out-of-order, two wide | 89e2430 | 256 KiB | 1,868,503,604 | 18.7 s |
+  | Out-of-order, three wide | e25f897 | 512 KiB | 1,691,863,292 | 16.9 s |
+  | Out-of-order, second set of cuts for the clock | 4872a82 | 512 KiB | 1,691,355,061 | 16.9 s |
+  | In-order | 8319d7a | 512 KiB | 2,384,859,079 | 23.8 s |
+
+  Logged in on the console: no failed unit, perl, ping, a file of random bytes that reads back the same directly from the disk, checksums of 45 programs, a copy of them
+  packed with `tar` and compared one by one, four processes at once: all results as in QEMU, and the disk is in order when looked at from outside.
+  For 4872a82 only the login prompt is through so far, this list is still running.
+  The out-of-order runs had a check in every clock for an atomic access beside a table walk (a bug fixed in 89e2430); it never fired.
   Only in QEMU, not on our processor: ssh, `apt-get`, gcc and python3, reboot, use of the swap file.
 - **Block tests:** `tests/unit/test_board.py`, on both cores. Injected bugs: `python3 scripts/mutation_check.py -k board_`.
 - **Yosys** accepts the top with both cores, with and without F and D.
 - **The ARM's program outside simulation:** compiles for the ARM; copies and terminal tested on a PC with a file as memory. The real network interface
   (`net_open`, `net.sh`) and `load.py` have not run.
+- **Interrupt and DMA:** the interrupt with the real RTL in simulation, working, missing and dead; on a PC with a socket in place of UIO. The DMA engine only
+  as a stand-in (`tests/unit/zdma_standin.c`), with five kinds of faults: the data was always right. **Only the board can show:** whether the engine works as the manual
+  says and reaches the window, whether PYNQ's Linux has the driver, the 2 MiB page and the UIO entry, whether cleaning the caches by hand is enough, and every speed.
 - **The Vivado scripts** only with stand-ins (`tests/unit/test_vivado_scripts.py`): names, connections, addresses. Not whether AMD's blocks
   accept their settings.
 
-**Not tested at all:** AMD's blocks (SmartConnect, DDR4 controller, PS), clocks and resets on the chip, clock speed with this top, more than 512 MiB of RAM, Ubuntu on the in-order core,
+**Not tested at all:** AMD's blocks (SmartConnect, DDR4 controller, PS), clocks and resets on the chip, clock speed with this top, more than 512 MiB of RAM,
 Icarus with the new files.

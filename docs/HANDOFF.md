@@ -102,8 +102,8 @@ Verilator comes first on `PATH`.
    more cycles). OOO: the redirect and decode have registers
    now (5 bubbles per mispredict); lists of what is left for both cores in `fpga/README.md`. A pipeline
    stage costs IPC: benchmark each one.
-3. **Faster storage and network.** The board's virtio devices are software on the ARM behind a window of an estimated 20 to 60 MB/s, and
-   the ARM polls. Better: the ARM's DMA engine, its interrupt (`irq_host` is wired). More than 1.75 GiB of RAM needs wider physical addresses.
+3. **Faster storage and network.** Done without the board: the ARM sleeps until its interrupt, and can copy with its DMA engine (`--dma`; `rv64host speed` measures).
+   To do with the board: see whether both work there (`docs/board.md`). Next limit then: the window takes one 32-byte line at a time (365 MB/s at 100 MHz in simulation). More than 1.75 GiB of RAM needs wider physical addresses.
 4. **Even bigger first-level caches** (there is a second level now, README) need more ways (a way is at most a page), or data arrays in block RAM and
    another pipeline stage. Misses per 1000 instructions, from the line addresses of 100 million
    cycles of Ubuntu (the model matched the RTL within 1%):
