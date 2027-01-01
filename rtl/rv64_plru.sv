@@ -1,13 +1,13 @@
 // rv64_plru.sv - which way of a cache set to replace next (tree pseudo-LRU)
 //
-// One bit per set for 2 ways (true LRU), three for 4: `top` names the half
-// to replace in, `lo` / `hi` the way within each half. Using a way points
+// One bit per set for 2 ways (true LRU), three for 4, seven for 8: `top` names the half
+// to replace in, `lo` / `hi` the way within each half (8 ways: the quarter, `q` the way in it). Using a way points
 // the bits on its path away from it. R lookups, T updates per cycle; of
 // two updates to the same set, the one with the higher number counts.
 
 module rv64_plru #(
   parameter int SETS = 128,
-  parameter int WAYS = 4,                        // 2 or 4
+  parameter int WAYS = 4,                        // 2, 4 or 8
   parameter int R    = 1,
   parameter int T    = 1,
   parameter int IW   = $clog2(SETS)              // (derived)
@@ -36,7 +36,7 @@ module rv64_plru #(
     for (genvar g = 0; g < R; g++) begin : g_r
       assign r_way[g] = {top[r_idx[g]], !top[r_idx[g]]};
     end
-  end else begin : g_4
+  end else if (WAYS == 4) begin : g_4
     logic [SETS-1:0] lo, hi;                     // 1: replace the upper way of the half
     logic [T-1:0]    t_w0, t_w2;
     for (genvar g = 0; g < T; g++) begin : g_t
@@ -58,6 +58,42 @@ module rv64_plru #(
       assign b = lo[r_idx[g]];
       assign c = hi[r_idx[g]];
       assign r_way[g] = {a && c, a && !c, !a && b, !a && !b};
+    end
+  end
+
+  if (WAYS == 8) begin : g_8
+    logic [SETS-1:0]   lo, hi;                   // 1: replace in the upper quarter of the half
+    logic [4*SETS-1:0] q;                        // {quarter, set}; 1: replace the quarter's upper way
+    logic [T-1:0]      t_lo, t_hi, t_even;
+    logic [2*T-1:0]    t_q;                      // the quarter used
+    for (genvar g = 0; g < T; g++) begin : g_t
+      assign t_lo[g]        = |t_way[g][1:0];
+      assign t_hi[g]        = |t_way[g][5:4];
+      assign t_even[g]      = t_way[g][0] || t_way[g][2] || t_way[g][4] || t_way[g][6];
+      assign t_q[2*g +: 2]  = {!t_low[g], |t_way[g][7:6] || |t_way[g][3:2]};
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        lo <= '0;
+        hi <= '0;
+        q  <= '0;
+      end else for (int t = 0; t < T; t++) if (t_en[t]) begin
+        if (t_low[t]) lo[t_idx[t]] <= t_lo[t];
+        else          hi[t_idx[t]] <= t_hi[t];
+        q[{t_q[2*t +: 2], t_idx[t]}] <= t_even[t];
+      end
+    end
+    for (genvar g = 0; g < R; g++) begin : g_r
+      logic       a, b, c;
+      logic [3:0] e;
+      assign a = top[r_idx[g]];
+      assign b = lo[r_idx[g]];
+      assign c = hi[r_idx[g]];
+      for (genvar k = 0; k < 4; k++) begin : g_q
+        assign e[k] = q[{2'(k), r_idx[g]}];
+      end
+      assign r_way[g] = { a &&  c &&  e[3],  a &&  c && !e[3],  a && !c &&  e[2],  a && !c && !e[2],
+                         !a &&  b &&  e[1], !a &&  b && !e[1], !a && !b &&  e[0], !a && !b && !e[0]};
     end
   end
 

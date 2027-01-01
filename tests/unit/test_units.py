@@ -52,6 +52,16 @@ def test_bpu_sizes(params):
     sim.run_test("rv64_bpu", "tb_bpu", sim.BUILD / "unit" / ("rv64_bpu_" + "_".join(str(v) for _, v in params)), params=params)
 
 
+ICACHES = [dict(WAYS=8, FB=16, PAGES=9), dict(WAYS=4, FB=16, PAGES=2), dict(WAYS=4, FB=8), dict(WAYS=2, SETS=64, FB=8)]
+
+
+@pytest.mark.parametrize("params", ICACHES, ids=lambda p: f"{p['WAYS']}way_{p['FB']}byte")
+def test_icache(params):
+    """Instruction cache: contents, victims (tree pseudo-LRU), refills and FENCE.I against a model."""
+    sim.run_test("rv64_icache", "tb_icache", sim.BUILD / "unit" / f"rv64_icache_{params['WAYS']}_{params['FB']}",
+                 params=tuple(params.items()))
+
+
 OOO_TABLES = [dict(W=3, ROB=32, DW=13, NR=5), dict(W=3, ROB=16, DW=70, NR=1), dict(W=2, ROB=8, DW=5, NR=3)]
 
 
