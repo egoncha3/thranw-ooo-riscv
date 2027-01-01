@@ -47,6 +47,7 @@ async def icache_random(dut):
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     tree = [Tree(ways) for _ in range(sets)]
+    late = []                                       # uses of the last cycle: (set, way)
     held = [[None] * ways for _ in range(sets)]     # the line in each way
     version, busy = 0, False
     flying = {}                                     # MSHR: [line, way, beats got, address sent]
@@ -117,6 +118,9 @@ async def icache_random(dut):
             new = (m, [ln, way, 0, False])
         await FallingEdge(dut.clk)
         # ---- what the edge did
+        for q, way in late:                         # (what was used counts a cycle later: rv64_plru)
+            tree[q].use(way)
+        late = []
         if busy and not invalidate and not flying:
             busy = False
             held = [[None] * ways for _ in range(sets)]
@@ -126,13 +130,13 @@ async def icache_random(dut):
             q = f[0] % sets
             if f[2] == 0:
                 held[q][f[1]] = None
-                tree[q].use(f[1])
+                late.append((q, f[1]))
             f[2] += 1
             if f[2] == 4:
                 held[q][f[1]] = f[0]
                 del flying[beat]
         if used is not None:                        # (counts more than a refill in the same cycle)
-            tree[s].use(used)
+            late.append((s, used))
         for m in sent:
             flying[m][3] = True
         if new:
