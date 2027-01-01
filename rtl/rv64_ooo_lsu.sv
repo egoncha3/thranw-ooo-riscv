@@ -1245,7 +1245,12 @@ module rv64_ooo_lsu
     .wr_beat    (wr_beat),
     .wr_data    (wr_data),
     .wr_sent    (wr_sent),
-    .wr_ack     (wr_ack)
+    .wr_ack     (wr_ack),
+    // (two cores: docs/two-cores.md)
+    .rd_excl (1'b0), .own_valid (1'b0), .own_id ('0), .wr_aw (1'b0), .pb_valid (1'b0), .pb_line ('0), .pb_take (1'b0), .pb_id ('0),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .rd_kind (), .rd_ways (), .pb_ready (), .an_valid (), .an_id (), .an_kept (), .lost_valid (), .lost_line ()
+    /* verilator lint_on PINCONNECTEMPTY */
   );
 
 endmodule
