@@ -183,6 +183,9 @@ go somewhere else, and is run again if that was wrong.
   within the page) and those from before the last `FENCE`; RVWMO allows that, also with a second core. Nor does it wait
   for refills. While it waits for its turn its line is asked for, once. Wrong-path device accesses can't happen. Fetch does run down wrong
   paths: it reads only RAM, anything else is an access fault.
+- **None of them, and no `FENCE.I` flush, starts while a page walk is under way.** Its load may be long gone (wrong path, interrupt),
+  but the walk goes on, and the D$ serves one of the two at a time: an atomic read the PTE as its data, a PTE that came
+  with a device's answer was lost, a flush lost the dirty line that a PTE's miss evicted.
 
 ## Commit, traps, serialising instructions
 

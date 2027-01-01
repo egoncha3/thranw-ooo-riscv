@@ -17,7 +17,7 @@
 
 /* ------------------------------------------------------------------ registers */
 enum { ID = 0x00, CFG = 0x04, HZ = 0x08, CTRL = 0x0C, STATUS = 0x10, EVENTS = 0x14, EXIT = 0x18, TOCORE = 0x1C, CON_TX = 0x20,
-       CON_RX = 0x24, LOST = 0x28, INSTS = 0x30, PC = 0x34, PCH = 0x38, CYCLES = 0x3C, SCRATCH = 0x40 };
+       CON_RX = 0x24, LOST = 0x28, IRQ_EN = 0x2C, INSTS = 0x30, PC = 0x34, PCH = 0x38, CYCLES = 0x3C, SCRATCH = 0x40 };
 enum { RUN = 1, CON_WAIT = 2 };                                 /* CTRL */
 enum { MEM_OK = 1, ON = 2, EXITED = 4 };                        /* STATUS */
 enum { V_ID = 0x00, V_STATUS = 0x04, V_NOTIFY = 0x08, V_INT = 0x0C, V_RESET = 0x10, V_GEN = 0x14, V_READY = 0x18, V_DEVF = 0x20,
@@ -32,7 +32,7 @@ enum { V_ID = 0x00, V_STATUS = 0x04, V_NOTIFY = 0x08, V_INT = 0x0C, V_RESET = 0x
 #define INITRD   0x82400000u
 #define REBOOT   0x7777u                                        /* what Linux writes to TOHOST to restart */
 
-static int verbose;
+static int verbose, irqs_on;                                    /* irqs_on: IRQ_EN is set */
 static void say(const char *f, ...) {
     va_list a; char s[400];
     va_start(a, f); int n = vsnprintf(s, sizeof s, f, a); va_end(a);
@@ -70,7 +70,7 @@ static int check_memory(void) {
 }
 static void start_core(int wait) {
     while (reg_rd(CON_TX) & 0x100) ;                            /* old output */
-    reg_wr(EXIT, 0);
+    reg_wr(EXIT, 0); reg_wr(IRQ_EN, 0); irqs_on = 0;
     reg_wr(CTRL, RUN | (wait ? CON_WAIT : 0));
 }
 
@@ -150,9 +150,9 @@ enum { RX = 0, TX = 1 };
 struct queue { int ready; uint32_t num, desc, drv, dev; uint16_t seen; };
 struct piece { uint32_t addr, len; int write; };
 static struct queue queues[DEVICES][2];
-static int disk = -1, disk_ro, net_on, no_enter;
+static int disk = -1, disk_ro, net_on, no_enter, polling;
 static uint64_t disk_size;
-static struct { unsigned long reads, writes, sent, received, bad; } stats;
+static struct { unsigned long reads, writes, sent, received, bad, interrupts; } stats;
 
 static uint16_t rd16(uint32_t a) { uint16_t v; mem_rd(a, &v, 2); return v; }
 static void wr16(uint32_t a, uint16_t v) { mem_wr(a, &v, 2); }
@@ -330,6 +330,21 @@ static void where(void) {
         reg_rd(STATUS) & EXITED ? "there:" : "none, last", reg_rd(EXIT), (unsigned long long)hi << 32 | lo, a, reg_rd(LOST));
     (void)c; (void)hz;
 }
+/* Nothing to do for a while: until the processor's interrupt, a key or a frame. If the interrupt doesn't come although there
+ * is something, three times in a row, it isn't connected as expected: then as before, a look every now and then */
+#define EV_ALL 0x0F03u
+static void rest(void) {
+    static int missed;
+    if (polling) { idle(0); return; }
+    if (!irqs_on) { reg_wr(IRQ_EN, EV_ALL); irqs_on = 1; }
+    struct queue *u = &queues[NET][RX];
+    int r = wait_event(net_on && u->ready && rd16(u->drv + 2) != u->seen, 0.05);    /* (no room for a frame: no reason to wake up) */
+    if (r == 1) { missed = 0; stats.interrupts++; }
+    if (r == 0 && reg_rd(EVENTS) & EV_ALL && ++missed == 3) {
+        say("rv64host: the processor's interrupt doesn't arrive: polling\r\n"); r = -1;
+    }
+    if (r < 0) { polling = 1; reg_wr(IRQ_EN, 0); irqs_on = 0; }
+}
 /* Console and devices until the processor writes an exit code (returned), the user leaves (-2) or `limit` seconds pass (-3) */
 static long long serve(double limit) {
     double t0 = seconds(); int quiet = 0;
@@ -340,7 +355,7 @@ static long long serve(double limit) {
         int any = serve_devices(ev) | c;
         if (ev & 2 && !(ev & 1)) return reg_rd(EXIT);           /* (after its last words) */
         quiet = any ? 0 : quiet + 1;
-        if (quiet) idle(quiet < 50);
+        if (quiet >= 50) rest(); else if (quiet) idle(1);
         if (limit > 0 && seconds() - t0 > limit) return -3;
     }
 }
@@ -425,9 +440,41 @@ static int memtest(uint32_t mb) {
     return stop_core();
 }
 
+/* How fast are copies and the interrupt? Both ways of copying, with the contents compared */
+static int speed(void) {
+    enum { N = 4 << 20 };
+    static uint64_t w[N / 8], r[N / 8];
+    if (status() || check_memory() || stop_core()) return 1;
+    double t = seconds(); for (int i = 0; i < 1000; i++) reg_rd(SCRATCH);
+    say("one register access: %.2f us\r\n", (seconds() - t) * 1e3);
+    for (int dma = 0; dma < 2; dma++) {
+        if (mem_dma(dma)) break;
+        for (int warm = 0; warm < 2; warm++) {                  /* (the first copies are compared inside) */
+            for (int i = 0; i < N / 8; i++) w[i] = mix(i + N * (2 * dma + warm));
+            double a = seconds(); mem_wr(RAM + (1 << 20), w, N); a = seconds() - a;
+            double b = seconds(); mem_rd(RAM + (1 << 20), r, N); b = seconds() - b;
+            if (memcmp(w, r, N)) { mem_dma(0); return fail("what was read isn't what was written"); }
+            double c = seconds(); for (int i = 0; i < 64; i++) mem_wr(RAM + (1 << 20) + 4096 * i, w + 512 * i, 4096);
+            c = (seconds() - c) / 64;
+            if (warm) say("%-4s 4 MiB: write %.1f MB/s, read %.1f MB/s; 4 KiB written in %.1f us\r\n", dma ? "DMA" : "ARM", N / a / 1e6, N / b / 1e6, c * 1e6);
+        }
+    }
+    mem_dma(0);
+    if (load("program", RAM, prog_hello, sizeof prog_hello, RAM + 0x10000)) return 1;
+    start_core(1); reg_wr(IRQ_EN, 1);
+    t = seconds(); int e = wait_event(0, 0.05);
+    if (e == 2) e = wait_event(0, 0.05);                          /* (a key) */
+    t = seconds() - t; reg_wr(IRQ_EN, 0);
+    if (e < 0) say("interrupt: no UIO device for it, rv64host polls\r\n");
+    else if (e != 1) say("interrupt: doesn't arrive (EVENTS %#x), rv64host will poll\r\n", reg_rd(EVENTS));
+    else say("interrupt: arrives, %.1f us after the processor's start\r\n", t * 1e6);
+    return stop_core();
+}
+
 static const char *usage =
     "rv64host status                 what is there, does it run, where is it\n"
     "rv64host test [MiB]             registers, memory from the ARM, hello, memory from the processor\n"
+    "rv64host speed                  copies by the ARM and by its DMA engine, the interrupt\n"
     "rv64host hello                  a program that echoes what you type\n"
     "rv64host run FILE               any program linked for 0x8000_0000\n"
     "rv64host boot [options]         Linux\n"
@@ -440,18 +487,22 @@ static const char *usage =
     "  --mem MiB       RAM for Linux (default 1792: all)\n"
     "  --append TEXT   kernel command line instead of the device tree's\n"
     "  --limit S       give up after so many seconds\n"
+    "  --dma           big copies by the ARM's DMA engine (try `speed` first)\n"
+    "  --poll          look for work all the time instead of waiting for the interrupt\n"
     "  --no-enter      attach: without pressing enter for a new prompt\n"
     "Ctrl-] leaves the console; the processor goes on until `stop`.\n";
 
 int host_main(int argc, char **argv) {
     const char *cmd = argc > 1 ? argv[1] : "", *dir = ".", *diskname = NULL, *tap = NULL, *append = NULL, *arg = NULL, *initrd = NULL;
-    uint32_t mb = RAM_MAX >> 20; double limit = 0; int no_disk = 0;
+    uint32_t mb = RAM_MAX >> 20; double limit = 0; int no_disk = 0, dma = 0;
     char name[1024];
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--ro")) { disk_ro = 1; continue; }
         if (!strcmp(a, "--no-disk")) { no_disk = 1; continue; }
         if (!strcmp(a, "--no-enter")) { no_enter = 1; continue; }
+        if (!strcmp(a, "--poll")) { polling = 1; continue; }
+        if (!strcmp(a, "--dma")) { dma = 1; continue; }
         if (!strcmp(a, "-v")) { verbose = 1; continue; }
         if (strncmp(a, "--", 2)) { arg = a; continue; }
         if (!v) return fail("%s: what?", a);
@@ -469,6 +520,7 @@ int host_main(int argc, char **argv) {
 
     if (!strcmp(cmd, "status")) return status();
     if (!strcmp(cmd, "stop")) return check_board() || stop_core();
+    if (!strcmp(cmd, "speed")) return speed();
     if (!strcmp(cmd, "hello")) return hello(1);
     if (!strcmp(cmd, "test")) {
         if (arg) mb = strtoul(arg, NULL, 0);
@@ -488,6 +540,7 @@ int host_main(int argc, char **argv) {
     if (!attach && strcmp(cmd, "boot")) { fputs(usage, stderr); return 2; }
 
     if (check_memory()) return 1;
+    if (dma) mem_dma(1);                                        /* (if not: it has said why, and goes on without) */
     if (!no_disk) {
         if (diskname) snprintf(name, sizeof name, "%s", diskname); else snprintf(name, sizeof name, "%s/disk.img", dir);
         struct stat st;
@@ -532,9 +585,9 @@ int host_main(int argc, char **argv) {
         }
         attach = 0;
         long long r = serve(limit);
-        if (verbose) say("\r\n  disk: %lu reads, %lu writes; network: %lu sent, %lu received; %lu bad requests\r\n", stats.reads, stats.writes, stats.sent, stats.received, stats.bad);
+        if (verbose) say("\r\n  disk: %lu reads, %lu writes; network: %lu sent, %lu received; %lu bad requests; %lu interrupts\r\n", stats.reads, stats.writes, stats.sent, stats.received, stats.bad, stats.interrupts);
         if (r == -2) {                                          /* leave it alone, but it must not wait for us */
-            reg_wr(CTRL, RUN);
+            reg_wr(IRQ_EN, 0); reg_wr(CTRL, RUN);
             say("\r\n(the processor goes on; its disk and network stand still until `attach`)\r\n");
             return 0;
         }
