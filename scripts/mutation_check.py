@@ -3062,6 +3062,24 @@ MUTATIONS = {
         'rv64_dmem.sv',
         "assign m1_cacheable = m1_addr[31] && (m1_addr[31:28] != 4'hF) && !m1_nc;",
         "assign m1_cacheable = (m1_addr[31:28] != 4'hF) && !m1_nc;"),
+    "icache_side_not_compared_in_flight": (
+        "rv64_icache.sv",
+        "assign c_line[e] = {side, pg_cand", "assign c_line[e] = {1'b0, pg_cand"),
+    "icache_side_lost_by_refill": (
+        "rv64_icache.sv",
+        "assign f_idx  = {f_line[LW-1],  f_line[6:0]};", "assign f_idx  = {1'b0,  f_line[6:0]};"),
+    "icache_side_lost_by_prefetch": (
+        "rv64_icache.sv",
+        "{line[LW-1:7], line[6:0] + 7'd1}", "{1'b0, line[LW-2:7], line[6:0] + 7'd1}"),
+    "icache_side_lost_by_jump_table": (
+        "rv64_icache.sv",
+        "jp_line <= LW'(rd[JL-1:0]);", "jp_line <= LW'(rd[26:0]);"),
+    "icache_side_not_in_tag": (
+        "rv64_icache.sv",
+        "localparam int PI = (IW > 7) ? 7 : IW; ", "localparam int PI = IW; "),
+    "icache_sides_share_a_set_in_flight": (
+        "rv64_icache.sv",
+        "assign m_idx[g] = {m_line[g][LW-1], m_line[g][6:0]};", "assign m_idx[g] = {1'b0, m_line[g][6:0]};"),
     "icache_lru_not_updated": (
         "rv64_icache.sv",
         ".t_en  ({fetch_req && hit, bus_rvalid && bus_rbeat == 2'd0}),",
@@ -3096,16 +3114,16 @@ MUTATIONS = {
         "else if (inv_pending)                inv_pending <= 1'b0;"),
     "icache_jump_never": (
         "rv64_icache.sv",
-        'if (look_q2 && rd[JT+27] && rd[27 +: JT] == r_tq) begin', "if (1'b0) begin"),
+        'if (look_q2 && rd[JT+JL] && rd[JL +: JT] == r_tq) begin', "if (1'b0) begin"),
     "icache_jump_tag_ignored": (
         "rv64_icache.sv",
-        'rd[JT+27] && rd[27 +: JT] == r_tq)', 'rd[JT+27])'),
+        'rd[JT+JL] && rd[JL +: JT] == r_tq)', 'rd[JT+JL])'),
     "icache_jump_lookup_too_early": (
         "rv64_icache.sv",
-        'if (look_q2 && rd[JT+27]', 'if (look_q && rd[JT+27]'),
+        'if (look_q2 && rd[JT+JL]', 'if (look_q && rd[JT+JL]'),
     "icache_jump_tag_of_the_next_lookup": (
         "rv64_icache.sv",
-        'rd[27 +: JT] == r_tq) begin', 'rd[27 +: JT] == r_t) begin'),
+        'rd[JL +: JT] == r_tq) begin', 'rd[JL +: JT] == r_t) begin'),
     "icache_jump_table_trained_too_early": (
         "rv64_icache.sv",
         'w_v     <= miss_q2;', 'w_v     <= miss_q;'),
@@ -3114,7 +3132,7 @@ MUTATIONS = {
         'w_v     <= miss_q2;', "w_v     <= 1'b0;"),
     "icache_jump_trigger_is_the_line_before": (
         "rv64_icache.sv",
-        'assign src = past[27*JUMP_BACK +: 27];', 'assign src = past[27 +: 27];'),
+        'assign src = past[JL*JUMP_BACK +: JL];', 'assign src = past[JL +: JL];'),
     "icache_jump_history_repeats_lines": (
         "rv64_icache.sv",
         'if (look_q) past <=', 'past <='),
@@ -3129,7 +3147,7 @@ MUTATIONS = {
         "          jp_v    <= 1'b0;\n        end\n      end", '          jp_v    <= jp_v;\n        end\n      end'),
     "icache_jump_bad_line": (
         "rv64_icache.sv",
-        'jp_line <= rd[26:0];', "jp_line <= {rd[26:1], 1'b0};"),
+        "jp_line <= LW'(rd[JL-1:0]);", "jp_line <= LW'({rd[JL-1:1], 1'b0});"),
     "icache_prefetch_ignores_page_end": (
         "rv64_icache.sv",
         '&& !pf_seq[7]) begin', ') begin'),

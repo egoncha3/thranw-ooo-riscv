@@ -33,7 +33,7 @@ module rv64_ooo_core
   parameter int          ROB         = 32,        // reorder buffer entries (power of two);
                                                   // 32 + ROB physical registers
   parameter logic        FPU         = 1'b0,      // F and D (64 + ROB physical registers)
-  parameter int          IC_KB       = 16,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way)
+  parameter int          IC_KB       = 32,        // caches: 4 (2-way), 8 (2-way) or 16 KiB (4-way); IC_KB also 32 (4-way)
   parameter int          DC_KB       = 16,
   parameter int          IC_MSHRS    = 4,         // I$ refills in flight
   parameter int          IC_PF       = 2,         // I$ lines prefetched ahead
@@ -200,7 +200,7 @@ module rv64_ooo_core
   logic [CK_IW-1:0]  bp_rec_ck, bp_rel_ck;
   logic              icache_inv, icache_inv_busy, icache_miss, dcache_miss;
   // Caches: a way is at most 4 KiB, the page offset
-  localparam int IC_SETS = (IC_KB == 4) ? 64 : 128, IC_WAYS = IC_KB * 32 / IC_SETS;
+  localparam int IC_SETS = (IC_KB == 4) ? 64 : (IC_KB == 32) ? 256 : 128, IC_WAYS = IC_KB * 32 / IC_SETS;
   localparam int DC_SETS = (DC_KB == 4) ? 64 : 128, DC_WAYS = DC_KB * 32 / DC_SETS;
   localparam int IMW     = $clog2(IC_MSHRS);
 

@@ -66,12 +66,13 @@ class PrefetchModel:
     program wrong, only slower, so no other test would see it.
 
     Every line looked up is noted. A miss is stored under the line looked up BACK lines before it
-    (1024 places, 8-bit tag), and usable by lookups from the third cycle after it on; a lookup that
+    (1024 places, 8-bit tag; 7 with two sides: bit 27 of a line), and usable by lookups from the third cycle after it on; a lookup that
     finds an entry has its line waiting three cycles later."""
 
     ENTRIES, BACK = 1024, 4
 
-    def __init__(self, next_lines: int) -> None:
+    def __init__(self, next_lines: int, sides: bool = False) -> None:
+        self.tag = 0x7F if sides else 0xFF
         self.next_lines = next_lines
         self.table: dict[int, tuple[int, int]] = {}
         self.writes: list[tuple] = []             # (first lookup cycle that sees it, trigger, line)
@@ -82,9 +83,11 @@ class PrefetchModel:
         self.wait = self.cand = None              # the jump target that waits; the candidate
         self.base = self.n = 0                    # the last line looked up, the next line in turn
 
-    @classmethod
-    def place(cls, line: int) -> tuple[int, int]:
-        return (line ^ line >> 10) % cls.ENTRIES, (line >> 11 ^ line >> 19) & 0xFF
+    def place(self, line: int) -> tuple[int, int]:
+        line %= 1 << 27
+        if self.tag == 0x7F:
+            return (line ^ line >> 10) % self.ENTRIES, (line >> 12 ^ line >> 20) & self.tag
+        return (line ^ line >> 10) % self.ENTRIES, (line >> 11 ^ line >> 19) & self.tag
 
     def check(self, jp_v: int, jp_line: int, pf_v: int, pf_line: int) -> None:
         self.wait = self.found.pop(self.t, self.wait)
@@ -120,6 +123,8 @@ async def icache(dut, f, seen: Counter) -> None:
     model = None
     asked = None                              # the page looked up in the second-level I-TLB
     t2 = f.g_itlb2.u_itlb2 if int(f.ITLB2.value) else None
+    sides = int(u.SETS.value) > 128
+    on_side: dict[int, int] = {}              # line: the side it was last found on
     jump = queued = renewed = False           # the prefetch candidate is a jump target; one was waiting last cycle
 
     def i(h):
@@ -132,7 +137,7 @@ async def icache(dut, f, seen: Counter) -> None:
             continue
         assert bin(i(u.h)).count("1") <= 1, "a line is in the I$ twice"
         if model is None:
-            model = PrefetchModel(i(u.PREFETCH))
+            model = PrefetchModel(i(u.PREFETCH), sides)
             if i(u.pf_n):                     # reset ended just before this edge: one cycle wasn't seen
                 model.step(1, i(u.pf_base), i(u.m_v) != 0, 1)
         model.check(i(u.jp_v), i(u.jp_line), i(u.pf_v), i(u.pf_line))
@@ -141,6 +146,10 @@ async def icache(dut, f, seen: Counter) -> None:
         want = i(u.fetch_req)
         assert not (want and i(u.inv_busy)), "fetch asks the I$ while it is being emptied"
         flying = i(u.m_v)
+        if sides and want and i(u.hit):
+            side, line = divmod(i(u.line), 1 << 27)
+            seen["a line on the other side, too"] += on_side.get(line, side) != side
+            on_side[line] = side
         seen["miss"] += i(u.start)
         seen["prefetch starts"] += i(u.pf_go)
         seen["fetch from a line being refilled"] += i(u.fetch_req) and i(u.hit) and not i(u.h)

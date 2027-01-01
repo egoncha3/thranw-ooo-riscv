@@ -30,6 +30,10 @@ static map<string, int> P = {
     {"redir", 2},     // cycles from a branch's EX to the first fetch of the right path
     {"fe", 2},        // cycles from fetch to dispatch
     {"ldlat", 2},     // load hit: select to select
+    {"ldfast", 0},    // loads a cycle faster: 1 those with sp, gp or tp as base, 2 those whose base was there a cycle before they could go
+    {"fwd0", 0},      // 1: loads that take all their data from a waiting store have it at once (as if renamed)
+    {"brd", 2},       // a branch can commit so long after its issue
+    {"wl", 1},        // 1: lines that four stores overwrite one after the other aren't read
     {"rr", 0},        // extra cycles between select and EX (register-read stage)
     {"fuse", 0},      // neighbours that run as one, a sum of: 1 lui/auipc + addi, 2 ... + load, 4 slli + srli, 8 slli + add, 16 add/addi + load,
                       // 32 slt + branch, 64 two ld and 128 two sd of one 16-byte block, 256, 512 the same for smaller sizes,
@@ -152,7 +156,7 @@ struct Mem {
     void write(u64 l, u64 t) { if (!has) return; nx = max(nx + 4, t); int i = l2.find(l); bool d; if (i < 0) l2.fill(l, d); else l2.touch(i); }
 };
 
-struct E { u64 seq; Op o; u64 ea, done, s1, s2, s3; u64 s2b = 0; bool issued, sdone, miss, two; u64 addr_at, data_at; int nin; u32 ckg; bool stage; int port; u64 leave; uint8_t second; };
+struct E { u64 seq; Op o; u64 ea, done, s1, s2, s3; u64 s2b = 0, disp = 0; bool issued, sdone, miss, two; u64 addr_at, data_at; int nin; u32 ckg; bool stage; int port; u64 leave; uint8_t second; };
 
 int main(int argc, char** argv) {
     if (argc < 2) return 1;
@@ -164,7 +168,7 @@ int main(int argc, char** argv) {
 
     const int FB = P["fb"], PB = P["pb"], DW = P["dw"], CW = P["cw"], NALU = P["alu"], NBR = P["br"], NLD = P["ld"], NSD = P["sd"], ROB = P["rob"],
         IQ = P["iq"], SQ = P["sq"], RCK = P["rck"], LMQ = P["lmq"], MSHR = P["mshr"], CK = P["ck"], REDIR = P["redir"], FE = P["fe"],
-        SQ2 = P["sq2"], CHEAP = P["cheap"], STEER = P["steer"], LDL = P["ldlat"], RR = P["rr"], FUSE = P["fuse"], CFD = P["cfd"], TLBW = P["tlb"];
+        LDF = P["ldfast"], FWD0 = P["fwd0"], BRD = P["brd"], WL = P["wl"], SQ2 = P["sq2"], CHEAP = P["cheap"], STEER = P["steer"], LDL = P["ldlat"], RR = P["rr"], FUSE = P["fuse"], CFD = P["cfd"], TLBW = P["tlb"];
     const bool PD = P["perfd"], PI = P["perfi"], PBR = P["perfb"];
     Mem mem; Cache ic(P["ickb"], P["icw"]), dc(P["dckb"], P["dcw"]); Tlb itlb, dtlb;
     struct Fl { u64 line, at; bool dirty; }; vector<Fl> dm, im;                 // misses in flight: first doubleword comes at `at`
@@ -235,8 +239,11 @@ int main(int argc, char** argv) {
         if (sqcom) {
             u64 at; E& e = R[sq[0] % RING];
             if ((e.ea >> 28 & 0xf) >= 0xE && e.ea < 0x100000000ull) { sq.erase(sq.begin()); sqcom--; }
+            else if (WL && sqcom >= 4 && !(e.ea & 31) && dc.find(line(e.ea)) < 0 && [&] { for (auto& m : dm) if (m.line == line(e.ea)) return false;
+                     for (int k = 0; k < 4; k++) { E& t = R[sq[k] % RING]; if (t.o.size != 8 || t.ea != e.ea + 8 * k) return false; } return true; }()) {
+                bool d; u64 o = dc.fill(line(e.ea), d); if (d) mem.write(o, now); dc.dirty[dc.find(line(e.ea))] = 1; sq.erase(sq.begin()); sqcom--; }
             else if (dget(line(e.ea), true, at) == 1) { sq.erase(sq.begin()); sqcom--; }
-            else for (u64 k = 1; k < sqcom; k++) { u64 l = line(R[sq[k] % RING].ea); bool have = dc.find(l) >= 0; if (!have) { if ((int)dm.size() < MSHR) dget(l, false, at); break; } }
+            else for (u64 k = 1; k < sqcom; k++) { u64 l = line(R[sq[k] % RING].ea); if (WL && k + 3 < sq.size() && !(R[sq[k] % RING].ea & 31) && R[sq[k] % RING].o.size == 8 && R[sq[k + 3] % RING].ea == R[sq[k] % RING].ea + 24) { k += 3; continue; } bool have = dc.find(l) >= 0; if (!have) { if ((int)dm.size() < MSHR) dget(l, false, at); break; } }
         }
         // ---- issue
         // (one prefetch per cycle, if a refill is free)
@@ -271,7 +278,7 @@ int main(int argc, char** argv) {
                 e.issued = true; e.stage = true; e.leave = now + 1; u64 l = 1;
                 if (e.o.cls == MUL) l = 2; if (e.o.cls == FP) { l = 6; }
                 if (e.o.cls == DIV) { l = 4 + e.ea; divb = now + l; } if (e.o.cls == FDIV) { l = e.o.size == 8 ? 34 : 19; fdivb = now + l; }
-                e.done = now + (e.o.cls == BR ? 2 : l) + RR; rdy[s % RING] = now + l;
+                e.done = now + (e.o.cls == BR ? BRD : l) + RR; rdy[s % RING] = now + l;
                 if (e.o.cls == BR) { rck_free.push_back(now + 3 + RR);
                     if (fwait && fwaitseq == s) { fwait = false; fstall = now + 1 + RR + REDIR; } } }
                 break;
@@ -302,6 +309,8 @@ int main(int argc, char** argv) {
                 if (h && DPF) if (int64_t d = str.see(pcs[s % RING], e.ea)) { u64 a = e.ea + d * DPF; if (a >> 12 == e.ea >> 12 && dq.size() < 4 && line(a) != line(e.ea)) dq.push_back(line(a)); }
                 if (h == 0) { agbusy[0] = now + 1; if (s != head) {} break; }
                 u64 v = now + extra + LDL;
+                if ((LDF & 1 && e.o.s1 >= 2 && e.o.s1 <= 4) || (LDF & 2 && now > 0 && ready(e.s1, head - 1, now - 1) && e.disp < now)) v--;
+                if (FWD0 && fwd) v = now;
                 if (h == 2) { v = max(v, at + (e.ea >> 3 & 3) + 1); lm_free.push_back(v); }
                 e.issued = true; e.stage = true; e.leave = now + extra + 3; rdy[s % RING] = v + 0; e.done = v + 1 + RR; if (h == 2) e.done = v; }
                 break;
@@ -335,7 +344,7 @@ int main(int argc, char** argv) {
                 if (FUSE & k) two = true;
  if (two && !cheap) kinds[__builtin_ctz(max(k, 1))]++; if (two && (FUSE & k)) { f_add = k == 8 || (k == 16 && o.s2); }
             }
-            E& e = R[tail % RING]; e = E(); e.seq = tail; e.o = o; e.ea = T[i].ea; e.nin = 1; pcs[tail % RING] = T[i].pc; hold[tail % RING] = 0; e.ckg = fq.front().g;
+            E& e = R[tail % RING]; e = E(); e.seq = tail; e.o = o; e.ea = T[i].ea; e.nin = 1; e.disp = now + 1; pcs[tail % RING] = T[i].pc; hold[tail % RING] = 0; e.ckg = fq.front().g;
             auto w = [&](int r) -> u64 { return r ? wr[r] : 0; };
             e.s1 = w(o.s1); e.s2 = w(o.s2); e.s3 = w(o.s3); rdy[tail % RING] = ~0ull;
             if (two) {                                                           // one entry does both
