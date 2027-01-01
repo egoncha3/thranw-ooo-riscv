@@ -94,18 +94,27 @@ HARTS=2 linux/ubuntu.sh           # build/linux/ubuntu/image_smp2.hex
   | Ubuntu, 512 KiB L2: `ls -lR`, `dpkg -l`, `perl`, `sha256sum` (million cycles) | 215.4 | 232.8 | +8% |
   | `smptest`, no L2: hardly anything but system calls and locks | 39.9 | 59.7 | +50% |
 
-  Why (in-order core, 512 KiB L2, another Ubuntu session: `/bin/true` ten times, `ls -lR` twice, `sort`, `md5sum`; million cycles from the first process on, 155.8 -> 175.1, +12%;
-  `scripts/profile/kernel.py`). User programs are the same.
+  Measured before `kernel-smp.patch`. Why, in another Ubuntu session (`/bin/true` ten times, `ls -lR` twice, `sort`, `md5sum`; one processor, 512 KiB L2; million cycles from the first
+  process on, one run each; `scripts/profile/kernel.sh`):
 
-  | Cause | Cycles | What cuts it |
-  |---|---:|---|
-  | Spin locks: nothing on one processor, now a call, an atomic, a fence, and a count of device writes (`MMIOWB`) that is longer than the lock itself | +7.5 | the count: `kernel-smp.patch` |
-  | Scheduler: load per task and queue, for spreading tasks | +4.8 | nothing found |
-  | Firmware: FENCE.I for the other processor goes through OpenSBI, at each new page of code (1,742 times) | +4.3 | one processor online: `kernel-smp.patch`. Two: still there |
-  | RCU for several processors | +2.1 | nothing found |
-  | The rest, less 3.0 for random numbers at boot, which differ from run to run | +0.5 | |
+  | | In-order | | Out-of-order | |
+  |---|---:|---:|---:|---:|
+  | Kernel for one | 155.8 | | 117.4 | |
+  | SMP kernel | 175.1 | +12% | 133.9 | +14% |
+  | SMP kernel with `kernel-smp.patch` | 166.3 | +7% | 128.0 | +9% |
 
-  Seen by instruction, atomics, LR/SC and fences cost the kernel only 2.0 more: it is mostly more instructions. The patch has been built, its effect is being measured.
+  The kernel for one happened to spend about 3 million more on random numbers at boot; without those the patched kernel costs +9% and +12%, the unpatched one +15% and +18%.
+  User programs cost the same. Extra cycles by cause, in-order / out-of-order:
+
+  | Cause | Before | With the patch | What cuts it |
+  |---|---:|---:|---|
+  | Spin locks: nothing on one processor, now a call, an atomic, a fence, and a count of device writes (`MMIOWB`) longer than the lock itself | 7.5 / 7.4 | 3.9 / 4.7 | the patch drops the count; a faster atomic |
+  | Scheduler: load per task and queue, for spreading tasks | 4.8 / 4.0 | 5.0 / 4.2 | nothing found |
+  | Firmware: FENCE.I for the other processor goes through OpenSBI, at each new page of code (1,742 times) | 4.3 / 3.7 | 0.1 / 0.1 | the patch, **only while one processor is online** |
+  | RCU for several processors | 2.1 / 1.2 | 1.9 / 1.2 | nothing found |
+
+  By instruction: atomics, LR/SC and fences cost the kernel 2.0 / 2.7 million more than in the kernel for one. All of them together are 5.5 / 6.7 million, 3% and 5% of the
+  time: the most that faster ones could give here. An atomic takes about 7 cycles on both cores, waiting for older instructions included.
 
 ## What runs
 
