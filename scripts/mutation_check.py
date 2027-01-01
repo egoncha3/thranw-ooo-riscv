@@ -348,8 +348,8 @@ MUTATIONS = {
         "n_inst[g][6:0] == 7'h13 && n_inst[g][31:21] == 11'd0"),
     "ooo_copy_any_operation": (
         'rv64_ooo_core.sv',
-        "n_cp[g]   = n_inst[g][14:12] == 3'd0 &&",
-        "n_cp[g]   = !n_inst[g][14] &&"),
+        "n_cp[g]   = COPIES && n_inst[g][14:12] == 3'd0 &&",
+        "n_cp[g]   = COPIES && !n_inst[g][14] &&"),
     "ooo_copy_sub_too": (
         'rv64_ooo_core.sv',
         "n_inst[g][31:25] == 7'd0 && n_inst[g][19:15] == 5'd0)",

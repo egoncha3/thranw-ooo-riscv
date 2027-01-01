@@ -3433,13 +3433,14 @@ def test_cache_dcache_capacity():
 def test_cache_dcache_conflicts():
     # Lines in the same set (4-way). A, B, A, C, A, D, A, E: a miss right after a
     # use of A replaces something in the other half of the set, so A stays (and
-    # its neighbour with it), and the others go round in two ways
+    # its neighbour with it), and the others go round in two ways. (A few cycles
+    # apart: a use counts for the replacement a cycle later)
     def prog(n):
         others = "".join("""
         add  x5, x5, x10
         lw   x7, 0(x5)
-        lw   x7, 0(x19)          # A
-""" for _ in range(n))
+{apart}        lw   x7, 0(x19)          # A
+{apart}""".replace("{apart}", "        nop\n" * 3) for _ in range(n))
         return f"""
         li   x6, 50
         li   x10, {WAY}

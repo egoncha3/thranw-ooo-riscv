@@ -21,6 +21,7 @@ module rv64_ooo_rename #(
   parameter int ROB = 32,                        // reorder buffer entries (power of two)
   parameter int NA  = 32,                        // architectural registers: 32 or 64
   parameter int RCK = 8,                         // branch checkpoints
+  parameter bit COPIES = 1'b1,                   // 0: `cp` is never set, and no map for it
   parameter int W   = 3,                         // instructions per cycle: 2 or 3
   parameter int WW  = $clog2(W),                 // (derived)
   parameter int KW  = $clog2(RCK),               // (derived)
@@ -93,7 +94,7 @@ module rv64_ooo_rename #(
   logic [NA-1:0][7:0]     of_r;
   for (genvar i = 0; i < NA; i++)  begin : g_rat  assign rat_r[i]  = EW'(rat[i]);  end
   for (genvar i = 0; i < NA; i++)  begin : g_rdr
-    if (i < 32) begin : g_x assign rd_r[i] = EW'(rd_q[i]);  assign of_r[i] = 8'(of_q[i]); end
+    if (i < 32 && COPIES) begin : g_x assign rd_r[i] = EW'(rd_q[i]);  assign of_r[i] = 8'(of_q[i]); end
     else        begin : g_f assign rd_r[i] = EW'(rat[i]);   assign of_r[i] = 8'(i); end
   end
   for (genvar i = 0; i < ROB; i++) begin : g_ring assign ring_r[i] = EW'(ring[i]); end

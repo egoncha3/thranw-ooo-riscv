@@ -52,7 +52,10 @@ module rv64_ooo_prf #(
       wa_q <= wa;
     end
   end
-  always_ff @(posedge clk) wr <= wd;             // (no reset: only read after a write)
+  // (no reset: only read after a write. `keep` here as on the core's copy for EX: else the tools make one of the two again)
+  (* keep = "true" *) logic [NW-1:0][63:0] wr_q;
+  always_ff @(posedge clk) wr_q <= wd;
+  assign wr = wr_q;
 
   // ---- banks: q has what each bank holds for each read port (flat for Icarus) ----
   logic [64*NW*NR-1:0] q;

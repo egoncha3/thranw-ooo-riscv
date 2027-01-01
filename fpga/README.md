@@ -358,13 +358,33 @@ commit cda1c2b). Of its 5,000 slowest paths 62 touch anything outside the core, 
 | D$ tags -> pseudo-LRU bits | written a cycle later | 10.05 | 7.47 |
 | flush -> dispatch -> write enables of the dispatch tables, ROB bits, load table, store queue | free places are written anyway | 9.9 to 10.1 | gone |
 | store queue -> load-miss queue (top group of the core alone) | through a register, a cycle later | 5.5, 512 registers | 5.1, 64 registers |
-| write registers of the register file: 57 readers a bit | a second set for EX | | |
+| write registers of the register file: 57 readers a bit | a second set for EX, marked `keep`. Yosys makes one of the two again, so none of these figures contain it. If Vivado keeps it, the core has 320 flip-flops more than without | | |
 | select -> multiplier's operands | nothing found yet | 8.60 | 8.96 |
 | select -> ready bits: the queue's own loop | (one more choice in front) | 9.59 | 9.61 |
 
 Longest path of all 10.32 -> 10.01 (flush -> dispatch -> queue entry valid). Cycles out of order: CoreMark +0.1%, the other kernels 0.0% to -0.03%.
 LUTs 98,148 -> 99,799, flip-flops 25,621 -> 25,895. Tried and dropped: the multiplier waits for a fresh operand (CoreMark +1.4%); its
 operands chosen behind their registers (the multiplication itself got longer, 8.4 -> 9.1).
+
+**To find out what two suspects cost:** `COPIES=0` and `EX_WR=0` (`timing.tcl ... copies=0`, `ex_wr=0`). Yosys, whole core, 100,090 LUTs as it is:
+
+| | LUTs | Longest path | Cycles |
+|---|---:|---:|---|
+| as it is | 100,090 | 9.95 | |
+| `COPIES=0`: no register copies | 96,351 | 9.89 | CoreMark +3.9%, branchbench +0.4%, bench +0.1% |
+| `EX_WR=0`: fresh results go straight into the operand registers | 98,923 | 10.30 | the same |
+
+**Where area could be saved** (Vivado's reports of 75f5d7b and 2fae15d: 108,900 LUTs; "Yosys": the module by itself):
+
+| What | LUTs | Cycles | Risk |
+|---|---:|---|---|
+| pseudo-LRU of the D$: 6,000 in Vivado, 1,900 in Yosys; the register in front (third set) should stop the duplicating | about 4,000, to be seen in the next report | none measured | done |
+| register copies out (`COPIES=0`) | 3,800 | CoreMark +3.9% | none |
+| a read port less in the register file: atomics read their data through the store-data port | 1,300 (Yosys) to 1,800, plus some 300 of operand registers' logic | atomics wait if a store sends its data just then | middle: issue rules of atomics |
+| the third operand of FMA through another ALU's port | the same | FMA takes that ALU's slot | middle |
+
+Nothing else of the back end comes near 2,000 LUTs without losing cycles: the register file's other ports, the queue (8,000) and the store queue's forwarding (7,500)
+are as big as their width makes them.
 
 Single runs of Vivado differ by several percent, so nothing above is proven until both versions have had a few runs (`place=`). A
 floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the core and belong together anyway, so a fixed
