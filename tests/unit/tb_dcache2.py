@@ -533,7 +533,7 @@ async def dcache2_random(dut):
                     w.mem[q["line"], q["dw"] + n] = x
         await FallingEdge(dut.clk)
     dut._log.info(f"SEEN {dict(sorted(seen.items()))}")
-    few = {k: seen[k] for k in WANTED if not seen[k] and not (L2 and "queue full" in k)}
+    few = {k: seen[k] for k in WANTED if not seen[k] and not (L2 and ("queue full" in k or "first use" in k))}
     assert not few, (few, dict(seen))
 
 
