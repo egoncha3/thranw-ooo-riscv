@@ -78,7 +78,7 @@ Verilator comes first on `PATH`.
 - Cuts for the clock of the out-of-order core (`fpga/README.md`, "From 131.8 towards 150 MHz"): 131.8 -> 137.0 MHz in Vivado (commit
   7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
   cycles with 512 KiB). A second set (commit 1c99e32) went through the rest of the report, without a lost cycle by the kernels and
-  CoreMark: 138.2 MHz; 143.4 with the I$ of 32 KiB, mostly luck in placement. Wires are the limit now, not logic (`fpga/README.md`).
+  CoreMark: 138.2 MHz; 143.4 with the I$ of 32 KiB. But the version before it has 146.3, so its gain is unproven. Wires are the limit now, not logic (`fpga/README.md`).
 - Fewer cycles in the in-order core: loads, stores, branches and jumps in lane 1 as well, whole lines not read, two neighbouring SD
   at once, a D-TLB of 16 entries. Ubuntu's user part with 512 KiB L2: 54.53 -> 46.36 million cycles (-15%). `CORE=inorder
   scripts/profile/run.sh` shows what each lost issue slot waited for. CoreMark 3.75 -> 4.14 per MHz.

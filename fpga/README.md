@@ -46,6 +46,7 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
 | **Out-of-order, now: I$ of 32 KiB** (commit 2fae15d, the next line plus the I$) | **143.4 MHz** | 150 | 108,864 | 25,900 | load address in lookup -> bank of a queue entry's operand, 17 levels |
 | Out-of-order, second set of cuts, register copies (commit 1c99e32) | 138.2 MHz | 150 | 100,855 | 24,753 | byte masks of the store queue -> load-miss queue data, 13 levels, 7.2 ns: mostly wires |
+| Out-of-order, before the second set of cuts and the register copies (commit 75f5d7b) | **146.3 MHz** | 150 | 99,941 | 23,909 | ready bits of the issue queue -> ready bits, 16 levels |
 | Out-of-order, cut for the clock (commit 7285c09) | 137.0 MHz | 150 | 101,626 | 23,615 | load data -> address -> ready bits of the issue queue, 28 levels |
 | Out-of-order, three wide, second memory port (commit 19a19ac) | 131.8 MHz | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
 | the same without the second port (commit 89e2430) | 129.9 MHz | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
@@ -333,8 +334,15 @@ register read would come next, with a bubble per mispredict.
 from 28 to 13 levels of logic. It still takes 7.2 ns, so most of it is wires now, and about 3,000 paths of 9 to 15 levels are
 nearly as long. Cutting more logic alone won't help much; what is left is fewer readers per register and shorter distances.
 
-**With an I$ of 32 KiB (commit 2fae15d): 143.4 MHz**, 108,864 LUTs. The bigger cache can't make the core faster: single runs with `effort=fast` differ
-by about 4%, and most of these 5 MHz are luck in placement. It does show that the cache costs no clock that can be seen.
+**With an I$ of 32 KiB (commit 2fae15d): 143.4 MHz**, 108,864 LUTs. The bigger cache can't make the core faster, so most of these 5 MHz are
+luck in placement. It does show that the cache costs no clock that can be seen.
+
+**The second set's gain is unproven.** The commit before it (75f5d7b), measured later with the same settings, got **146.3 MHz**: more than
+1c99e32 (138.2) and 2fae15d (143.4), which both contain that set. Either single runs differ by 6% or more, or the set gained nothing or
+even cost clock. For luck speaks that one path, store queue -> load-miss queue, has 13 levels in both versions and hardly changed, but
+misses 150 MHz by 0.11 ns in the one and 0.57 ns in the other; and that 2fae15d is 1c99e32 plus 8,000 LUTs, and faster. What could
+really have cost clock: the register copies (3,800 LUTs more in rename, a new path from their map to the ready bits) and the write
+registers with 57 readers a bit, a new starting point of slow paths. `timing.tcl ... place=<directive>` is for finding out: several runs of each version.
 
 **The whole board design of 1c99e32** (512 KiB L2, 140 MHz asked for): **127.0 MHz**, 105,530 LUTs, 27,018 flip-flops, 159 block RAMs (119.7 MHz at
 commit cda1c2b). Of its 5,000 slowest paths 62 touch anything outside the core, and the L2 is small (2,000 LUTs). So the
@@ -358,7 +366,7 @@ Longest path of all 10.32 -> 10.01 (flush -> dispatch -> queue entry valid). Cyc
 LUTs 98,148 -> 99,799, flip-flops 25,621 -> 25,895. Tried and dropped: the multiplier waits for a fresh operand (CoreMark +1.4%); its
 operands chosen behind their registers (the multiplication itself got longer, 8.4 -> 9.1).
 
-Single runs of Vivado differ by about 4%, so a few runs of one version with different `place_design` directives would show what is luck. A
+Single runs of Vivado differ by several percent, so nothing above is proven until both versions have had a few runs (`place=`). A
 floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the core and belong together anyway, so a fixed
 region can just as well make it slower.
 
