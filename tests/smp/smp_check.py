@@ -14,7 +14,7 @@ The log (dictionaries, as the test bench writes them):
   tohost  what ended the test
   drained true: the store queues were empty at the end, so that every store must be in `order`
 
-Not checked exactly (docs): the PTEs a page-table walk reads, and values from devices, which are believed.
+Not checked: values from devices, which are believed.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "common"), str(Path(__file__).resolve().parent)]
 
 from commit_check import IRQ_BIT  # noqa: E402
-from iss import MASK, RV64, Divergence  # noqa: E402
+from iss import RV64, Divergence, Trap  # noqa: E402
 from rvwmo import Forbidden, HartView, StoreOrder  # noqa: E402
 
 LOAD, STORE, AMO, BRANCH, JALR, FENCE, SYSTEM = 0x03, 0x23, 0x2F, 0x63, 0x67, 0x0F, 0x73
@@ -54,7 +54,8 @@ class Hart(RV64):
         self.n, self.order, self.mine = n, order, mine           # mine: numbers of this hart's stores: plain ones, atomic ones
         self.view = HartView(order, n)
         self.place = [0] * 64                                    # of the loads that a register depends on
-        self.fetch_from = 0
+        self.fetch_from = self.walk_from = 0
+        self.log_traps = log["traps"]
         self.inst = 0
         self.what = "data"
         self.count = Counter()
@@ -68,8 +69,7 @@ class Hart(RV64):
             a = pa & self.ram_mask
             return self.ram[a] | self.ram[a + 1] << 8
         rtl = self._rtl_entry()
-        places = [self.fetch_from] + self.order.changes(pa, 2, self.fetch_from)
-        could = [self.order.value(pa, 2, p) for p in places]
+        could = self._fetchable(pa)
         if rtl and rtl[1] and vaddr in (rtl[0], rtl[0] + 2):
             part = rtl[1] >> 8 * (vaddr - rtl[0]) & 0xFFFF
             if part in could:
@@ -77,12 +77,77 @@ class Hart(RV64):
                 return part
         return could[0]
 
+    # --- page tables. A walk, or the TLB, may use any value that a PTE has had since this hart's last SFENCE.VMA. Of all
+    # translations that gives, the log tells which one it was: did the instruction trap, where did it store, can the
+    # value that it loaded come from there, are the instruction's bytes there
     def translate(self, vaddr, access):
-        before, self.what = self.what, "walk"
-        try:
+        if self.satp >> 60 != 8 or self.priv == 3 and (access == "x" or not self.mstatus >> 17 & 1):
             return super().translate(vaddr, access)
-        finally:
-            self.what = before
+        found, script = {}, []
+        before, self.what = self.what, "walk"
+        while True:
+            self.script, self.choices = script, []
+            try:
+                out = (super().translate(vaddr, access), None)
+            except Trap as t:
+                out = (None, t.cause)
+            found.setdefault(out, self.nc)
+            script = [i for i, _ in self.choices]                # the next combination
+            while script and script[-1] + 1 >= self.choices[len(script) - 1][1]:
+                script.pop()
+            if not script:
+                break
+            script[-1] += 1
+        self.what = before
+        if len(found) > 1:
+            self.count["translations with a choice"] += 1
+        rtl = self._rtl_entry()
+        committed = rtl is not None and rtl[0] == self.pc
+        best = None
+        for (pa, cause), nc in found.items():
+            if (pa is not None) != committed and len(found) > 1:
+                continue
+            if pa is None:
+                fits = self.next_trap in (None, cause)
+            elif not committed or len(found) == 1:
+                fits = True
+            elif access == "w":
+                fits = rtl[4] in (-1, pa & ~7)
+            elif access == "x":
+                part = rtl[1] >> 8 * (vaddr - rtl[0]) & 0xFFFF
+                fits = rtl[1] == 0 or part in self._fetchable(pa)
+            else:
+                fits = self._loadable(pa, rtl)
+            if fits is not False and (best is None or fits < best[0]):           # (a load: the earliest place)
+                best = fits, pa, cause, nc
+        if best is None:                                         # nothing fits: the comparison with the log will say so
+            (pa, cause), nc = next(iter(found.items()))
+            best = 0, pa, cause, nc
+        self.nc = best[3]
+        if best[1] is None:
+            raise Trap(best[2], vaddr)
+        return best[1]
+
+    @property
+    def next_trap(self):
+        traps = [t[0] for t in self.log_traps if not t[0] & IRQ_BIT]
+        n = sum(not c & IRQ_BIT for _, c, _ in self.traps)
+        return traps[n] if n < len(traps) else None
+
+    def _loadable(self, pa, rtl):
+        """The place at which the load can have got its value from there, or False"""
+        op = self.inst & 0x7F
+        if not self._is_cacheable(pa) or rtl[2] < 0:
+            return True
+        size = 1 << (self.inst >> 12 & 3)
+        try:
+            return self.view.load(pa, size, rtl[3] & (1 << 8 * size) - 1, lr=op == AMO, sc=self._sc_of_lr(pa, size) if op == AMO else None,
+                                  limit=rtl[8] if len(rtl) > 8 else None, dry=True, **self._deps()[0])
+        except Forbidden:
+            return False
+
+    def _fetchable(self, pa):
+        return [self.order.value(pa, 2, p) for p in [self.fetch_from] + self.order.changes(pa, 2, self.fetch_from)]
 
     def csr_read(self, a):
         return self.n if a == 0xF14 else super().csr_read(a)
@@ -114,9 +179,15 @@ class Hart(RV64):
         return dict(addr_dep=self.place[a], aq=self.inst & 0x7F == AMO and bool(self.inst >> 26 & 1), rl=self.inst & 0x7F == AMO and bool(self.inst >> 25 & 1)), self.place[b]
 
     def pload(self, addr, size):
-        if self.what == "walk":                                  # (believed to be as new as what this hart has seen)
-            return self.order.value(addr, size, max(self.view.vr, self.view.vw))
         rtl = self._rtl_entry()
+        if self.what == "walk":
+            last = rtl[8] if rtl and len(rtl) > 8 and rtl[0] == self.pc else self.order.n
+            places = [self.walk_from] + [p for p in self.order.changes(addr, size, self.walk_from) if p <= last]
+            could = list(dict.fromkeys(self.order.value(addr, size, p) for p in reversed(places)))
+            n = len(self.choices)
+            i = self.script[n] if n < len(self.script) else 0
+            self.choices.append((i, len(could)))
+            return could[i]
         mask = (1 << 8 * size) - 1
         op = self.inst & 0x7F
         rd = (self.inst >> 7 & 31) + (32 if op == LOAD_FP else 0)
@@ -191,6 +262,8 @@ class Hart(RV64):
             elif inst >> 12 & 7 == 0:
                 bits = lambda x: "r" * (x >> 1 & 1) + "w" * (x & 1)                                           # noqa: E731
                 self.view.fence("tso" if inst >> 28 == 8 else bits(inst >> 24 & 15), bits(inst >> 20 & 15))
+        elif op == SYSTEM and inst & 0xFE007FFF == 0x12000073:    # SFENCE.VMA: whatever this hart has seen is now in its page tables
+            self.walk_from = max(self.view.vr, self.view.vw)
         elif op in (BRANCH, JALR):
             self.view.branch(max(self.place[a], self.place[b]))
         elif op == AMO and inst >> 27 == 3 and self._st is None:

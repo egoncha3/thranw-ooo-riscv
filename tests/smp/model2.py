@@ -30,6 +30,8 @@ BUGS = {
     "torn": "a doubleword becomes visible in two halves",
     "stale": "a load returns what was there some time ago (an invalidation got lost)",
     "lost_store": "a store never reaches memory",
+    "tlb_kept": "SFENCE.VMA leaves old translations in the TLB",
+    "sfence_early": "SFENCE.VMA doesn't wait for earlier stores",
     "load_passes_branch_store": "a store becomes visible before an earlier load that a branch depends on has its value",
 }
 
@@ -45,6 +47,7 @@ class Hart(RV64):
         self.op = self.inst = 0
         self.defer = None
         self.what = "data"
+        self.tlb: dict[int, int] = {}                # address of a PTE -> its value when it was last read
         self.old = None                              # (an address and its value some time ago)
 
     def csr_read(self, a):
@@ -129,6 +132,10 @@ class Hart(RV64):
                 self.resolve(r)
 
     def pload(self, addr, size):
+        if self.what == "walk":
+            if addr not in self.tlb or self.m.rng.random() < 0.2:
+                self.tlb[addr] = super().pload(addr, size)
+            return self.tlb[addr]
         if self.what != "data" or not self._is_cacheable(addr):
             return super().pload(addr, size)
         if not (self.m.bug("loads_swap") and self.op == LOAD):
@@ -169,6 +176,11 @@ class Hart(RV64):
         regs = {*sources(inst), inst >> 7 & 31 if self.op not in (STORE, BRANCH) else 0}
         if self.op == SYSTEM:
             self.resolve_all()
+            if inst & 0xFE007FFF == 0x12000073:
+                if not bug("sfence_early"):
+                    self.drain_all()
+                if not bug("tlb_kept"):
+                    self.tlb.clear()
         for r in regs & self.waiting.keys():
             if self.op == BRANCH and bug("load_passes_branch_store"):
                 # the branch goes the way that the value now in memory says, but the load may take another later

@@ -72,12 +72,16 @@ Both fit together: with the optional last field, a load mustn't return anything 
 
 A store in `order` is matched with the hart's oldest open store to the same bytes, so stores may leave in any order, and atomics may pass older stores.
 
-**Not checked, or only believed:** values from devices, CLINT included; the PTEs that a walk reads are taken as new as what the hart has seen (an old one after another hart's change would be reported wrongly: needed
-before Sv39 programs run on two harts); DMA writes need an entry of their own in `order`; CSRs and an SC's result carry no dependency, which is a little too mild.
+**Page tables.** A translation may use any value that a PTE has had since the hart's last SFENCE.VMA, whether from the TLB or a new walk. What the hart had seen or written itself by then (its loads and stores,
+as places) is the oldest that still counts. If that leaves several translations, the log decides: did the instruction trap, and why; where did it store; are its bytes there; can the loaded value come from there.
+So an old translation after an SFENCE.VMA that followed the other hart's message is found, and one before it is accepted. Mild: the PTEs of one walk, and of two accesses after each other, are judged separately.
 
-**Tried on** `model2.py`: each hart is the ISS with a store queue that empties out of order and loads that wait until their value is needed, which gives all four reorderings. 14 injected bugs (a fence that
-doesn't wait, two loads of one address swapped, SC succeeds wrongly, a lost invalidation, a torn doubleword ...): the commit check finds all 14, the litmus outcomes alone most of them.
+**Not checked, or only believed:** values from devices, CLINT included; DMA writes need an entry of their own in `order`; CSRs and an SC's result carry no dependency, which is a little too mild.
+
+**Tried on** `model2.py`: each hart is the ISS with a store queue that empties out of order and loads that wait until their value is needed, which gives all four reorderings. 16 injected bugs (a fence that
+doesn't wait, two loads of one address swapped, SC succeeds wrongly, a lost invalidation, a torn doubleword ...): the commit check finds all 16, the litmus outcomes alone most of them.
 `stress2.py` makes programs for it alone: all sizes, LR/SC, fences, dependencies, FENCE.I, whole lines, on 2 to 6 lines. 3,000 programs (11 million instructions) passed, and each bug shows within 60.
+With `--paged` both harts run in S mode on the same page tables and change them all the time (150 programs, 1.5 million instructions, 59,000 translations that had a choice).
 Speed: 80,000 instructions per second, half of it the ISS itself.
 
 ## 5. Linux for two processors
@@ -87,6 +91,6 @@ Speed: 80,000 instructions per second, half of it the ISS itself.
 ## When two cores are connected
 
 1. `litmus.py --on "<simulator>"` with `--set named`, then everything: minutes. Same program with the commit check, once the test bench records `order`.
-2. `stress2.py`'s programs with the commit check. Still one hart only: `programs.random_stress` (traps, interrupts, Sv39).
+2. `stress2.py`'s programs with the commit check. Also with `--paged`. Still one hart only: `programs.random_stress` (interrupts, all kinds of traps).
 3. `build/linux/image_smp2.hex` with `+type='smptest\npoweroff -f\n'`; compare with `linux/smptest.expected`.
 4. `linux/ubuntu/image_smp2.hex`, and the board's files in `build/linux/board_smp2`.

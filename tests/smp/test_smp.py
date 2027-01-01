@@ -46,7 +46,7 @@ def test_litmus(which, tmp_path):
     assert judged["relaxed"] >= 5, "hardly any relaxed outcome: the tests don't get near the interesting cases"
 
 
-@pytest.mark.parametrize("bug", list(model2.BUGS))
+@pytest.mark.parametrize("bug", [b for b in model2.BUGS if b not in ("tlb_kept", "sfence_early")])
 def test_finds(bug, tmp_path):
     """The commit check notices every kind of mistake."""
     for seed in range(1, 6):
@@ -66,7 +66,16 @@ def test_stress():
 
 @pytest.mark.parametrize("bug", list(model2.BUGS))
 def test_stress_finds(bug):
-    assert any(stress2.one(seed, (bug,))[1] for seed in range(60)), model2.BUGS[bug]
+    kind = stress2.paged if bug in ("tlb_kept", "sfence_early") else None
+    assert any(stress2.one(seed, (bug,), kind)[1] for seed in range(60)), model2.BUGS[bug]
+
+
+def test_stress_paged():
+    """Page tables that both harts change"""
+    for seed in range(40):
+        _, wrong, nums = stress2.one(seed, (), stress2.paged)
+        assert not wrong, f"seed {seed}: {wrong}"
+        assert nums["traps"] > 2 and nums["translations with a choice"] > 10
 
 
 def test_qemu():

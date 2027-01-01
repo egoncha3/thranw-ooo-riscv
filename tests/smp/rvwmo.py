@@ -302,17 +302,17 @@ class HartView:
             writers.append(w)
         return (p, writers) if p < end else None
 
-    def load(self, addr, size, value, addr_dep=0, aq=False, rl=False, lr=False, limit=None, sc=None) -> int:
+    def load(self, addr, size, value, addr_dep=0, aq=False, rl=False, lr=False, limit=None, sc=None, dry=False) -> int:
         """limit: the load can't have read a store after this one (if the test bench knows). sc: this is the LR of a successful SC:
         (number, address, size). It must then have read the last store of any other hart before that; an older one with the same
-        value wouldn't do, and which one it was matters for the instructions in between."""
+        value wouldn't do, and which one it was matters for the instructions in between.
+        dry: only tell the place."""
         newest = {}
         if sc:
             for x in range(sc[1], sc[1] + sc[2]):
                 nums, _, harts = self.o.at[x]
                 newest[x] = max((nums[k] for k in range(1, bisect_right(nums, sc[0] - 1)) if harts[k] != self.hart), default=0)
         least = self._least(self.fr, addr_dep, aq, rl)
-        self.addrs = max(self.addrs, addr_dep)
         last = self.o.n if limit is None else limit
         a, found = least, None
         while a <= last and not found:
@@ -325,6 +325,9 @@ class HartView:
                             + (", ".join(f"{v:#x}" for v in sorted(could)[:8]) or "nothing that it can have seen")
                             + (", but by then it is too old or too new for the instructions around it" if value in could else ""))
         p, writers = found
+        if dry:
+            return p
+        self.addrs = max(self.addrs, addr_dep)
         for i, w in enumerate(writers):
             s = self.seen.setdefault(addr + i, {})
             s[w] = max(s.get(w, 0), p)
