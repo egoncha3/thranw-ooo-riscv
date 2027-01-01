@@ -98,6 +98,18 @@ def test_hub_with_ports(kb, maxlat, minlat):
                  plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
 
 
+DCACHE2 = {"3": (0, 0, 0), "5": (0, 0, 0), "6": (0, 0, 0), "8": (0, 0, 0), "l2": (4, 6, 20), "l2_fast": (64, 0, 0)}
+
+
+@pytest.mark.parametrize("name", DCACHE2)
+def test_two_dcaches(name):
+    """Two real D$s, kept coherent by the hub."""
+    kb, maxlat, minlat = DCACHE2[name]
+    sim.run_test("rv64_dcache2_tb", "tb_dcache2", sim.BUILD / "unit" / f"dcache2_{name}", params=(("L2_KB", kb),),
+                 extra_env={"HUB_L2": "1" if kb else "", "SEED": name if name.isdigit() else "9"},
+                 plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
+
+
 # What the D$ models must do for the hub to work (tb_hub.RULES). The test has to notice if they don't
 HUB_RULES = ["answer-after-wb", "request-after-aw", "miss-after-own-wb", "answer-beside-request", "first-use", "use-by-owner", "store-by-grant",
              "reservation-probe", "reservation-evict", "lr-window", "lr-pinned", "window-ends", "window-once", "special-lets-probes",

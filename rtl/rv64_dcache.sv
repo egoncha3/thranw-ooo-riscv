@@ -425,7 +425,7 @@ module rv64_dcache #(
   logic [WAYS-1:0]  v_way;
   logic [3:0][63:0] v_data;
   logic [TW-1:0]    p0_vt, p1_vt;
-  assign v_way = (state == S_FLUSH) ? fl_way : (state == S_CBO || pb_turn) ? p1_h : go_way;
+  assign v_way = (state == S_FLUSH) ? fl_way : (state == S_CBO)   ? p1_h : go_way;
   always_comb begin
     v_data = '0;  p0_vt = '0;  p1_vt = '0;
     for (int w = 0; w < WAYS; w++) begin
@@ -559,13 +559,15 @@ module rv64_dcache #(
     assign rd_addr[g] = {m_line[g], 5'b0};
   end
   assign ur_req   = (state == S_UNC) && !sp_we;
-  assign wr_burst = (wb_todo != '0);
+  // (With another core, a probe may write a line back beside an uncached access: after it, and its confirmation is the second)
+  logic unc_on;                                  // an uncached write is being sent
+  assign wr_burst = (wb_todo != '0) && !(COH != 0 && unc_on);
   assign wr_req   = wr_burst || (state == S_UNC && sp_we && !unc_sent);
   assign wr_strb  = sp_be;
   // (a CBO: its line's address is its own)
   assign cbo_wb   = cbo_go && sp_cbo[1] && (p1_h & p1_d) != '0;
   assign wb_push  = (go && go_dirty) || fl_wb || cbo_wb || pb_push;
-  assign wb_new   = (state == S_CBO || pb_turn) ? p1_line :
+  assign wb_new   = (state == S_CBO)   ? p1_line :
                     (state == S_FLUSH) ? {p1_vt, f_set} : {go0 ? p0_vt : p1_vt, go_idx};
   logic [26:0]      snd_line;
   logic [3:0][63:0] snd_data;
@@ -642,7 +644,8 @@ module rv64_dcache #(
     logic [26:0]     own_line, o_line;            // the one that is being written; the one granted now
     logic [3:0]      own_left;                    // doublewords still to come
     logic [WAYS-1:0] own_w;
-    logic            own_ask;                     // asked for
+    logic            own_ask, amo_wait;           // asked for; an atomic waits for it
+    assign amo_wait = idle && own_busy && (sp_soon || amo_late);
     always_comb begin
       o_line = '0;
       for (int i = 0; i < MSHRS; i++) if (own_id == MW'(i)) o_line = m_line[i];
@@ -765,6 +768,7 @@ module rv64_dcache #(
       wb_tail    <= '0;
       wb_todo    <= '0;
       unc_sent   <= 1'b0;
+      unc_on     <= 1'b0;
       pf_turn    <= 1'b0;
       pf_hw      <= 1'b0;
       alt_line   <= '0;
@@ -790,8 +794,9 @@ module rv64_dcache #(
         wb_v[wb_tail] <= 1'b1;
         wb_tail       <= wb_tail + 1'b1;
       end
+      unc_on <= COH != 0 && wr_req && !wr_burst && !wr_sent;
       if (wr_burst && wr_sent) wb_snd <= wb_snd + 1'b1;
-      if (wb_v[wb_head] && wr_ack) begin
+      if (wb_v[wb_head] && wr_ack && !(COH != 0 && state == S_UNC && sp_we)) begin
         wb_v[wb_head] <= 1'b0;
         wb_head       <= wb_head + 1'b1;
       end
@@ -825,7 +830,7 @@ module rv64_dcache #(
         S_IDLE: if (sp_soon ? !own_busy : amo_late && sp_req && !own_busy) begin
           sp_wrote <= 1'b0;
           state    <= S_LOOK;
-        end else if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go) begin
+        end else if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go && !pb_push && !own_busy) begin
           sp_wrote <= 1'b0;
           unc_sent <= 1'b0;
           f_set    <= '0;

@@ -114,7 +114,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_board_top.sv",
     "rv64_axi_slave_check.sv",
     "rv64_board_sim.sv"
-    )] + [ROOT / "tests" / "unit" / "hdl" / f for f in ("rv64_decode_tb.sv", "rv64_l2_tb.sv", "rv64_hub_tb.sv", "rv64_hub_port_tb.sv")]
+    )] + [ROOT / "tests" / "unit" / "hdl" / f for f in ("rv64_decode_tb.sv", "rv64_l2_tb.sv", "rv64_hub_tb.sv", "rv64_hub_port_tb.sv", "rv64_dcache2_tb.sv")]
 
 
 def _build_args() -> list[str]:

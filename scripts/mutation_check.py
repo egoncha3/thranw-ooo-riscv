@@ -4374,6 +4374,215 @@ MUTATIONS = {
         "rv64_fetch.sv",
         "hp[i] <= hp[i] + BW'(ppop);",
         "hp[i] <= hp[i] + BW'(i == 4 && ppop == 4'd5 ? 4'd4 : ppop);"),
+    # ---- D$s kept coherent (COH = 1)
+    "coh_probe_answers_before_write_back": (
+        "rv64_dcache.sv",
+        'an_valid <= pb_turn && !need && !p1_wbh;',
+        'an_valid <= pb_turn && !need;'),
+    "coh_probe_ignored": (
+        "rv64_dcache.sv",
+        'an_valid <= pb_turn && !need && !p1_wbh;\n',
+        'an_valid <= pb_turn && !p1_wbh;\n'),
+    "coh_probe_loses_dirty_line": (
+        "rv64_dcache.sv",
+        "assign pb_push  = pb_act && (p1_h & p1_d) != '0;",
+        "assign pb_push  = 1'b0;"),
+    "coh_probe_share_leaves_it_exclusive": (
+        "rv64_dcache.sv",
+        "if (pb_act && p1_h[w])       excl[p1_idx] <= 1'b0;",
+        ''),
+    "coh_probe_take_leaves_it": (
+        "rv64_dcache.sv",
+        "if (pr_take) valid[p1_idx] <= 1'b0;",
+        ''),
+    "coh_probe_share_takes": (
+        "rv64_dcache.sv",
+        "if (pr_take) valid[p1_idx] <= 1'b0;",
+        "valid[p1_idx] <= 1'b0;"),
+    "coh_probe_says_kept": (
+        "rv64_dcache.sv",
+        "an_kept  <= p1_h != '0;",
+        "an_kept  <= 1'b0;"),
+    "coh_probe_writes_into_full_queue": (
+        "rv64_dcache.sv",
+        "((p1_h & p1_d) == '0 || !wb_full);",
+        "1'b1;"),
+    "coh_probe_beside_a_load": (
+        "rv64_dcache.sv",
+        'need && !stays && !ldq && (',
+        'need && !stays && ('),
+    "coh_probe_waits_for_loads_for_ever": (
+        "rv64_dcache.sv",
+        'assign ldq      = ld_req && !(pb_turn && pr_force);',
+        'assign ldq      = ld_req;'),
+    "coh_probe_waits_for_atomic_not": (
+        "rv64_dcache.sv",
+        'assign stays    = keep_hit || own_hit || lr_hit || sp_hit;',
+        'assign stays    = keep_hit || own_hit || lr_hit;'),
+    "coh_first_use_not_protected": (
+        "rv64_dcache.sv",
+        'assign stays    = keep_hit || own_hit || lr_hit || sp_hit;',
+        'assign stays    = own_hit || lr_hit || sp_hit;'),
+    "coh_first_use_for_later_stores_too": (
+        "rv64_dcache.sv",
+        'if (fill_last && f_line == want && (idle ?',
+        'if (fill_last && (idle ?'),
+    "coh_keep_for_ever": (
+        "rv64_dcache.sv",
+        "end else if ((used && p1_line == keep_line) || keep_n == 4'd0) begin",
+        'end else if (used && p1_line == keep_line) begin'),
+    "coh_keep_line_replaced": (
+        "rv64_dcache.sv",
+        "((keep_v && keep_line[IW-1:0] == ix)            ? keep_w : '0) |",
+        "'0 |"),
+    "coh_half_written_line_given_away": (
+        "rv64_dcache.sv",
+        'assign stays    = keep_hit || own_hit || lr_hit || sp_hit;',
+        'assign stays    = keep_hit || lr_hit || sp_hit;'),
+    "coh_half_written_line_replaced": (
+        "rv64_dcache.sv",
+        "((own_left != 4'd0 && own_line[IW-1:0] == ix)   ? own_w  : '0) |",
+        "'0 |"),
+    "coh_atomic_beside_half_written_line": (
+        "rv64_dcache.sv",
+        "assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new);",
+        "assign own_busy = 1'b0;"),
+    "coh_atomic_forgotten_after_wait": (
+        "rv64_dcache.sv",
+        '(amo_late && sp_req));',
+        "1'b0);"),
+    "coh_lr_not_protected": (
+        "rv64_dcache.sv",
+        "assign lr_v  = resv_valid && lr_n != 7'd0;",
+        "assign lr_v  = 1'b0;"),
+    "coh_lr_protected_for_ever": (
+        "rv64_dcache.sv",
+        "assign lr_v  = resv_valid && lr_n != 7'd0;",
+        'assign lr_v  = resv_valid;'),
+    "coh_lr_again_starves_the_other": (
+        "rv64_dcache.sv",
+        'assign lr_wait  = pr_v && sp_addr',
+        "assign lr_wait  = 1'b0 && sp_addr"),
+    "coh_lr_line_replaced": (
+        "rv64_dcache.sv",
+        "((lr_v && resv_addr[5 +: IW] == ix)             ? lr_w   : '0);",
+        "'0;"),
+    "coh_reservation_survives_probe": (
+        "rv64_dcache.sv",
+        '((pb_act && pr_take && pr_line == resv_addr[31:5]) ||',
+        "(1'b0 ||"),
+    "coh_reservation_survives_replacement": (
+        "rv64_dcache.sv",
+        '(go && go_v && {go0 ? p0_vt : p1_vt, go_idx} == resv_addr[31:5]))) resv_valid',
+        "1'b0)) resv_valid"),
+    "coh_store_hits_shared_line": (
+        "rv64_dcache.sv",
+        'assign p1_hw = (COH != 0 && p1_wx) ? p1_h & p1_x : p1_h;',
+        'assign p1_hw = p1_h;'),
+    "coh_store_hits_shared_line_2": (
+        "rv64_dcache.sv",
+        "!pb_turn && idle && p1_hw != '0;",
+        "!pb_turn && idle && p1_h != '0;"),
+    "coh_atomic_hits_shared_line": (
+        "rv64_dcache.sv",
+        "sp_req && p1_hw != '0 && !pb_turn && !lr_wait;",
+        "sp_req && p1_h != '0 && !pb_turn && !lr_wait;"),
+    "coh_upgrade_into_another_way": (
+        "rv64_dcache.sv",
+        "assign p1_vw = (COH != 0 && p1_h != '0) ? p1_h :",
+        'assign p1_vw ='),
+    "coh_store_asks_for_a_share": (
+        "rv64_dcache.sv",
+        "(go0 || !p1_wx) ? 2'd0 : p1_new ? 2'd2 : 2'd1;",
+        "(go0 || !p1_wx || !p1_new) ? 2'd0 : 2'd2;"),
+    "coh_whole_line_asked_for_with_data": (
+        "rv64_dcache.sv",
+        "p1_new ? 2'd2 : 2'd1;",
+        "2'd1;"),
+    "coh_exclusive_always": (
+        "rv64_dcache.sv",
+        'excl[f_line[IW-1:0]] <= rd_excl;',
+        "excl[f_line[IW-1:0]] <= 1'b1;"),
+    "coh_granted_line_not_valid": (
+        "rv64_dcache.sv",
+        "if (own_valid && own_way[w]) valid[own_idx] <= 1'b1;",
+        ''),
+    "coh_granted_line_still_waiting": (
+        "rv64_dcache.sv",
+        "if (COH != 0 && own_valid) m_v[own_id] <= 1'b0;",
+        ''),
+    "coh_request_before_victims_address": (
+        "rv64_dcache.sv",
+        '& ~m_wb & ~m_hold;',
+        '& ~m_wb;'),
+    "coh_request_before_cleaned_lines_address": (
+        "rv64_dcache.sv",
+        "go_dirty || (go_v && (wb_open & wb_still) != '0);",
+        'go_dirty;'),
+    "coh_request_waits_for_wrong_write_back": (
+        "rv64_dcache.sv",
+        "go_dirty ? wb_tail : wb_tail - 1'b1;",
+        "wb_tail - 1'b1;"),
+    "coh_cbo_without_the_line": (
+        "rv64_dcache.sv",
+        '(COH != 0 ? S_GET : S_CBO) :',
+        'S_CBO :'),
+    "coh_cbo_inval_with_a_share": (
+        "rv64_dcache.sv",
+        "(state == S_GET) ? sp_cbo[0] : 1'b1;",
+        "(state == S_GET) ? 1'b0 : 1'b1;"),
+    "coh_cbo_beside_a_probe": (
+        "rv64_dcache.sv",
+        'assign cbo_go = (state == S_CBO) && !pb_turn && !wb_full;',
+        'assign cbo_go = (state == S_CBO) && !wb_full;'),
+    "coh_cbo_into_full_queue": (
+        "rv64_dcache.sv",
+        'assign cbo_go = (state == S_CBO) && !pb_turn && !wb_full;',
+        'assign cbo_go = (state == S_CBO) && !pb_turn;'),
+    "coh_get_waits_not_for_queue": (
+        "rv64_dcache.sv",
+        "if (p1_hw != '0 && !pb_turn && !wb_full && !lr_wait) state <= S_CBO;",
+        'if (!pb_turn && !wb_full && !lr_wait) state <= S_CBO;'),
+    "coh_atomic_writes_in_probes_cycle": (
+        "rv64_dcache.sv",
+        'fill_beat == sp_addr[4:3]) || pb_turn;',
+        'fill_beat == sp_addr[4:3]);'),
+    "coh_write_back_before_uncached_store": (
+        "rv64_dcache.sv",
+        '!(COH != 0 && unc_on);',
+        "1'b1;"),
+    "coh_uncached_confirmation_frees_write_back": (
+        "rv64_dcache.sv",
+        '&& !(COH != 0 && state == S_UNC && sp_we)) begin',
+        ') begin'),
+    "coh_special_starts_beside_probes_write": (
+        "rv64_dcache.sv",
+        '&& !go && !pb_push && !own_busy) begin',
+        '&& !go && !own_busy) begin'),
+    "coh_special_starts_beside_half_written_line": (
+        "rv64_dcache.sv",
+        '&& !go && !pb_push && !own_busy) begin',
+        '&& !go && !pb_push) begin'),
+    "coh_prefetched_loads_beside_probe": (
+        "rv64_dcache.sv",
+        'assign hp_go = hp_req && !pb_go && !pf_hw',
+        'assign hp_go = hp_req && !pf_hw'),
+    "coh_later_stores_refill_beside_probe": (
+        "rv64_dcache.sv",
+        '!pf_turn && !pb_turn && !pb_go && st_req',
+        '!pf_turn && !pb_turn && st_req'),
+    "coh_lost_not_told_probe": (
+        "rv64_dcache.sv",
+        'lost_valid <= (pb_act && pr_take) || ',
+        'lost_valid <= '),
+    "coh_lost_not_told_replaced": (
+        "rv64_dcache.sv",
+        '|| (go && go_v) || (cbo_go',
+        '|| (cbo_go'),
+    "coh_lost_not_told_cbo": (
+        "rv64_dcache.sv",
+        ' || (cbo_go && sp_cbo[0]);',
+        ';'),
 }
 
 
@@ -4438,6 +4647,8 @@ def tests_for(name: str) -> list[str]:
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
+    if name.startswith("coh_"):
+        return [t for t in TESTS if "two_dcaches" in t]
     if name.startswith("hubport_"):
         return [t for t in TESTS if "hub_with_ports" in t]
     if name.startswith("smp_"):
