@@ -34,15 +34,26 @@ module rv64_plru #(
     q_way <= t_way;
   end
 
-  logic [SETS-1:0] top;                          // 1: replace in the upper half
+  // Which set that is, decoded once for each update. (Written as `x[q_idx[t]] <= ...`, Vivado took 15 LUTs for each
+  // bit of the D$'s, three times what Yosys does)
+  logic [T-1:0][SETS-1:0] m;
+  for (genvar g = 0; g < T; g++) begin : g_dec
+    assign m[g] = SETS'(q_en[g]) << q_idx[g];
+  end
+
+  logic [SETS-1:0] top, top_nx;                  // 1: replace in the upper half
   logic [T-1:0]    t_low;                        // a way of the lower half was used
   for (genvar g = 0; g < T; g++) begin : g_low
     assign t_low[g] = |q_way[g][WAYS/2-1:0];
   end
 
+  always_comb begin
+    top_nx = top;
+    for (int t = 0; t < T; t++) top_nx = (top_nx & ~m[t]) | (m[t] & {SETS{t_low[t]}});
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) top <= '0;
-    else for (int t = 0; t < T; t++) if (q_en[t]) top[q_idx[t]] <= t_low[t];
+    else        top <= top_nx;
   end
 
   if (WAYS == 2) begin : g_2
@@ -50,19 +61,26 @@ module rv64_plru #(
       assign r_way[g] = {top[r_idx[g]], !top[r_idx[g]]};
     end
   end else if (WAYS == 4) begin : g_4
-    logic [SETS-1:0] lo, hi;                     // 1: replace the upper way of the half
+    logic [SETS-1:0] lo, hi, lo_nx, hi_nx;       // 1: replace the upper way of the half
     logic [T-1:0]    t_w0, t_w2;
     for (genvar g = 0; g < T; g++) begin : g_t
       assign t_w0[g] = q_way[g][0];
       assign t_w2[g] = q_way[g][2];
     end
+    always_comb begin
+      lo_nx = lo;
+      hi_nx = hi;
+      for (int t = 0; t < T; t++)
+        if (t_low[t]) lo_nx = (lo_nx & ~m[t]) | (m[t] & {SETS{t_w0[t]}});
+        else          hi_nx = (hi_nx & ~m[t]) | (m[t] & {SETS{t_w2[t]}});
+    end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
         lo <= '0;
         hi <= '0;
-      end else for (int t = 0; t < T; t++) if (q_en[t]) begin
-        if (t_low[t]) lo[q_idx[t]] <= t_w0[t];
-        else          hi[q_idx[t]] <= t_w2[t];
+      end else begin
+        lo <= lo_nx;
+        hi <= hi_nx;
       end
     end
     for (genvar g = 0; g < R; g++) begin : g_r
@@ -75,8 +93,8 @@ module rv64_plru #(
   end
 
   if (WAYS == 8) begin : g_8
-    logic [SETS-1:0]   lo, hi;                   // 1: replace in the upper quarter of the half
-    logic [4*SETS-1:0] q;                        // {quarter, set}; 1: replace the quarter's upper way
+    logic [SETS-1:0]   lo, hi, lo_nx, hi_nx;     // 1: replace in the upper quarter of the half
+    logic [4*SETS-1:0] q, q_nx;                        // {quarter, set}; 1: replace the quarter's upper way
     logic [T-1:0]      t_lo, t_hi, t_even;
     logic [2*T-1:0]    t_q;                      // the quarter used
     for (genvar g = 0; g < T; g++) begin : g_t
@@ -85,15 +103,26 @@ module rv64_plru #(
       assign t_even[g]      = q_way[g][0] || q_way[g][2] || q_way[g][4] || q_way[g][6];
       assign t_q[2*g +: 2]  = {!t_low[g], |q_way[g][7:6] || |q_way[g][3:2]};
     end
+    always_comb begin
+      lo_nx = lo;
+      hi_nx = hi;
+      q_nx  = q;
+      for (int t = 0; t < T; t++) begin
+        if (t_low[t]) lo_nx = (lo_nx & ~m[t]) | (m[t] & {SETS{t_lo[t]}});
+        else          hi_nx = (hi_nx & ~m[t]) | (m[t] & {SETS{t_hi[t]}});
+        for (int k = 0; k < 4; k++) if (t_q[2*t +: 2] == 2'(k)) 
+          q_nx[SETS*k +: SETS] = (q_nx[SETS*k +: SETS] & ~m[t]) | (m[t] & {SETS{t_even[t]}});
+      end
+    end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
         lo <= '0;
         hi <= '0;
         q  <= '0;
-      end else for (int t = 0; t < T; t++) if (q_en[t]) begin
-        if (t_low[t]) lo[q_idx[t]] <= t_lo[t];
-        else          hi[q_idx[t]] <= t_hi[t];
-        q[{t_q[2*t +: 2], q_idx[t]}] <= t_even[t];
+      end else begin
+        lo <= lo_nx;
+        hi <= hi_nx;
+        q  <= q_nx;
       end
     end
     for (genvar g = 0; g < R; g++) begin : g_r

@@ -3053,28 +3053,28 @@ MUTATIONS = {
         ".t_en  ({go, st_ack || look_hit, 1'b0}),"),
     "plru_points_to_used_half": (
         "rv64_plru.sv",
-        "if (q_en[t]) top[q_idx[t]] <= t_low[t];",
-        "if (q_en[t]) top[q_idx[t]] <= !t_low[t];"),
+        "(m[t] & {SETS{t_low[t]}})",
+        "(m[t] & {SETS{!t_low[t]}})"),
     "plru_low_half_points_to_used_way": (
         "rv64_plru.sv",
-        "lo[q_idx[t]] <= t_w0[t];",
-        "lo[q_idx[t]] <= !t_w0[t];"),
+        "{SETS{t_w0[t]}}",
+        "{SETS{!t_w0[t]}}"),
     "plru_high_half_points_to_used_way": (
         "rv64_plru.sv",
-        "hi[q_idx[t]] <= t_w2[t];",
-        "hi[q_idx[t]] <= !t_w2[t];"),
+        "{SETS{t_w2[t]}}",
+        "{SETS{!t_w2[t]}}"),
     "plru8_low_quarter_points_to_used": (
         "rv64_plru.sv",
-        "lo[q_idx[t]] <= t_lo[t];",
-        "lo[q_idx[t]] <= !t_lo[t];"),
+        "{SETS{t_lo[t]}}",
+        "{SETS{!t_lo[t]}}"),
     "plru8_high_quarter_points_to_used": (
         "rv64_plru.sv",
-        "hi[q_idx[t]] <= t_hi[t];",
-        "hi[q_idx[t]] <= !t_hi[t];"),
+        "{SETS{t_hi[t]}}",
+        "{SETS{!t_hi[t]}}"),
     "plru8_way_points_to_used": (
         "rv64_plru.sv",
-        "q_idx[t]}] <= t_even[t];",
-        "q_idx[t]}] <= !t_even[t];"),
+        "{SETS{t_even[t]}}",
+        "{SETS{!t_even[t]}}"),
     "plru8_quarters_share_a_bit": (
         "rv64_plru.sv",
         "{!t_low[g], |q_way[g][7:6] || |q_way[g][3:2]};",
