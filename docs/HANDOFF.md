@@ -51,7 +51,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 152 MHz in order, 137 MHz out of order** (ZU7EV; `fpga/README.md`).
+  earlier versions. **Vivado: 153 MHz in order, 137 MHz out of order** (ZU7EV; `fpga/README.md`).
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
@@ -80,7 +80,7 @@ Verilator comes first on `PATH`.
   at once, a D-TLB of 16 entries. Ubuntu's user part with 512 KiB L2: 54.53 -> 46.36 million cycles (-15%). `CORE=inorder
   scripts/profile/run.sh` shows what each lost issue slot waited for. CoreMark 3.75 -> 4.14 per MHz.
   The D$'s `PF_FILL` (refills for later stores start while another line comes in) is off in the out-of-order core: there it would give 0.3% on membench.
-  Not through Vivado yet (`fpga/README.md`, "The second lane").
+  Vivado: 152.7 MHz, no clock lost (`fpga/README.md`, "The second lane").
   Tried and not kept: 8 entries in the load-miss queue (0.1%), atomics that start before the store buffer is empty (0.5%).
 - The complete Ubuntu 24.04 with systemd boots to its login prompt in the board simulation: 3.2 billion cycles (three wide,
   before the second memory port), 5.2 billion two wide.

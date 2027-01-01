@@ -39,7 +39,8 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 
 | | Clock | Asked for | LUTs | FF | Slowest path |
 |---|---:|---:|---:|---:|---|
-| **In-order** (commit cda1c2b) | **151.6 MHz** | 150 | 53,022 | 13,764 | store data in M1 -> result register of M2, 23 levels |
+| **In-order, second lane for loads, stores and branches** (commit 8319d7a) | **152.7 MHz** | 155 | 55,325 | 14,390 | multiplier: operand in M1 -> result register of M2, 19 levels |
+| In-order before that (commit cda1c2b) | 151.6 MHz | 150 | 53,022 | 13,764 | store data in M1 -> result register of M2, 23 levels |
 | an older version | 130.3 MHz | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
@@ -51,9 +52,13 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
 | before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
 
-**The second lane** (in-order core: loads, stores, branches and jumps in lane 1, whole lines, 16 entries in the D-TLB) hasn't been through
-Vivado. Yosys and `paths.py`, whole SoC with F and D: 84,591 -> 89,245 LUT4 (+5.5%), 14,256 -> 14,899 flip-flops, longest path 29.0 -> 30.1 ns.
-Builds with nearly the same logic were up to 2.5 ns apart on one path, so this says little about the clock. By endpoint:
+**The second lane** (in-order core: loads, stores, branches and jumps in lane 1, whole lines, 16 entries in the D-TLB) lost no clock in
+Vivado (table above, 4% more LUTs). Behind the multiplier, which it didn't touch, come address in M1 -> `fs` and `minstret` of the CSRs (-0.045 ns at 155 MHz)
+and fetch buffer -> operands of EX (-0.013 ns). Measured at commit 8319d7a; two small changes since (stores wait 15 cycles instead of 7 for the rest of
+their line; refills for later stores beside another line's data, `PF_FILL`) are not in it: one flip-flop more, and a few gates in front of the register `pf_turn`.
+
+What Yosys and `paths.py` had said before, whole SoC with F and D: 84,591 -> 89,245 LUT4 (+5.5%), 14,256 -> 14,899 flip-flops, longest path 29.0 -> 30.1 ns.
+Builds with nearly the same logic were up to 2.5 ns apart on one path, so this said little about the clock. By endpoint:
 - fetch queue -> decode -> may two issue -> fetch queue: 28.9 -> 29.4. It was 30.8 when the pairing rules used the decoder's outputs; now they
   look at the opcodes. If Vivado names this path, look there first.
 - load data -> address -> D-TLB -> commit -> CSRs: 27.6 -> 30.1 (27.4 in the build before). The D-TLB of 16 entries is on it.
