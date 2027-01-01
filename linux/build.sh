@@ -28,6 +28,7 @@ fetch() {                                  # name url
 
 if [ "${1:-all}" = all ]; then
     fetch linux   https://codeload.github.com/gregkh/linux/tar.gz/refs/tags/v6.6.60
+    grep -q "ARCH_HAS_MMIOWB" "$out/src/linux/include/asm-generic/spinlock.h" || patch -s -p1 -d "$out/src/linux" < "$here/kernel-smp.patch"
     fetch opensbi https://codeload.github.com/riscv-software-src/opensbi/tar.gz/refs/tags/v1.5.1
     fetch busybox https://codeload.github.com/mirror/busybox/tar.gz/refs/tags/1_36_1
     fetch musl    http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl_1.2.4.orig.tar.gz

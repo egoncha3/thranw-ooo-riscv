@@ -1,0 +1,38 @@
+Linux 6.6 (GPL-2.0), two things that make the SMP kernel cheaper (linux/README.md). The kernel for one processor is the same with and without.
+
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -28,7 +28,6 @@
+ 	select ARCH_HAS_GIGANTIC_PAGE
+ 	select ARCH_HAS_KCOV
+ 	select ARCH_HAS_MEMBARRIER_CALLBACKS
+-	select ARCH_HAS_MMIOWB
+ 	select ARCH_HAS_NON_OVERLAPPING_ADDRESS_SPACE
+ 	select ARCH_HAS_PMEM_API
+ 	select ARCH_HAS_PTE_SPECIAL
+--- a/arch/riscv/mm/cacheflush.c
++++ b/arch/riscv/mm/cacheflush.c
+@@ -19,6 +19,10 @@
+ {
+ 	local_flush_icache_all();
+ 
++	/* (nobody else to tell: save the call to the firmware) */
++	if (num_online_cpus() < 2)
++		return;
++
+ 	if (IS_ENABLED(CONFIG_RISCV_SBI) && !riscv_use_ipi_for_rfence())
+ 		sbi_remote_fence_i(NULL);
+ 	else
+--- a/include/asm-generic/spinlock.h
++++ b/include/asm-generic/spinlock.h
+@@ -65,7 +65,9 @@
+ 	u16 *ptr = (u16 *)lock + IS_ENABLED(CONFIG_CPU_BIG_ENDIAN);
+ 	u32 val = atomic_read(lock);
+ 
+-	smp_store_release(ptr, (u16)val + 1);
++	/* The "o" stands in for ARCH_HAS_MMIOWB, which counts in every lock and unlock */
++	__asm__ __volatile__ ("fence orw,w" : : : "memory");
++	WRITE_ONCE(*ptr, (u16)val + 1);
+ }
+ 
+ static __always_inline int arch_spin_is_locked(arch_spinlock_t *lock)

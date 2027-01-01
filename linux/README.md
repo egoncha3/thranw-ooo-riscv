@@ -94,8 +94,18 @@ HARTS=2 linux/ubuntu.sh           # build/linux/ubuntu/image_smp2.hex
   | Ubuntu, 512 KiB L2: `ls -lR`, `dpkg -l`, `perl`, `sha256sum` (million cycles) | 215.4 | 232.8 | +8% |
   | `smptest`, no L2: hardly anything but system calls and locks | 39.9 | 59.7 | +50% |
 
-  More than the 2% that `docs/two-cores.md` estimates for a single program. That estimate is for a program that computes, this is one that calls the kernel much. Where the cycles
-  go (atomics, fences, more instructions: 7% more in the Ubuntu run with its boot) hasn't been looked at.
+  Why (in-order core, 512 KiB L2, another Ubuntu session: `/bin/true` ten times, `ls -lR` twice, `sort`, `md5sum`; million cycles from the first process on, 155.8 -> 175.1, +12%;
+  `scripts/profile/kernel.py`). User programs are the same.
+
+  | Cause | Cycles | What cuts it |
+  |---|---:|---|
+  | Spin locks: nothing on one processor, now a call, an atomic, a fence, and a count of device writes (`MMIOWB`) that is longer than the lock itself | +7.5 | the count: `kernel-smp.patch` |
+  | Scheduler: load per task and queue, for spreading tasks | +4.8 | nothing found |
+  | Firmware: FENCE.I for the other processor goes through OpenSBI, at each new page of code (1,742 times) | +4.3 | one processor online: `kernel-smp.patch`. Two: still there |
+  | RCU for several processors | +2.1 | nothing found |
+  | The rest, less 3.0 for random numbers at boot, which differ from run to run | +0.5 | |
+
+  Seen by instruction, atomics, LR/SC and fences cost the kernel only 2.0 more: it is mostly more instructions. The patch has been built, its effect is being measured.
 
 ## What runs
 
