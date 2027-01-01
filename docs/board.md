@@ -125,7 +125,7 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
 
   Logged in on the console: no failed unit, perl, ping, a file of random bytes that reads back the same directly from the disk, checksums of 45 programs, a copy of them
   packed with `tar` and compared one by one, four processes at once: all results as in QEMU, and the disk is in order when looked at from outside.
-  For 4872a82 only the login prompt is through so far, this list is still running.
+  All four runs went through this whole list.
   The out-of-order runs had a check in every clock for an atomic access beside a table walk (a bug fixed in 89e2430); it never fired.
   Only in QEMU, not on our processor: ssh, `apt-get`, gcc and python3, reboot, use of the swap file.
 - **Block tests:** `tests/unit/test_board.py`, on both cores. Injected bugs: `python3 scripts/mutation_check.py -k board_`.
