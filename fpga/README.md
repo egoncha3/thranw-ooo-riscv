@@ -386,9 +386,15 @@ operands chosen behind their registers (the multiplication itself got longer, 8.
 Nothing else of the back end comes near 2,000 LUTs without losing cycles: the register file's other ports, the queue (8,000) and the store queue's forwarding (7,500)
 are as big as their width makes them.
 
-Single runs of Vivado differ by several percent, so nothing above is proven until both versions have had a few runs (`place=`). A
-floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the core and belong together anyway, so a fixed
-region can just as well make it slower.
+**Single runs prove nothing.** 75f5d7b again, with 152 instead of 150 MHz asked for and nothing else changed: 125.1 MHz instead of 146.3. So
+every comparison of single runs on this page is unproven. To compare versions, give each several placements of one synthesis,
+all with the same target clock:
+
+    vivado -mode batch -source fpga/vivado/timing.tcl -tclargs core=ooo mhz=150 place=Default,Explore,ExtraNetDelay_high,AltSpreadLogic_high
+
+`fpga/vivado/build/<...>_places/places.txt` then has the clock of each, and the lowest, median and highest. For an older version: check it out and
+take only `timing.tcl` from here. A floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the
+core and belong together anyway, so a fixed region can just as well make it slower.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide

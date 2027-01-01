@@ -6,8 +6,8 @@
 # pins listed here (AMD's: from the documentation and PYNQ's base.tcl), so it can't tell whether AMD's blocks accept their settings.
 
 set script [lindex $argv 0]; set argv [lrange $argv 1 end]
-set windows [expr {[lindex $argv 0] eq "windows"}]                 ;# splits at "=", as vivado.bat does
-if {$windows} { set argv [split [join [lrange $argv 1 end] =] =] }
+set windows [expr {[lindex $argv 0] eq "windows"}]                 ;# splits at "=" and ",", as vivado.bat does
+if {$windows} { set argv [split [join [lrange $argv 1 end] =] "=,"] }
 set part_missing [expr {[info exists env(NO_ZU48DR)]}]
 set F [dict create]; set nets [dict create]; set cells [dict create]; set runs [dict create]
 set segs {}; set validated 0; set routed 0
@@ -66,7 +66,7 @@ proc get_files {p} { return $p }
 proc get_property {p o} {
     switch -glob $p {
         CONFIG.FREQ_HZ { return 100000000 }  PROGRESS { return [expr {[dict get $::runs $o] ? "100%" : "0%"}] }  STATUS { return "failed" }
-        SLACK { return 0.250 } LOGIC_LEVELS { return 12 } DATAPATH_DELAY { return 9.5 }
+        SLACK { return [expr {[info exists ::placed] && $::placed ne "Default" ? 0.1 - [string length $::placed] / 20.0 : 0.250}] } LOGIC_LEVELS { return 12 } DATAPATH_DELAY { return 9.5 }
         STARTPOINT_PIN { return u_core/a_reg\[3\]/C } ENDPOINT_PIN { return u_core/b_reg\[4\]/D }
     }
     fail "get_property $p $o"
@@ -146,10 +146,21 @@ proc synth_design {args} {
     set f [lsearch -inline $::files */$top.sv]; if {$f eq ""} { fail "no file for the module $top" }
     set h [open $f]; set t [read $h]; close $h
     foreach x $g { if {![regexp "parameter +(int +|bit +)?[lindex [split $x =] 0] " $t]} { fail "$top has no parameter $x" } }
+    puts "synth_design"; set ::design 1
 }
-proc place_design {args} { puts "place_design [flag $args -directive]" }
-foreach c {opt_design phys_opt_design write_checkpoint} { proc $c {args} {} }
-proc route_design {args} { set ::routed 1 }
+set design 0                                                        ;# 0: none open, 1: synthesised, 2: placed
+proc need {n} { if {$::design < $n} { fail "no [lindex {{} synthesised placed} $n] design open" } }
+proc place_design {args} { need 1
+    if {$::design == 2} { fail "placed already" }
+    if {[info exists ::env(FAIL_PLACE)] && $::env(FAIL_PLACE) eq [flag $args -directive]} { error "ERROR: placement failed" }
+    set ::design 2; set ::placed [flag $args -directive]; puts "place_design [flag $args -directive]" }
+proc opt_design {args} { need 1; puts "opt_design" }
+proc phys_opt_design {args} { need 2 }
+proc write_checkpoint {args} { need 1; close [open [lindex $args end] w] }
+proc open_checkpoint {file} { must_exist [list $file]; if {$::design} { fail "a design is open" }; set ::design 1; set ::routed 0 }
+proc close_design {args} { need 1; set ::design 0; set ::routed 0 }
+proc close_project {args} {}
+proc route_design {args} { need 2; set ::routed 1 }
 proc get_clocks {args} { return clk_out1_rv64sys_clk_0 }
 proc get_timing_paths {args} { if {!$::routed} { fail "no routed design" }; return [expr {[flag $args -max_paths] > 1 ? {p1 p2 p3} : "p1"}] }
 foreach c {report_timing_summary report_timing report_utilization report_design_analysis report_drc report_clock_interaction report_cdc} {
