@@ -1,0 +1,2 @@
+branch tage-predictor and others, commit 75f5d7b3c15d6a97a73a23b93b86b19aea3837f0
+Out-of-order core (core=ooo mhz=152), without second-level cache. The commit is shared by several branches.
