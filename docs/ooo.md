@@ -36,6 +36,13 @@ decided at dispatch: the instruction before it in the decode register may still 
 - **Fetch** takes an aligned 16-byte block per cycle (`FB`; the in-order core 8). The I$ has two banks
   of doublewords per way; each half of the block has its own BTB entries, bimodal counters and TAGE banks,
   so two half blocks never compete for an entry. The parcel buffer holds 32 parcels.
+- **Reading the parcel buffer:** it is four rows of 8 parcels. The eight from the head on lie one in each column, so each
+  column first chooses its row, then each of the seven head parcels its column. Both choices are registers, and their next
+  values are worked out for every number of parcels before it is known how many go. A group is written the same way:
+  which parcel a slot would get depends on its column only.
+- **Decoding** starts before it is known where the second and third instruction are: at each of the five places where one may
+  start, as a 32-bit and as a 16-bit instruction. The lengths then choose among the results. So do the sources
+  that a copy just before replaces.
 - **Decode register:** what isn't dispatched moves up to slot 0, and fetch fills the rest.
 - **Dispatch** takes the first one, two or three. An instruction goes only if all before it go. It stops at
   a second branch or jump (one checkpoint per cycle), before a system instruction (they are dispatched alone), and where
