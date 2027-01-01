@@ -1,0 +1,2 @@
+branch bug-hunt, commit 2fae15d5ec5d9280bc101c9349b2d30be09ce357
+Out-of-order core (core=ooo mhz=150), without second-level cache.
