@@ -555,12 +555,14 @@ def test_ooo_copies(seed):
 
 def test_ooo_copy_timing():
     """Who reads a copy doesn't wait for it: 900 additions one behind the other, with and without copies between
-    them. The reader dispatches behind the copy, or is decoded and dispatched together with it."""
+    them. The reader dispatches behind the copy, or is decoded and dispatched together with it.
+    With a memory that always takes the same time the three are within a cycle or two of each other, with and without
+    a second-level cache; random delays alone make them differ by up to 73."""
     add, mv, work = "        addi x5, x6, 3\n", "        mv   x6, x5\n", "        xor  x7, x8, x9\n"
     t = {n: check_vs_iss(f"copy_timing_{n}", programs.wrap("        li   x20, 3\n        .balign 16\n1:\n" + b * 300 +
-                                                          "        addi x20, x20, -1\n        bnez x20, 1b\n"))["cycles"]
+                                                          "        addi x20, x20, -1\n        bnez x20, 1b\n"), mem_maxlat=0)["cycles"]
          for n, b in (("behind", add + mv + work), ("beside", mv + add + work), ("plain", add.replace("x5", "x6") + work + work))}
-    assert t["behind"] < t["plain"] + 60 and t["beside"] < t["plain"] + 60, t
+    assert max(t["behind"], t["beside"]) <= t["plain"] + 3, t
 
 
 @pytest.mark.parametrize("op", ["amoadd", "sc"])
