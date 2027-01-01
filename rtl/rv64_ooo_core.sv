@@ -282,6 +282,10 @@ module rv64_ooo_core
     .q_pthi2           (n_pthi[2]),
     .q_ptgt2           (n_ptgt[2]),
     .q_ck2             (n_ck[2]),
+    .q_rs1_1           (x_rs1[1]),
+    .q_rs2_1           (x_rs2[1]),
+    .q_rs1_2           (x_rs1[2]),
+    .q_rs2_2           (x_rs2[2]),
     .rec_ck            (bp_rec_ck),
     .rec_after         (bp_rec_after),
     .rec_apply         (bp_rec_apply),
@@ -333,8 +337,9 @@ module rv64_ooo_core
   logic [W-1:0][2:0]  n_fuse;
   logic [W-1:0][31:0] d_imm32;
   logic [W-1:0][2:0]  n_fmt, d_fmt;                // the immediate's format: made after the register, there is time
-  logic [W-1:0][4:0]  x_rs1, x_rs2;                // x registers read, copies replaced
-  logic [W-1:0][4:0]  cp_rs;                       // what a copy copies
+  logic [2:0][4:0]    x_rs1, x_rs2;                // x registers read: a copy's source for who reads the copy (rv64_fetch)
+  assign x_rs1[0] = n_inst[0][19:15];
+  assign x_rs2[0] = n_inst[0][24:20];
   logic [W-1:0][AW-1:0] n_ard, n_rs1, n_rs2, n_rs3, d_ard, d_rs1, d_rs2, d_rs3;      // x and f registers
   /* verilator lint_off UNUSEDSIGNAL */
   logic [W-1:0][63:0] d_imm;                       // (sign-extended again on use)
@@ -372,30 +377,6 @@ module rv64_ooo_core
     assign n_cp2[g]  = n_inst[g][5];
     assign n_cp[g]   = n_inst[g][14:12] == 3'd0 && n_inst[g][11:7] != 5'd0 && ((n_inst[g][6:0] == 7'h13 && n_inst[g][31:20] == 12'd0) ||
                        (n_inst[g][6:0] == 7'h33 && n_inst[g][31:25] == 7'd0 && n_inst[g][19:15] == 5'd0));
-    assign cp_rs[g]  = n_cp2[g] ? n_inst[g][24:20] : n_inst[g][19:15];
-    // Who reads what a slot before copies reads the copy's source at once. (That stays right if they don't
-    // dispatch together: nothing between them writes either register.) From instruction bits only, this stage
-    // is a long one: slot 1 counts as writing what its rd field says, whatever it is
-    if (g == 0) begin : g_x0
-      assign x_rs1[g] = n_inst[g][19:15];
-      assign x_rs2[g] = n_inst[g][24:20];
-    end else begin : g_x1
-      logic [g-1:0] h1, h2, still;
-      for (genvar j = 0; j < g; j++) begin : g_j
-        assign h1[j] = n_cp[j] && n_inst[j][11:7] == n_inst[g][19:15];
-        assign h2[j] = n_cp[j] && n_inst[j][11:7] == n_inst[g][24:20];
-        if (j == g - 1) begin : g_n assign still[j] = 1'b1; end
-        else            begin : g_o assign still[j] = n_inst[1][11:7] != n_inst[0][11:7] && n_inst[1][11:7] != cp_rs[0]; end
-      end
-      always_comb begin
-        x_rs1[g] = n_inst[g][19:15];
-        x_rs2[g] = n_inst[g][24:20];
-        for (int j = 0; j < g; j++) begin
-          if (h1[j] && still[j]) x_rs1[g] = cp_rs[j];
-          if (h2[j] && still[j]) x_rs2[g] = cp_rs[j];
-        end
-      end
-    end
     // Not: what dispatch looks at (fflags, frm, fcsr; menvcfg, senvcfg), satp, and one predicted to jump
     assign n_bg[g]   = n_csr[g] && !n_pt[g] && n_inst[g][31:22] != 10'd0 && n_inst[g][31:20] != 12'h180 &&
                        {n_inst[g][31:30], n_inst[g][27:20]} != 10'h00A;

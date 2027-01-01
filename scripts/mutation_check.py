@@ -363,25 +363,25 @@ MUTATIONS = {
         " && n_inst[g][11:7] != 5'd0 && (",
         ' && ('),
     "ooo_copy_decode_copy_rewritten": (
-        'rv64_ooo_core.sv',
-        'assign still[j] = n_inst[1][11:7] != n_inst[0][11:7] && ',
-        'assign still[j] = '),
+        "rv64_fetch.sv",
+        'hi[y][11:7] != hd[0][11:7] && hi[y][11:7] != k_rs[0]',
+        'hi[y][11:7] != k_rs[0]'),
     "ooo_copy_decode_source_rewritten": (
-        'rv64_ooo_core.sv',
-        ' && n_inst[1][11:7] != cp_rs[0]; end',
-        '; end'),
+        "rv64_fetch.sv",
+        'hi[y][11:7] != hd[0][11:7] && hi[y][11:7] != k_rs[0]',
+        'hi[y][11:7] != hd[0][11:7]'),
     "ooo_copy_decode_not_a_copy": (
-        'rv64_ooo_core.sv',
-        'assign h1[j] = n_cp[j] && ',
-        'assign h1[j] = '),
+        "rv64_fetch.sv",
+        '{k_cp[0] && hd[0][11:7] == hi[z][19:15],',
+        '{hd[0][11:7] == hi[z][19:15],'),
     "ooo_copy_decode_not_a_copy_rs2": (
-        'rv64_ooo_core.sv',
-        'assign h2[j] = n_cp[j] && ',
-        'assign h2[j] = '),
+        "rv64_fetch.sv",
+        ', k_cp[0] && hd[0][11:7] == hi[z][24:20]}',
+        ', hd[0][11:7] == hi[z][24:20]}'),
     "ooo_copy_decode_never": (
-        'rv64_ooo_core.sv',
-        'if (h1[j] && still[j])',
-        "if (1'b0)"),
+        "rv64_fetch.sv",
+        'is0[1] ? k_rs[0] : hi[z][19:15]',
+        'hi[z][19:15]'),
     "ooo_ren_commit_order": (
         "rv64_ooo_rename.sv",
         "    for (int k = 0; k < W; k++)\n      for (int i = 0; i < NA; i++) if (c_we[k]",
@@ -1218,8 +1218,8 @@ MUTATIONS = {
         "assign ck_full = 1'b0;"),
     "bp_straddler_updates_history": (
         'rv64_fetch.sv',
-        'assign spec_valid = push && !fpush && !pend;',
-        'assign spec_valid = push && !fpush;'),
+        'assign spec_valid = gpush && !pend;',
+        'assign spec_valid = gpush;'),
     "bp_lane1_wrong_checkpoint": (
         'rv64_fetch.sv',
         'assign q_ck1      = g_ck[gb];',
@@ -4131,10 +4131,10 @@ MUTATIONS = {
         "rv64_ooo_lsu.sv",
         "else if (nx_sel)   sq_same",
         "else if (nx_sel && !m1_back)   sq_same"),
-    "ooo_fetch_head_places_differ": (     # (only three instructions can be 5 parcels)
+    "ooo_fetch_head_places_differ": (
         "rv64_fetch.sv",
-        "hp[i] <= hp[i] + BW'(ppop);",
-        "hp[i] <= hp[i] + BW'(i == 4 && ppop == 4'd5 ? 4'd4 : ppop);"),
+        'hcol[3*i +: 3] + used[2:0];',
+        "hcol[3*i +: 3] + ((i == 4 && used == 4'd5) ? 3'd4 : used[2:0]);"),
     "ldst_commits_before_walk": (
         'rv64_core.sv',
         '!x_fail0 && !ex0_refetch;',
@@ -4625,6 +4625,78 @@ MUTATIONS = {
         "rv64_hub.sv",
         '(!s_awvalid[0] || !aw_last));',
         '!s_awvalid[0]);'),
+    "ooo_copy_decode_not_a_copy_slot1": (
+        "rv64_fetch.sv",
+        '(k_cp[Y] && hd[Y][11:7] == hi[Z][19:15])',
+        '(hd[Y][11:7] == hi[Z][19:15])'),
+    "ooo_copy_decode_slot1_rs2_wins_not": (
+        "rv64_fetch.sv",
+        '(k_cp[Y] && hd[Y][11:7] == hi[Z][24:20]) ? k_rs[Y] : keep0[Y]',
+        'keep0[Y]'),
+    "ooo_copy_decode_li_of_a_register": (
+        "rv64_fetch.sv",
+        "h[14] ? 5'd0 : h[11:7]",
+        'h[11:7]'),
+    "ooo_copy_decode_wrong_pair": (
+        "rv64_fetch.sv",
+        '(b16 ? both[2] : both[3])',
+        '(b16 ? both[3] : both[2])'),
+    "ooo_copy_decode_slot1_wrong_place": (
+        "rv64_fetch.sv",
+        'a16 ? from0[1] : from0[2]',
+        'from0[2]'),
+    "ooo_copy_decode_c_add_is_one": (
+        "rv64_fetch.sv",
+        "h[15:12] == 4'b1000 && h[6:2]",
+        "h[15:13] == 3'b100 && h[6:2]"),
+    "fetch_row_one_column_early": (
+        "rv64_fetch.sv",
+        "{1'b0, hn[2:0]} > 4'(c)",
+        "{1'b0, hn[2:0]} >= 4'(c)"),
+    "fetch_row_never_the_next": (
+        "rv64_fetch.sv",
+        "RW'({1'b0, hn[2:0]} > 4'(c))",
+        "RW'(0)"),
+    "fetch_columns_kept_by_redirect": (
+        "rv64_fetch.sv",
+        "      hcol        <= hcol_0;\n      count       <= '0;\n    end else begin",
+        "      count       <= '0;\n    end else begin"),
+    "fetch_lengths_not_rotated": (
+        "rv64_fetch.sv",
+        'pc16[w_o[j]]',
+        'pc16[j]'),
+    "fetch_count_of_two_for_one": (
+        "rv64_fetch.sv",
+        "(BW+1)'(used);",
+        "(BW+1)'(k == 1 && used == 4'd3 ? 4'd2 : used);"),
+    "icache_length_of_one_bit": (
+        "rv64_icache.sv",
+        'sel[w] && d[8*FB*w+16*i] && d[8*FB*w+16*i+1]',
+        'sel[w] && d[8*FB*w+16*i]'),
+    "icache_length_of_every_way": (
+        "rv64_icache.sv",
+        'sel[w] && d[8*FB*w+16*i] &&',
+        'd[8*FB*w+16*i] &&'),
+    "icache_refill_of_any_line_hits": (
+        "rv64_icache.sv",
+        'm_line[g][6:0] == vidx[11:5] && ',
+        ''),
+    "bp_ras_call_not_seen_at_once": (
+        "rv64_bpu.sv",
+        '    if (rw_v) tos = rw_d;\n',
+        ''),
+    "bp_ras_call_lost": (
+        "rv64_bpu.sv",
+        "if (rw_v && top == RAS_PW'(i))          ras[i] <= rw_d;",
+        "if (rw_v && !rec_valid && top == RAS_PW'(i)) ras[i] <= rw_d;"),
+    "bp_ras_call_written_after_redirect": (
+        "rv64_bpu.sv",
+        'rw_v <= spec_push && !rec_valid;',
+        'rw_v <= spec_push;'),
+    "bp_checkpoint_written_when_full": (
+        "rv64_bpu.sv",
+        'if (!ck_full) begin',
+        'begin'),
 }
 
 

@@ -272,6 +272,7 @@ module rv64_core
     .q_after1          (q_after1),
     /* verilator lint_off PINCONNECTEMPTY */        // (a third instruction: not here)
     .q_valid2 (), .q_pc2 (), .q_inst2 (), .q_c2 (), .q_raw2 (), .q_pt2 (), .q_pthi2 (), .q_ptgt2 (), .q_ck2 (),
+    .q_rs1_1 (), .q_rs2_1 (), .q_rs1_2 (), .q_rs2_2 (),
     /* verilator lint_on PINCONNECTEMPTY */
     .rec_ck            (bq.rec_ck),
     .rec_after         (bq.rec_after),

@@ -125,6 +125,9 @@ module rv64_fetch
   output logic         q_pt2,
   output logic         q_pthi2,
   output logic [CK_IW-1:0] q_ck2,
+  // (SLOTS = 3) The x registers that the second and the third one read, if an instruction before them is a copy
+  // (addi rd, rs, 0 or add rd, x0, rs): the copy's source in place of its register
+  output logic [4:0]   q_rs1_1, q_rs2_1, q_rs1_2, q_rs2_2,
 
   // Predictor recovery (with redirect) and checkpoint release
   input  logic [CK_IW-1:0] rec_ck,
@@ -398,13 +401,14 @@ module rv64_fetch
   // last parcel pushed: end of the predicted instruction, or of the block
   assign last  = pend  ? '0 :
                  taken ? ((bp_c || straddle) ? bp_off : bp_off + 1'b1) : '1;
-  logic       fpush;                              // push a fault parcel
+  logic       fpush, gpush;                       // push a fault parcel, or a group
   assign fpush = want && !f_go && !t2_wait;
-  assign push  = (want && ic_hit) || fpush;           // (a hit needs a page that may be fetched from)
+  assign gpush = want && ic_hit;                  // (a hit needs a page that may be fetched from: never with fpush)
+  assign push  = gpush || fpush;
 
   // The group follows the lookup, except the 2nd half of a straddling
   // instruction (`pend`): its prediction was made with the previous block
-  assign spec_valid = push && !fpush && !pend;
+  assign spec_valid = gpush && !pend;
   assign spec_link  = {pc[63:BO], bp_off, 1'b0} + (bp_c ? 64'd2 : 64'd4);
 
   // Where the next group starts. The predictor reads its tables with this address
@@ -412,7 +416,7 @@ module rv64_fetch
   logic [63:0] nx_pc, pc_seq;
   assign pc_seq   = {pc[63:BO] + 1'b1, BO'(0)};
   for (genvar i = 0; i < 5; i++) begin : g_nxen
-    assign nx_en[i] = redirect || (push && !fpush);
+    assign nx_en[i] = redirect || gpush;
   end
   assign nx_pc    = redirect             ? redirect_pc :
                     pend                 ? pend_tgt :
@@ -444,30 +448,30 @@ module rv64_fetch
   logic [7:0][1:0]        r_flt;
   for (genvar c = 0; c < 8; c++) begin : g_col
     logic [RW-1:0]        rs;
-    logic [RN-1:0][15:0]  x_data;
-    logic [RN-1:0][3:0]   x_off;
-    logic [RN-1:0][7:0]   x_grp;
+    logic [RN*16-1:0]    x_data;
+    logic [RN*4-1:0]     x_off;
+    logic [RN*8-1:0]     x_grp;
     logic [RN-1:0]        x_pt, x_tgt, x_sd, x_c;
-    logic [RN-1:0][1:0]   x_flt;
+    logic [RN*2-1:0]     x_flt;
     for (genvar r = 0; r < RN; r++) begin : g_row
-      assign x_data[r] = pb_data[8*r+c];
-      assign x_off[r]  = 4'(pb_off[8*r+c]);
-      assign x_grp[r]  = 8'(pb_grp[8*r+c]);
+      assign x_data[16*r +: 16] = pb_data[8*r+c];
+      assign x_off[4*r +: 4] = 4'(pb_off[8*r+c]);
+      assign x_grp[8*r +: 8] = 8'(pb_grp[8*r+c]);
       assign x_pt[r]   = pb_pt[8*r+c];
       assign x_tgt[r]  = pb_tgt[8*r+c];
       assign x_sd[r]   = pb_sd[8*r+c];
       assign x_c[r]    = pb_c[8*r+c];
-      assign x_flt[r]  = pb_flt[8*r+c];
+      assign x_flt[2*r +: 2] = pb_flt[8*r+c];
     end
     assign rs        = hrow[RW*c +: RW];
-    assign r_data[c] = x_data[rs];
-    assign r_off[c]  = x_off[rs];
-    assign r_grp[c]  = x_grp[rs];
+    assign r_data[c] = x_data[16*rs +: 16];
+    assign r_off[c]  = x_off[4*rs +: 4];
+    assign r_grp[c]  = x_grp[8*rs +: 8];
     assign r_pt[c]   = x_pt[rs];
     assign r_tgt[c]  = x_tgt[rs];
     assign r_sd[c]   = x_sd[rs];
     assign r_c[c]    = x_c[rs];
-    assign r_flt[c]  = x_flt[rs];
+    assign r_flt[c]  = x_flt[2*rs +: 2];
   end
   for (genvar i = 0; i < HW; i++) begin : g_head
     logic [2:0] cs;
@@ -616,10 +620,56 @@ module rv64_fetch
     assign q_pthi2  = !c16 && !lo_pt && hi_pt;
     assign q_ptgt2  = g_tgt[gct];
     assign q_ck2    = g_ck[gc];
+
   end else begin : g_no_c
     assign c_used = 4'd0;
     assign {q_valid2, q_pc2, q_inst2, q_c2, q_raw2, q_pt2, q_pthi2, q_ptgt2, q_ck2} = '0;
   end
+
+  // Copies. Everything is ready for each parcel where an instruction may start, and for each pair of them, before
+  // the lengths have chosen. Nothing between a copy and its reader writes either register, so this stays right if
+  // they don't dispatch together. The second one counts as writing what its rd field says, whatever it is
+  /* verilator lint_off UNUSEDSIGNAL */          // (with two slots)
+  logic [2:0]       k_cp;                       // a copy starts here (rd is in the same place in both lengths)
+  logic [2:0][4:0]  k_rs;                       // ... of this register
+  for (genvar i = 0; i < 3; i++) begin : g_cp
+    logic [31:0] w;
+    logic [15:0] h;
+    assign h       = hd[i];
+    assign w       = {hd[i+1], hd[i]};
+    assign k_cp[i] = h[11:7] != 5'd0 &&
+                     (hc[i] ? (h[1:0] == 2'd1 && !h[15] && !h[13] && {h[12], h[6:2]} == 6'd0) ||     // c.addi, c.li
+                              (h[1:0] == 2'd2 && h[15:12] == 4'b1000 && h[6:2] != 5'd0)              // c.mv
+                            : w[14:12] == 3'd0 && ((w[6:0] == 7'h13 && w[31:20] == 12'd0) ||
+                                                   (w[6:0] == 7'h33 && w[31:25] == 7'd0 && w[19:15] == 5'd0)));
+    assign k_rs[i] = hc[i] ? (h[1] ? h[6:2] : h[14] ? 5'd0 : h[11:7]) : w[5] ? w[24:20] : w[19:15];
+  end
+  // The third one at parcel z, the second one at parcel y
+  logic [2:1]       keep0;                      // the one at y writes neither the first one's register nor what that copies
+  for (genvar y = 1; y < 3; y++) begin : g_k0
+    assign keep0[y] = hi[y][11:7] != hd[0][11:7] && hi[y][11:7] != k_rs[0];
+  end
+  logic [NS-1:1][9:0] from0;                     // {rs1, rs2} of the one at z, without the first one's copy
+  for (genvar z = 1; z < NS; z++) begin : g_z
+    logic [1:0] is0;
+    assign is0      = {k_cp[0] && hd[0][11:7] == hi[z][19:15], k_cp[0] && hd[0][11:7] == hi[z][24:20]};
+    assign from0[z] = {is0[1] ? k_rs[0] : hi[z][19:15], is0[0] ? k_rs[0] : hi[z][24:20]};
+  end
+  assign {q_rs1_1, q_rs2_1} = a16 ? from0[1] : from0[2];
+  logic [3:0][9:0]  both;                       // y = 1, 1, 2, 2; z = 2, 3, 3, 4
+  if (SLOTS == 3) begin : g_both
+    for (genvar q = 0; q < 4; q++) begin : g_yz
+      localparam int Y = 1 + q / 2;
+      localparam int Z = Y + 1 + q % 2;
+      assign both[q][9:5] = (k_cp[Y] && hd[Y][11:7] == hi[Z][19:15]) ? k_rs[Y] : keep0[Y] ? from0[Z][9:5] : hi[Z][19:15];
+      assign both[q][4:0] = (k_cp[Y] && hd[Y][11:7] == hi[Z][24:20]) ? k_rs[Y] : keep0[Y] ? from0[Z][4:0] : hi[Z][24:20];
+    end
+    assign {q_rs1_2, q_rs2_2} = a16 ? (b16 ? both[0] : both[1]) : (b16 ? both[2] : both[3]);
+  end else begin : g_no_both
+    assign both = '0;
+    assign {q_rs1_2, q_rs2_2} = '0;
+  end
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // ---------------------------------------------------------- registers
   logic [BW-1:0] tail;
@@ -721,7 +771,7 @@ module rv64_fetch
       head  <= head_nx;
       hrow  <= hrow_nx;
       hcol  <= hcol_nx;
-      count <= !push ? c_pop : fpush ? c_pop + 1'b1 : c_push + (BW+1)'(last);
+      count <= gpush ? c_push + (BW+1)'(last) : c_pop + (BW+1)'(fpush);
       if (push) grp <= grp + 1'b1;
       // Slots past the ones pushed are free and may take anything, so whether
       // this cycle pushes at all (known late) only decides `count`.
@@ -731,15 +781,15 @@ module rv64_fetch
           pb_c[i]     <= w_c[i%NP];
           pb_off[i]   <= w_o[i%NP];
           pb_grp[i]   <= grp;
-          pb_pt[i]    <= !fpush && taken && w_at[i%NP];
-          pb_sd[i]    <= !fpush && straddle && w_at[i%NP];
+          pb_pt[i]    <= f_go && taken && w_at[i%NP];
+          pb_sd[i]    <= f_go && straddle && w_at[i%NP];
           pb_tgt[i]   <= (w_k[i] == '0) && after_taken;
           pb_flt[i]   <= f_fault;
         end
       end
       if (fpush) begin
         fault_hold    <= 1'b1;
-      end else if (push) begin
+      end else if (gpush) begin
         after_taken <= pend || (taken && !straddle);
         pend        <= straddle;
         if (straddle) pend_tgt <= bp_target;
