@@ -69,6 +69,8 @@ module rv64_fetch
   parameter int          ITLB2    = 128,             // second-level I-TLB entries (0: none)
   parameter int          FB       = 8,               // bytes per fetch: 8 or 16
   parameter int          SLOTS    = 2,               // instructions offered: 2 or 3
+  parameter logic        DEC      = 1'b0,            // decode, too (q_dec; rv64_ooo_core)
+  localparam int         DVW      = 52,              // all outputs of rv64_decoder
   parameter int          CK_IW    = $clog2(BP_CKPTS), // (derived)
   parameter int          IMW      = $clog2(IC_MSHRS)
 )(
@@ -128,6 +130,7 @@ module rv64_fetch
   // (SLOTS = 3) The x registers that the second and the third one read, if an instruction before them is a copy
   // (addi rd, rs, 0 or add rd, x0, rs): the copy's source in place of its register
   output logic [4:0]   q_rs1_1, q_rs2_1, q_rs1_2, q_rs2_2,
+  output logic [2:0][DVW-1:0] q_dec,   // (DEC) each one decoded
 
   // Predictor recovery (with redirect) and checkpoint release
   input  logic [CK_IW-1:0] rec_ck,
@@ -497,6 +500,43 @@ module rv64_fetch
     assign hi[i] = hc[i] ? x : {hd[i+1], hd[i]};
   end
 
+  // Decoded at each of these places, too, and both ways: as a 32-bit instruction at once, and as an expanded one.
+  // (A decoder behind the expander alone is a small one: it has 16 inputs.) The lengths choose among the results
+  logic [NS*DVW-1:0] dv;
+  logic [DVW-1:0]    dv_nop;
+  if (DEC) begin : g_dec
+    logic [(2*NS+1)*32-1:0]  di;
+    logic [(2*NS+1)*DVW-1:0] dq;
+    for (genvar i = 0; i < NS; i++) begin : g_at
+      logic [31:0] x;
+      rv64_rvc_expand #(.FPU(FPU)) u_exp (.c (hd[i]), .inst (x));
+      assign di[64*i +: 32]      = x;
+      assign di[64*i+32 +: 32]   = {hd[i+1], hd[i]};
+      assign dv[DVW*i +: DVW]    = hc[i] ? dq[2*DVW*i +: DVW] : dq[2*DVW*i+DVW +: DVW];
+    end
+    assign di[64*NS +: 32] = 32'h0000_0013;
+    assign dv_nop          = dq[2*DVW*NS +: DVW];
+    for (genvar k = 0; k < 2 * NS + 1; k++) begin : g_one
+      logic [DVW-1:0] v;
+      rv64_decoder #(.FPU(FPU)) u_dec (
+        .inst (di[32*k +: 32]),
+        .fp_arith (v[0]), .fp_op (v[5:1]), .fp_div (v[6]), .fp_sqrt (v[7]), .fp_dbl (v[8]), .fp_we (v[9]),
+        .fp_use (v[12:10]), .fp_rm (v[13]), .alu_op (v[21:14]), .src_a (v[23:22]), .src_b (v[24]),
+        .imm_fmt (v[27:25]), .reg_we (v[28]), .wb_sel (v[30:29]), .mem_re (v[31]), .mem_we (v[32]),
+        .branch (v[33]), .jal (v[34]), .jalr (v[35]), .muldiv (v[36]), .word (v[37]), .csr (v[38]),
+        .ecall (v[39]), .ebreak (v[40]), .mret (v[41]), .sret (v[42]), .wfi (v[43]), .sfence (v[44]),
+        .fencei (v[45]), .amo (v[46]), .cbo (v[47]), .fence (v[48]), .uses_rs1 (v[49]), .uses_rs2 (v[50]),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .pipe1_ok (), .illegal (v[51])
+        /* verilator lint_on PINCONNECTEMPTY */
+      );
+      assign dq[DVW*k +: DVW] = v;
+    end
+  end else begin : g_no_dec
+    assign dv     = '0;
+    assign dv_nop = '0;
+  end
+
   // Instruction A at parcel 0
   logic        a16, a_ok, a_pt, a_pthi, a_ref, a_sd;
   logic [2:0]  a_len, a_used;                     // parcels; used = len + stray
@@ -559,6 +599,8 @@ module rv64_fetch
   assign q_valid0   = a_ok;
   assign q_pc0      = {g_blk[ga], hoff[0], 1'b0};
   assign q_inst0    = (a_ref || a_flt_lo || a_flt_hi) ? 32'h0000_0013 : hi[0];
+  assign q_dec[0]   = (a_ref || a_flt_lo || a_flt_hi) ? dv_nop : dv[0 +: DVW];
+  assign q_dec[1]   = a16 ? dv[DVW +: DVW] : dv[2*DVW +: DVW];
   assign q_c0       = a16;
   assign q_raw0     = hd[0];
   assign q_pt0      = a_pt;
@@ -613,6 +655,7 @@ module rv64_fetch
     assign c_used  = {1'b0, c_end} + {3'b0, c_stray};
     assign q_valid2 = c_ok;
     assign q_pc2    = {g_blk[gc], c_off, 1'b0};
+    assign q_dec[2] = e2 ? dv[2*DVW +: DVW] : e3 ? dv[3*DVW +: DVW] : dv[4*DVW +: DVW];
     assign q_inst2  = e2 ? hi[2] : e3 ? hi[3] : hi[4];
     assign q_c2     = c16;
     assign q_raw2   = c_lo;
@@ -623,6 +666,7 @@ module rv64_fetch
 
   end else begin : g_no_c
     assign c_used = 4'd0;
+    assign q_dec[2] = '0;
     assign {q_valid2, q_pc2, q_inst2, q_c2, q_raw2, q_pt2, q_pthi2, q_ptgt2, q_ck2} = '0;
   end
 

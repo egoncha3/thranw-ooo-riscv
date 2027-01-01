@@ -233,7 +233,7 @@ module rv64_ooo_core
 
   rv64_fetch #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .FPU(FPU),
                .IC_SETS(IC_SETS), .IC_WAYS(IC_WAYS), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF),
-               .FB(FB), .SLOTS(W)) u_fetch (
+               .FB(FB), .SLOTS(W), .DEC(1'b1)) u_fetch (
     .clk               (clk),
     .rst_n             (rst_n),
     .redirect          (redirect),
@@ -282,6 +282,7 @@ module rv64_ooo_core
     .q_pthi2           (n_pthi[2]),
     .q_ptgt2           (n_ptgt[2]),
     .q_ck2             (n_ck[2]),
+    .q_dec             (n_dec),
     .q_rs1_1           (x_rs1[1]),
     .q_rs2_1           (x_rs2[1]),
     .q_rs1_2           (x_rs1[2]),
@@ -337,6 +338,9 @@ module rv64_ooo_core
   logic [W-1:0][2:0]  n_fuse;
   logic [W-1:0][31:0] d_imm32;
   logic [W-1:0][2:0]  n_fmt, d_fmt;                // the immediate's format: made after the register, there is time
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [2:0][51:0]   n_dec;                       // everything that rv64_decoder says
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [2:0][4:0]    x_rs1, x_rs2;                // x registers read: a copy's source for who reads the copy (rv64_fetch)
   assign x_rs1[0] = n_inst[0][19:15];
   assign x_rs2[0] = n_inst[0][24:20];
@@ -355,21 +359,11 @@ module rv64_ooo_core
   logic [W-1:0][DW-1:0] n_all, q_all;
   for (genvar g = 0; g < W; g++) begin : g_dec
     logic [1:0] wb_sel;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic       pipe1;
-    /* verilator lint_on UNUSEDSIGNAL */
-    rv64_decoder #(.FPU(FPU)) u_dec (
-      .fp_arith (n_fp[g]), .fp_op (n_fop[g]), .fp_div (n_fdiv[g]), .fp_sqrt (n_fsqrt[g]),
-      .fp_dbl (n_fdbl[g]), .fp_we (n_fwe[g]), .fp_use (n_fuse[g]), .fp_rm (n_frm[g]),
-      .inst (n_inst[g]), .alu_op (n_aluop[g]), .src_a (n_src_a[g]), .src_b (n_src_b[g]),
-      .imm_fmt (n_fmt[g]), .reg_we (n_reg_we[g]), .wb_sel (wb_sel), .mem_re (n_mem_re[g]),
-      .mem_we (n_mem_we[g]), .branch (n_branch[g]), .jal (n_jal[g]), .jalr (n_jalr[g]),
-      .muldiv (n_muldiv[g]), .word (n_word[g]), .csr (n_csr[g]), .ecall (n_ecall[g]),
-      .ebreak (n_ebreak[g]), .mret (n_mret[g]), .sret (n_sret[g]), .wfi (n_wfi[g]),
-      .sfence (n_sfence[g]), .fencei (n_fencei[g]), .amo (n_amo[g]), .cbo (n_cbo[g]), .fence (n_fence[g]),
-      .uses_rs1 (n_u1[g]),
-      .uses_rs2 (n_u2[g]), .pipe1_ok (pipe1), .illegal (n_ill[g])
-    );
+    // (decoded in rv64_fetch: this is the order of its `q_dec`)
+    assign {n_ill[g], n_u2[g], n_u1[g], n_fence[g], n_cbo[g], n_amo[g], n_fencei[g], n_sfence[g], n_wfi[g], n_sret[g],
+            n_mret[g], n_ebreak[g], n_ecall[g], n_csr[g], n_word[g], n_muldiv[g], n_jalr[g], n_jal[g], n_branch[g],
+            n_mem_we[g], n_mem_re[g], wb_sel, n_reg_we[g], n_fmt[g], n_src_b[g], n_src_a[g], n_aluop[g], n_frm[g],
+            n_fuse[g], n_fwe[g], n_fdbl[g], n_fsqrt[g], n_fdiv[g], n_fop[g], n_fp[g]} = n_dec[g];
     rv64_imm_gen u_imm (.inst (q_inst[g]), .fmt (d_fmt[g]), .imm (d_imm[g]));
     assign d_imm32[g] = d_imm[g][31:0];
     assign n_link[g] = (wb_sel == WB_PC4);
