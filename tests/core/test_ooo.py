@@ -1264,7 +1264,9 @@ def test_ooo_corner_cases():
 """ * 6))
     # page walks whose load is squashed, and a TLB flush during them
     run("walk", squashed_walk("remap"), mem_minlat=40, mem_maxlat=0)
-    run("walk_tlb_flush", squashed_walk("flush"), mem_minlat=60, mem_maxlat=0)
+    # (the second: for a second-level cache that holds all of the RAM, where every walk is short)
+    for later in (0, 8):
+        run(f"walk_tlb_flush{later}", squashed_walk("flush", later), mem_minlat=60, mem_maxlat=0)
     run("device", _wrong_path_into_device(False))
     # jumps replaced by other instructions behind the predictor's back
     start = "    .balign 8\n    .option push\n    .option norvc\n    li x9, 0\n    .option pop\n"

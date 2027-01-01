@@ -2134,7 +2134,8 @@ _SQUASHED_WALKS = {
 }
 
 
-def squashed_walk(kind: str) -> str:
+def squashed_walk(kind: str, later: int = 0) -> str:
+    """`later`: the walk starts so many cycles later, the branch resolves as before."""
     wrong, right = _SQUASHED_WALKS[kind]
     body = f"""
         li   x5, 28664               # (not a page that the 5 lines below are in)
@@ -2194,7 +2195,7 @@ def squashed_walk(kind: str) -> str:
         ld   x13, 0(x24)
         and  x9, x9, x0              # the walk and the divide both start
         add  x17, {wrong}, x9        # when the last load is back
-        li   x14, {1 << 2 * (k % 32):#x}
+""" + "        addi x17, x17, 0\n" * later + f"""        li   x14, {1 << 2 * (k % 32):#x}
         add  x14, x14, x9
         {slow}
         divu x14, x14, x11

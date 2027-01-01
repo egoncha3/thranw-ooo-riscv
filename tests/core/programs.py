@@ -303,12 +303,16 @@ def alias_va(kind: str) -> int:
 def out_of_caches(reg: str, flush: bool = False, tmp: str = "x5") -> str:
     """The line at (reg), in the first 1 MiB of the RAM, leaves both data caches, so that a walk that reads it has to wait
     for the memory: eight others of the same set in each of them, all through one 2 MiB translation. (With a second-level
-    cache CBO.FLUSH alone isn't enough: that is part of the memory.) Uses `tmp`, x25, x26."""
+    cache CBO.FLUSH alone isn't enough: that is part of the memory.) Uses `tmp`, x25, x26.
+    One of 1 MiB needs lines further apart: by the size of a way. One of 2 MiB holds all of the RAM, nothing leaves it."""
+    import sim
+    l2, ways = sim.CACHES["L2_KB"] * 1024, sim.CACHES["L2_WAYS"]
+    step = l2 // ways if l2 > 1 << 19 else 1 << 16
     return (f"        {cbo(2, reg)}\n" if flush else "") + f"""
-        li   x25, {alias_va("rw") - 0x8000_0000 + 0x1_0000:#x}
+        li   x25, {alias_va("rw") - 0x8000_0000 + step:#x}
         add  x25, x25, {reg}
-        lui  x26, 16
-""" + f"        ld   {tmp}, 0(x25)\n        add  x25, x25, x26\n" * 8
+        lui  x26, {step >> 12}
+""" + f"        ld   {tmp}, 0(x25)\n        add  x25, x25, x26\n" * min(8, (1 << 20) // step)
 
 
 def paged_setup(mode: str = "S", pages: str = "4k", medeleg: int = 0, mideleg: int = 0,
