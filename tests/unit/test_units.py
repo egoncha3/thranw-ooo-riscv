@@ -120,6 +120,12 @@ def test_two_dcaches(name):
                  plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
 
 
+def test_two_dcaches_full_queues():
+    """Writes take 100 cycles each: the write-back queues are nearly always full."""
+    sim.run_test("rv64_dcache2_tb", "tb_dcache2", sim.BUILD / "unit" / "dcache2_full", params=(("L2_KB", 0),),
+                 extra_env={"HUB_L2": "", "SEED": "7", "MODE": "slow writes", "PATIENCE": "10000"})
+
+
 # What the D$ models must do for the hub to work (tb_hub.RULES). The test has to notice if they don't
 HUB_RULES = ["answer-after-wb", "request-after-aw", "miss-after-own-wb", "answer-beside-request", "first-use", "use-by-owner", "store-by-grant",
              "reservation-probe", "reservation-evict", "lr-window", "lr-pinned", "window-ends", "window-once", "special-lets-probes",
