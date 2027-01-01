@@ -1,0 +1,9 @@
+1 atomics: 20000 8000 24000, under a lock 8000
+2 order: 0 old words, 0 missed stores
+3 futexes: 600 passed through the queue, ball hit 1000 times
+4 processes: 30, shared counters 4000 2000
+5 moving: 54e322792c1eedca 063a75a9456d8604 8bb7125b064b2c65
+6 page tables: 0 late writes, 0 old pages
+7 code: 0 old instructions
+8 signals: 200 200
+smptest: 0 errors

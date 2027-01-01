@@ -5,6 +5,9 @@
 #   linux/build.sh          fetch what is missing, build, make image.hex
 #   linux/build.sh image    only pack image.hex again (after changing init or the device tree)
 #
+# HARTS=2: a system for two processors: kernel with SMP, both in the device tree, and the test program smptest. It gets names of its own
+# (kb_smp2, ob_smp2, image_smp2.hex ...), beside the one for one processor.
+#
 # Needs: riscv64-linux-gnu-gcc, device-tree-compiler, cpio, flex, bison, bc, rsync, network the first time.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,6 +15,8 @@ out=${LINUX_BUILD:-$here/../build/linux}; mkdir -p "$out/src"; out=$(cd "$out" &
 jobs=${JOBS:-$(nproc)}
 x=riscv64-linux-gnu-
 isa=rv64imac_zicsr_zifencei
+harts=${HARTS:-1}; [ "$harts" = 1 ] && s= || s=_smp$harts
+case $harts in 1|2) ;; *) echo "HARTS: 1 or 2"; exit 1;; esac
 
 fetch() {                                  # name url
     [ -e "$out/src/$1" ] && return
@@ -28,11 +33,11 @@ if [ "${1:-all}" = all ]; then
     fetch musl    http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl_1.2.4.orig.tar.gz
 
     # --- kernel
-    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb"
-    mkdir -p "$out/kb"
-    if [ ! -e "$out/kb/.config" ] || [ "$here/kernel.config" -nt "$out/kb/.config" ]; then
+    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb$s"
+    mkdir -p "$out/kb$s"
+    if [ ! -e "$out/kb$s/.config" ] || [ "$here/kernel.config" -nt "$out/kb$s/.config" ] || [ "$here/kernel-smp.config" -nt "$out/kb$s/.config" ]; then
         $k tinyconfig
-        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb" "$out/kb/.config" "$here/kernel.config" > /dev/null)
+        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb$s" "$out/kb$s/.config" "$here/kernel.config" ${s:+"$here/kernel-smp.config"} > /dev/null)
         $k olddefconfig
     fi
     # (our test driver for a device that bypasses the caches)
@@ -60,21 +65,23 @@ if [ "${1:-all}" = all ]; then
     # (libgcc's soft-float routines come from the bare-metal compiler: the Linux one has only lp64d)
     gcclib=$(dirname "$(riscv64-unknown-elf-gcc -march=rv64imac -mabi=lp64 -print-libgcc-file-name)")
     $b -j"$jobs" CC="$here/musl-gcc.sh" MUSL="$out/sysroot" GCCLIB="$gcclib" busybox
+    [ -z "$s" ] || MUSL="$out/sysroot" GCCLIB="$gcclib" "$here/musl-gcc.sh" -O2 -Wall -Wextra "$here/smptest.c" -o "$out/smptest"
 fi
 
 # --- root file system
-r=$out/rootfs; rm -rf "$r"; mkdir -p "$r"/{bin,dev,proc,sys,tmp,etc}
+r=$out/rootfs$s; rm -rf "$r"; mkdir -p "$r"/{bin,dev,proc,sys,tmp,etc}
 cp "$out/bb/busybox" "$r/bin/"; cp "$here/init" "$r/init"
 for a in $(cat "$here/applets"); do ln -s busybox "$r/bin/$a"; done
-(cd "$r" && find . | cpio -o -H newc --quiet -R 0:0) > "$out/initrd.cpio"
+[ -z "$s" ] || cp "$out/smptest" "$r/bin/"
+(cd "$r" && find . | cpio -o -H newc --quiet -R 0:0) > "$out/initrd$s.cpio"
 
 # --- device tree, firmware, image
-end=$(printf '0x%x' $((0x82400000 + $(stat -c %s "$out/initrd.cpio"))))
-sed "s/INITRD_END/$end/" "$here/rv64-sim.dts" | dtc -I dts -O dtb -o "$out/rv64-sim.dtb" -
+end=$(printf '0x%x' $((0x82400000 + $(stat -c %s "$out/initrd$s.cpio"))))
+python3 "$here/smp-dts.py" "$harts" < "$here/rv64-sim.dts" | sed "s/INITRD_END/$end/" | dtc -I dts -O dtb -o "$out/rv64-sim$s.dtb" -
 make -s -C "$out/src/opensbi" CROSS_COMPILE=$x PLATFORM=generic PLATFORM_RISCV_XLEN=64 \
     PLATFORM_RISCV_ISA=$isa PLATFORM_RISCV_ABI=lp64 FW_TEXT_START=0x80000000 FW_JUMP=y \
-    FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x82200000 FW_FDT_PATH="$out/rv64-sim.dtb" O="$out/ob" -j"$jobs"
-python3 "$here/pack.py" "$out/image.hex" \
-    0x80000000 "$out/ob/platform/generic/firmware/fw_jump.bin" \
-    0x80200000 "$out/kb/arch/riscv/boot/Image" \
-    0x82400000 "$out/initrd.cpio"
+    FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x82200000 FW_FDT_PATH="$out/rv64-sim$s.dtb" O="$out/ob$s" -j"$jobs"
+python3 "$here/pack.py" "$out/image$s.hex" \
+    0x80000000 "$out/ob$s/platform/generic/firmware/fw_jump.bin" \
+    0x80200000 "$out/kb$s/arch/riscv/boot/Image" \
+    0x82400000 "$out/initrd$s.cpio"

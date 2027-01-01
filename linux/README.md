@@ -70,6 +70,24 @@ RAM_ADDR_WIDTH=26 linux/board_sim.sh ooo          # the board's simulator, with 
 - The simulator can save itself with the disk and go on from there (`+save=`, `+load=`, header of `board_sim.cpp`), and type a script (`+talk=`).
 - The processor has no clock that knows the date. `rv64host` puts it on the kernel's command line (`systemd.clock_usec=`).
 
+## Two processors
+
+```
+HARTS=2 linux/build.sh            # build/linux/image_smp2.hex; the system for one stays as it is
+linux/qemu_smp.py                 # boots it in QEMU and runs smptest (6 s); --scale 10: more of it; --harts 1
+HARTS=2 linux/board.sh            # the board's files: build/linux/board_smp2    (HARTS=2 linux/qemu.sh DISK.img)
+HARTS=2 linux/ubuntu.sh           # build/linux/ubuntu/image_smp2.hex
+```
+
+- **No RTL with two cores exists yet.** What is proved: kernel, OpenSBI and our device tree start both processors in QEMU, with interrupts, timers and IPIs on both.
+  `qemu_smp.py` uses our device tree with only UART, PLIC and power switch moved to QEMU's addresses.
+- `kernel-smp.config` goes on top of the others. `smp-dts.py` makes the device tree for two out of the one for one: the second `cpu` node, CLINT and PLIC with
+  the interrupts of both (PLIC contexts: M and S of hart 0, M and S of hart 1). For one hart the output is the input.
+- `smptest.c` tests what two processors can get wrong: atomics and a lock, message passing and fences, futexes, processes with shared memory and copy on write, threads that
+  move all the time, `mprotect` and `mmap` under another processor's feet (TLB shootdown), code written on one and run on the other, signals. Lines with `#` depend on timing,
+  the others must be `smptest.expected`. With one processor the output is the same.
+- The SMP kernel with one hart also runs on our in-order core, `smptest` included.
+
 ## What runs
 
 This is the BusyBox system. Ubuntu differs in the device tree (F and D, more RAM, the disk), the

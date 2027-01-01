@@ -1,4 +1,4 @@
-"""Commit checking for several harts that share memory. The idea: docs/two-cores.md, "Commit check with two cores".
+"""Commit checking for several harts that share memory. How and why: docs/two-cores-tests.md.
 
 check(image, log) replays each hart's commits on an ISS of its own, as commit_check.py does for one. What a load returned is
 taken from the log, and rvwmo.HartView checks that the memory model allows it. So each register value, store and trap is

@@ -1,5 +1,6 @@
 """The tools for two cores, on two harts in software (model2.py): litmus tests, the commit check, and injected bugs that they must find."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ import smp_check  # noqa: E402
 from iss import Divergence  # noqa: E402
 
 ITERATIONS = 40
+pytestmark = pytest.mark.skipif(os.environ.get("CORE") == "ooo", reason="doesn't use the RTL: the in-order run does it")
 
 
 def run(tests, seed, tmp_path, bugs=()):

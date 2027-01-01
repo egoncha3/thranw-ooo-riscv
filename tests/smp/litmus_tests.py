@@ -120,6 +120,8 @@ def known() -> list[tuple[Test, dict, bool]]:
     t("LRSC-LRSC", [[lr(X, 0), sc(X, 1, 1)], [lr(X, 0), sc(X, 1, 2)]], {(0, 0): 0, (0, 1): 0, (1, 0): 0, (1, 1): 0}, False, 1)
     t("LRSC-half", [[lr(X, 0), sc(X, 1, 2)], [w(X, 1, off=4, size=4)]], {(0, 0): 0, (0, 1): 0, "m0": 2}, False, 1)
     t("LRSC-MP", [mp0, [lr(Y, 0, aq=True), sc(Y, 1, 2), r(X, 2)]], {(1, 0): 1, (1, 2): 0}, False)
+    t("SB+sc-rfi", [[lr(X, 2), sc(X, 3, 1), r(X, 0), r(Y, 1, addr=0)], [lr(Y, 2), sc(Y, 3, 1), r(Y, 0), r(X, 1, addr=0)]],
+      {(0, 0): 1, (0, 1): 0, (1, 0): 1, (1, 1): 0}, False)                                                    # rule 3 (for atomics rule 2 says it, too)
     t("ADD-ADD", [[Op("A", X, val=1, reg=0, amo="add")], [Op("A", X, val=1, reg=0, amo="add")]], {(0, 0): 0, (1, 0): 0}, False, 1)
     t("SWAP-store", [[Op("A", X, val=1, reg=0), r(X, 1)], [w(X, 2)]], {(0, 0): 2, (0, 1): 2}, False, 1)
     t("SB+aqrl", [[Op("A", X, val=1, reg=0, rl=True), lr(Y, 1, aq=True)], [Op("A", Y, val=1, reg=0, rl=True), lr(X, 1, aq=True)]],

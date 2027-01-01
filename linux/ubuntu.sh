@@ -4,6 +4,8 @@
 #   linux/ubuntu.sh           fetch, build kernel, firmware and disk, make ubuntu/image.hex
 #   linux/ubuntu.sh image     only build the disk and pack the image again
 #
+# HARTS=2: for two processors: kernel with SMP, device tree for both, ubuntu/image_smp2.hex.
+#
 # The disk is an ext2 file system in the upper half of 512 MiB of RAM, which Linux uses in
 # place as persistent memory (/dev/pmem0): nothing has to be unpacked at boot.
 # Needs a core with F and D.
@@ -12,6 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=${LINUX_BUILD:-$here/../build/linux}; mkdir -p "$out/ubuntu"; out=$(cd "$out" && pwd); u=$out/ubuntu
 jobs=${JOBS:-$(nproc)}
 x=riscv64-linux-gnu-
+harts=${HARTS:-1}; [ "$harts" = 1 ] && s= || s=_smp$harts
 rel=https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release
 tar=ubuntu-base-24.04.5-base-riscv64.tar.gz
 
@@ -25,12 +28,12 @@ if [ ! -e "$u/$tar" ]; then
 fi
 
 if [ "${1:-all}" = all ]; then
-    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb_ub"
-    mkdir -p "$out/kb_ub"
-    if [ ! -e "$out/kb_ub/.config" ]; then
+    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb_ub$s"
+    mkdir -p "$out/kb_ub$s"
+    if [ ! -e "$out/kb_ub$s/.config" ]; then
         $k tinyconfig
-        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb_ub" "$out/kb_ub/.config" \
-            "$here/kernel.config" "$here/kernel-ubuntu.config" > /dev/null)
+        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb_ub$s" "$out/kb_ub$s/.config" \
+            "$here/kernel.config" "$here/kernel-ubuntu.config" ${s:+"$here/kernel-smp.config"} > /dev/null)
         $k olddefconfig
     fi
     $k -j"$jobs" Image
@@ -56,12 +59,12 @@ sed -e "s/linux,initrd-.*//" -e 's/bootargs = ".*"/bootargs = "earlycon=sbi cons
     -e 's/rv64imac_/rv64imafdc_/' -e 's/"i", "m", "a", "c"/"i", "m", "a", "f", "d", "c"/' \
     -e 's/reg = <0x0 0x80000000 0x0 0x4000000>/reg = <0x0 0x80000000 0x0 0x10000000>/' \
     -e 's/^\tsoc {/\tdisk@90000000 {\n\t\tcompatible = "pmem-region";\n\t\treg = <0x0 0x90000000 0x0 0x10000000>;\n\t\tvolatile;\n\t};\n\n\tsoc {/' \
-    "$here/rv64-sim.dts" > "$u/ubuntu.dts"
-dtc -q -I dts -O dtb -o "$u/ubuntu.dtb" "$u/ubuntu.dts"
+    <(python3 "$here/smp-dts.py" "$harts" < "$here/rv64-sim.dts") > "$u/ubuntu$s.dts"
+dtc -q -I dts -O dtb -o "$u/ubuntu$s.dtb" "$u/ubuntu$s.dts"
 make -s -C "$out/src/opensbi" CROSS_COMPILE=$x PLATFORM=generic PLATFORM_RISCV_XLEN=64 \
     PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei PLATFORM_RISCV_ABI=lp64 FW_TEXT_START=0x80000000 FW_JUMP=y \
-    FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x82200000 FW_FDT_PATH="$u/ubuntu.dtb" O="$out/ob_ub" -j"$jobs"
-python3 "$here/pack.py" "$u/image.hex" \
-    0x80000000 "$out/ob_ub/platform/generic/firmware/fw_jump.bin" \
-    0x80200000 "$out/kb_ub/arch/riscv/boot/Image" \
+    FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x82200000 FW_FDT_PATH="$u/ubuntu$s.dtb" O="$out/ob_ub$s" -j"$jobs"
+python3 "$here/pack.py" "$u/image$s.hex" \
+    0x80000000 "$out/ob_ub$s/platform/generic/firmware/fw_jump.bin" \
+    0x80200000 "$out/kb_ub$s/arch/riscv/boot/Image" \
     0x90000000 "$u/disk.img"

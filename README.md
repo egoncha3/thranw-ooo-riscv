@@ -335,6 +335,7 @@ entries helps `copy`, and the whole program (which also fills the arrays): 577,0
   of dependent misses that nothing can hide. histogram and scatter compute
   store addresses from loaded values: histogram gains from loads that run ahead
   of such stores; scatter's stores all miss, and depend on early refills.
+- `docs/two-cores-tests.md`: litmus tests, commit check and Linux for two cores (the cores themselves aren't connected yet).
 - `docs/ooo.md` breaks down where the out-of-order core's cycles go.
 - TLB hits add no cycles. A miss that the second-level TLB knows costs a few cycles; else it is a walk: one PTE read
   through the D$ if the upper levels are known, up to 3 if not. An I-TLB miss costs the walk
