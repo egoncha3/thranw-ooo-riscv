@@ -89,11 +89,15 @@ decided at dispatch: the instruction before it in the decode register may still 
   queue. Nothing ever has to be replayed. The value comes from the load's
   align stage through a bypass in EX.
 - **The select starts from registers.** Whether an entry's operands are ready (`rq`) is worked out as the wakeups
-  arrive, a cycle ahead. Whether a memory instruction has nothing older in its way (`clr`) comes from the cycle before, too:
+  arrive, a cycle ahead. What comes too late for that ends in a register of its own: a new load enters the lookup (`lg`), the old one hits
+  (`lh`) or stays (`lo`). The ready bits are kept for each case, and the select begins with choosing among them. Whether a memory instruction has nothing older in its way (`clr`) comes from the cycle before, too:
   that may let it go a cycle late, never too early, as what is older only gets less. A retry clears it.
 - **A squash is known late, so little looks at it.** A free entry takes whatever dispatch offers, only its valid bit waits
   for whether that really goes. The store queue does the same with addresses (`sq_av`). A wakeup doesn't ask whether
   its instruction is being squashed: who waits for it is younger and is squashed, too, and nothing dispatches in the next cycle.
+  Likewise free places in the ROB's tables are written in every cycle, whether something dispatches or not.
+- **What the AGU and the lookup say about an entry** (finished, come back later) counts a cycle later, from registers. Only atomics and
+  fences, whose end is known early, leave at once.
 - **Every operand knows where it is** (`b1` .. `b3`): the register file's bank, and whether the value is only being
   worked out or still stands in the write register. The wakeup says so, or the register file's table at dispatch. So a read needs no lookup and no compare
   with the write ports. `checks.sv` compares every read with what that would have said.

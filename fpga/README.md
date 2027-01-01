@@ -340,23 +340,24 @@ by about 4%, and most of these 5 MHz are luck in placement. It does show that th
 commit cda1c2b). Of its 5,000 slowest paths 62 touch anything outside the core, and the L2 is small (2,000 LUTs). So the
 11 MHz against the core alone come from the same paths, placed worse. That gap was 3 and 12 MHz in earlier versions.
 
-**What would shorten wires** (analysis of both reports; trials with Yosys and the fast simulator, nothing of it is in the RTL yet).
-Registers with the most readers: the register file's write registers (320 bits, 57 each), fetch PC (up to 2,650), load address in
-lookup (560), ROB tail (1,000), D$ set index.
+**Third set, for the wires** (commit 5d1e06e, not through Vivado yet). Yosys' path model, the same as above:
 
-| Step | Aims at | Cycles |
-|---|---|---|
-| 1. "The load hits" into a register; the ready bits and operand banks kept for both answers, as `lg` does for "a load starts" | the top group of the board (load address in lookup -> ready bits, -0.73 ns) and second of the core alone | the same (not tried) |
-| 2. Store queue -> load-miss queue: the bytes a cycle later, from a register | the top group of the core alone (324 paths, -0.57 ns) | should be the same (not tried) |
-| 3. Dispatch tables written whenever the ROB has room, not only if the slot dispatches | 1,550 of the core's 5,000 slowest paths (-0.44 ns) | the same (tried: 4 programs, to the cycle) |
-| 3. Registers in front of the pseudo-LRU bits | D$ tags -> LRU; by Yosys 10 -> 7.5. Vivado spends 5,800 to 6,100 LUTs on the D$'s, Yosys 1,900 on the same module alone: perhaps 4,000 LUTs of copies go | the same (tried) |
-| 4. Two sets of write registers, one for EX, one for the register file | 57 readers -> about 30, 320 flip-flops | the same (not tried) |
-| Dropped: the multiplier waits for a fresh operand | write registers -> DSPs (400 paths, -0.53 ns) | CoreMark +1.4% (tried) |
+| Paths of those two reports | Change | Before | After |
+|---|---|---:|---:|
+| load address in lookup -> "it hits" -> ready bits and banks of all queue entries (the board's top group) | the answer ends in one register, next to "a new load starts" and "it stays"; the queue keeps its ready bits for every case | 9.5 | 6.9 |
+| address -> translation -> AGU done -> queue entry leaves | counts a cycle later, from a register | 9.3 | 9.1, no longer across to the queue |
+| bytes in the store queue -> load-miss queue (top group of the core alone) | through a register, a cycle later | (7.3) | 5.8 |
+| select -> register file -> fresh result? -> multiplier | both operands into registers, chosen in front of the DSPs | 8.9 | 8.6 |
+| flush -> dispatch -> write enables of the dispatch tables, ROB bits, load table, store queue | free places are written anyway | 10.1 | gone |
+| D$ tags -> pseudo-LRU bits | written a cycle later | 10.0 | 7.5 |
+| write registers of the register file: 57 readers a bit | a second set for EX | | |
 
-Gains are guesses: 1 to 3 together perhaps 4 to 8 MHz on the board, step 3 alone hardly any, as its paths aren't the slowest ones. They also have to beat
-the 4% between two runs of the same design. Hence first a few runs of one version with different `place_design` directives: the best
-of four may give 2 to 4% without touching anything, and shows how big the noise is. A floorplan (pblocks) only after that: queue, register file
-and load/store unit are 60% of the core and belong together anyway, so a fixed region can just as well make it slower.
+Longest path 10.32 -> 10.00 (flush -> dispatch -> queue entry valid). Cycles out of order: CoreMark +0.1%, the other kernels 0.0% to -0.03%.
+LUTs 98,148 -> 99,003, flip-flops 25,621 -> 25,962. Tried and dropped: the multiplier waits for a fresh operand (CoreMark +1.4%).
+
+Single runs of Vivado differ by about 4%, so a few runs of one version with different `place_design` directives would show what is luck. A
+floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the core and belong together anyway, so a fixed
+region can just as well make it slower.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide

@@ -622,8 +622,9 @@ module rv64_ooo_core
   logic [NA+ROB-1:0]          prdy;
   logic [W-1:0][PW-1:0] d_m1, d_m2;              // where d_r1, d_b1 .. are looked up: not this group's own results
   logic [NWK-1:0]       wk_v, wq_v;
+  logic [NWK-1:0]       wk_e, wk_s;              // wk_v, known early: if `wk_s` only if the load in lookup hits
   logic [NWK-1:0][PW-1:0]  wk_tag, wq_tag;
-  logic [W-1:0]         d_r1, d_r2, d_r3;
+  logic [W-1:0]         d_r1, d_r2, d_r3, d_e1, d_e2, d_e3;
   // Where the register file has a source: {written in the next cycle, by which port}. The port's bank keeps it
   // for good. By wakeup (below): load hit, [ALU 4,] special access, late load, DIV / FP divide / system, MUL / FP, ALU 1, ALU 0
   localparam logic [3*NWK-1:0]    WB = (NWK*3)'((W == 3) ? {3'd2, 3'd4, 3'd2, 3'd2, 3'd3, 3'd3, 3'd1, 3'd0}
@@ -635,18 +636,24 @@ module rv64_ooo_core
   logic [W-1:0][4:0]    d_b1, d_b2, d_b3;
   // (without the load that hits in this cycle, the last of `wk`: known late, and the queue adds it itself)
   for (genvar g = 0; g < W; g++) begin : g_rdy
-    logic [NWK-1:0] m1, m2, m3;
+    logic [NWK-1:0] m1, m2, m3, u1, u2, u3;
     logic [2:0]     dp;
     assign dp = dep[g];
     for (genvar w = 0; w < NWK; w++) begin : g_w
-      assign m1[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_m1[g]) || (wq_v[w] && wq_tag[w] == d_m1[g]);
-      assign m2[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_m2[g]) || (wq_v[w] && wq_tag[w] == d_m2[g]);
-      assign m3[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_s3[g]) || (wq_v[w] && wq_tag[w] == d_s3[g]);
+      assign u1[w] = w < NWK - 1 && wk_e[w] && wk_s[w] && wk_tag[w] == d_m1[g];
+      assign m1[w] = (w < NWK - 1 && wk_e[w] && !wk_s[w] && wk_tag[w] == d_m1[g]) || (wq_v[w] && wq_tag[w] == d_m1[g]);
+      assign u2[w] = w < NWK - 1 && wk_e[w] && wk_s[w] && wk_tag[w] == d_m2[g];
+      assign m2[w] = (w < NWK - 1 && wk_e[w] && !wk_s[w] && wk_tag[w] == d_m2[g]) || (wq_v[w] && wq_tag[w] == d_m2[g]);
+      assign u3[w] = w < NWK - 1 && wk_e[w] && wk_s[w] && wk_tag[w] == d_s3[g];
+      assign m3[w] = (w < NWK - 1 && wk_e[w] && !wk_s[w] && wk_tag[w] == d_s3[g]) || (wq_v[w] && wq_tag[w] == d_s3[g]);
     end
     // a source may be an earlier slot's result, just allocated
     assign d_r1[g] = (prdy[d_m1[g]] || m1 != '0) && !dp[0];
+    assign d_e1[g] = (u1 != '0) && !dp[0];
     assign d_r2[g] = (prdy[d_m2[g]] || m2 != '0) && !dp[1];
+    assign d_e2[g] = (u2 != '0) && !dp[1];
     assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !dp[2];
+    assign d_e3[g] = (u3 != '0) && !dp[2];
     always_comb begin
       d_b1[g] = 5'(lvt[d_m1[g]]);
       d_b2[g] = 5'(lvt[d_m2[g]]);
@@ -657,9 +664,9 @@ module rv64_ooo_core
         if (wq_v[w] && wq_tag[w] == d_s3[g]) d_b3[g] = {1'b0, WF[w], WB[3*w +: 3]};
       end
       for (int w = 0; w < NWK - 1; w++) begin
-        if (wk_v[w] && wk_tag[w] == d_m1[g]) d_b1[g] = {WF[w], !WF[w], WB[3*w +: 3]};
-        if (wk_v[w] && wk_tag[w] == d_m2[g]) d_b2[g] = {WF[w], !WF[w], WB[3*w +: 3]};
-        if (wk_v[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (wk_e[w] && wk_tag[w] == d_m1[g]) d_b1[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (wk_e[w] && wk_tag[w] == d_m2[g]) d_b2[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (wk_e[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], !WF[w], WB[3*w +: 3]};
       end
     end
   end
@@ -876,7 +883,7 @@ module rv64_ooo_core
   logic [PW-1:0]   i_s3;
   logic            ln_go, ln_hold;
   logic [PW-1:0]   ln_tag;
-  logic [W-1:0]    i_wk;
+  logic [W-1:0]    i_wk, i_we, i_ws;
   logic [PW-1:0]      lk_tag;
   logic [63:0]     ld_val;                       // load align stage: EX bypass
 
@@ -899,12 +906,16 @@ module rv64_ooo_core
     .d_r1      (d_r1),
     .d_r2      (d_r2),
     .d_r3      (d_r3),
+    .d_e1      (d_e1),
+    .d_e2      (d_e2),
+    .d_e3      (d_e3),
     .d_b1      (d_b1),
     .d_b2      (d_b2),
     .d_b3      (d_b3),
     .d_d       (d_new),
     .space     (iq_space),
-    .wk_v      (wk_v[NWK-2:0]),                  // (all but load hits: it knows those)
+    .wk_s      (wk_s[NWK-2:0]),
+    .wk_v      (wk_e[NWK-2:0]),                  // (all but load hits: it knows those)
     .wk_tag    (wk_tag[NWK-2:0]),
     .ld_tag    (lk_tag),
     .ln_go     (ln_go),
@@ -913,6 +924,8 @@ module rv64_ooo_core
     .ld_hit    (lk_hit),
     .p0_wait   ({!fdiv_ok, !mul_ok, !div_ok}),
     .i_wk      (i_wk),
+    .i_we      (i_we),
+    .i_ws      (i_ws),
     .mem_ok    (mem_ok),
     .i_valid   (i_v),
     .i_rob     (i_rob),
@@ -1125,11 +1138,6 @@ module rv64_ooo_core
   logic signed [129:0] mu_p;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [64:0]  mx_ax, mx_bx;
-  // An operand from the register file, a fresh one, and which it is: chosen behind the registers, in front of the multiplier
-  logic [63:0]  mx_ra, mx_rb, mx_ga, mx_gb;
-  logic         mx_sa, mx_sb;
-  assign mx_a = mx_sa ? mx_ga : mx_ra;
-  assign mx_b = mx_sb ? mx_gb : mx_rb;
   // A result that is only just being worked out. (Everybody else takes it from the write register a cycle later)
   logic [63:0]  mx_fa, mx_fb;
   logic [NWR-1:0][63:0] mx_w;
@@ -1148,12 +1156,8 @@ module rv64_ooo_core
   assign mx_bx = {(x0_f3[1:0] == 2'b01) && mx_b[63], mx_b};                             // MULH
   assign mu_q  = mu_word ? {{32{mu_p[31]}}, mu_p[31:0]} : (mu_op == 2'b00) ? mu_p[63:0] : mu_p[127:64];
   always_ff @(posedge clk) begin
-    mx_ra   <= pr_rd[0];
-    mx_rb   <= pr_rd[1];
-    mx_ga   <= mx_fa;
-    mx_gb   <= mx_fb;
-    mx_sa   <= i_b1[0][4];
-    mx_sb   <= i_b2[0][4];
+    mx_a    <= i_b1[0][4] ? mx_fa : pr_rd[0];
+    mx_b    <= i_b2[0][4] ? mx_fb : pr_rd[1];
     mu_p    <= $signed(mx_ax) * $signed(mx_bx);
     mu_op   <= x0_f3[1:0];
     mu_word <= x0_word;
@@ -1846,6 +1850,13 @@ module rv64_ooo_core
     assign wk_tag[6] = i_d[4];
   end
 
+  always_comb begin
+    wk_e = wk_v;             wk_s = '0;
+    wk_e[1:0] = i_we[1:0];   wk_s[1:0] = i_ws[1:0];
+    if (W == 3) begin
+      wk_e[6] = i_we[W-1];   wk_s[6] = i_ws[W-1];
+    end
+  end
   assign wk_v[0]   = i_wk[0];                    // ALU operations and links: next cycle
   assign wk_tag[0] = i_d[0];
   assign wk_v[1]   = i_wk[1];
