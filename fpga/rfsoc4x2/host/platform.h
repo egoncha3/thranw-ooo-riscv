@@ -13,6 +13,7 @@ void     mem_rd(uint32_t addr, void *to, size_t n);             /* the processor
 void     mem_wr(uint32_t addr, const void *from, size_t n);
 void     idle(int busy);                                        /* nothing to do: wait a moment. busy: there was, just now */
 double   seconds(void);
+uint64_t today(void);                                           /* the date: microseconds since 1970 */
 
 int      key(void);                                             /* a byte typed, -1: none, -2: the user wants to leave */
 void     put(const void *text, size_t n);                       /* console output of the processor */

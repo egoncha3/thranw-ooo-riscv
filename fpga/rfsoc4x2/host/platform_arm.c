@@ -67,6 +67,8 @@ void mem_wr(uint32_t a, const void *from, size_t n) {
 void idle(int busy) { if (!busy) usleep(200); }
 double seconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
+uint64_t today(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000000ull + t.tv_nsec / 1000; }
+
 /* ------------------------------------------------------------------ keyboard */
 static struct termios before;
 static int raw, ended;
