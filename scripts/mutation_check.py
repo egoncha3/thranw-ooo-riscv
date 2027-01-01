@@ -589,9 +589,9 @@ MUTATIONS = {
         "assign st_soon = st_line && !st_full && st_late != 3'd7;",
         "assign st_soon = 1'b0;"),
     "ooo_line_asked_for": (
-        'rv64_ooo_lsu.sv',
-        'sq_skip[g] <= sq_line[g] || in_line; ',
-        'sq_skip[g] <= in_line; '),
+        "rv64_ooo_lsu.sv",
+        'sq_skip[g] <= (COH == 0 && sq_line[g]) || in_line;',
+        'sq_skip[g] <= in_line;'),
     "ooo_dcache_new_line_not_valid": (
         'rv64_dcache.sv',
         'valid[go_idx] <= go_new;',
@@ -1101,7 +1101,7 @@ MUTATIONS = {
     # checks.sv has both halves as invariants, test_ooo_whole_lines[again] brings the case about)
     "dc_writeback_buffer_overwritten": (
         "rv64_dcache.sv",
-        "(p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full);",
+        "(p0_vw & p0_pw) == '0 && (!p0_vd || !(wb_full || pr_full));",
         "(p0_vw & p0_pw) == '0;"),
     "dc_evicts_way_being_refilled": (
         "rv64_dcache.sv",
@@ -3039,7 +3039,8 @@ MUTATIONS = {
         "assign st_hit   = st_req && !pf_turn &&", "assign st_hit   = st_req &&"),
     "dcache_no_refill_for_later_stores": (
         "rv64_dcache.sv",
-        "&& !(PF_FILL ? p1_fill : fill_valid) && pf_req) || hp_go;", "&& 1'b0) || hp_go;"),
+        '&& !(PF_FILL ? p1_fill : fill_valid) && pf_req) ||',
+        "&& 1'b0) ||"),
     "sb_later_stores_lost_track_of": (
         'rv64_dmem.sv',
         "    else if (sb_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1)) pf_n <= pf_n - 1'b1;\n",
@@ -4687,6 +4688,50 @@ MUTATIONS = {
         "rv64_dcache.sv",
         "(p0_vw & p1_h & ~p0_prot) != '0);",
         "(p0_vw & p1_h) != '0);"),
+    "coh_owned_line_survives_probe": (
+        "rv64_dcache.sv",
+        'if (ah_take || (pb_turn && pr_line == ah_line) ||',
+        'if (ah_take ||'),
+    "coh_owned_line_survives_its_way_taken": (
+        "rv64_dcache.sv",
+        '((go_idx == ah_idx && go_way == ah_way) || go_line == ah_line)',
+        '(go_line == ah_line)'),
+    "coh_owned_line_used_beside_a_load_that_takes_its_way": (
+        "rv64_dcache.sv",
+        "!(ldq && p0_h == '0 && !p0_mm && p0_idx == ah_idx && (p0_vw & ah_way) != '0);",
+        "1'b1;"),
+    "coh_owned_line_used_for_another": (
+        "rv64_dcache.sv",
+        'assign ah_hit  = ah_v && ah_line == st_addr[31:5];',
+        'assign ah_hit  = ah_v && ah_line[6:0] == st_addr[11:5];'),
+    "coh_owned_line_used_twice": (
+        "rv64_dcache.sv",
+        'if (ah_take || (pb_turn',
+        'if ((pb_turn'),
+    "coh_owned_line_fetched_with_data": (
+        "rv64_dcache.sv",
+        "(p1_new || pf_own) ? 2'd2 : 2'd1;",
+        "p1_new ? 2'd2 : 2'd1;"),
+    "coh_owned_line_put_into_the_cache_at_once": (
+        "rv64_dcache.sv",
+        'assign own_now  = own_valid && own_ask && own_id == own_m;',
+        'assign own_now  = own_valid;'),
+    "coh_owned_line_beside_an_atomic": (
+        "rv64_dcache.sv",
+        '(go1 && p1_new) || ah_take;',
+        '(go1 && p1_new);'),
+    "coh_owned_line_not_protected_while_written": (
+        "rv64_dcache.sv",
+        "        end else if (ah_take) begin\n          own_left <= 4'hF;",
+        "        end else if (ah_take) begin\n          own_left <= 4'h0;"),
+    "coh_probe_loses_its_place_to_a_store": (
+        "rv64_dcache.sv",
+        "(p1_vw & p1_pw) == '0 && (!p1_vd || !(wb_full || pr_full)) &&",
+        "(p1_vw & p1_pw) == '0 && (!p1_vd || !wb_full) &&"),
+    "coh_probe_loses_its_place_to_a_load": (
+        "rv64_dcache.sv",
+        "(p0_vw & p0_pw) == '0 && (!p0_vd || !(wb_full || pr_full));",
+        "(p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full);"),
     "coh_probe_answers_before_write_back": (
         "rv64_dcache.sv",
         'an_valid <= pb_turn && !need && !p1_wbh;',
@@ -4757,7 +4802,7 @@ MUTATIONS = {
         "'0 |"),
     "coh_atomic_beside_half_written_line": (
         "rv64_dcache.sv",
-        "assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new);",
+        "assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new) || ah_take;",
         "assign own_busy = 1'b0;"),
     "coh_lr_not_protected": (
         "rv64_dcache.sv",
@@ -4801,19 +4846,19 @@ MUTATIONS = {
         'assign p1_vw ='),
     "coh_store_asks_for_a_share": (
         "rv64_dcache.sv",
-        "(go0 || !p1_wx) ? 2'd0 : p1_new ? 2'd2 : 2'd1;",
-        "(go0 || !p1_wx || !p1_new) ? 2'd0 : 2'd2;"),
+        "(go0 || !p1_wx) ? 2'd0 : (p1_new || pf_own) ?",
+        "(go0 || !p1_wx || !(p1_new || pf_own)) ? 2'd0 : (p1_new || pf_own) ?"),
     "coh_whole_line_asked_for_with_data": (
         "rv64_dcache.sv",
-        "p1_new ? 2'd2 : 2'd1;",
-        "2'd1;"),
+        "(p1_new || pf_own) ? 2'd2 : 2'd1;",
+        "pf_own ? 2'd2 : 2'd1;"),
     "coh_exclusive_always": (
         "rv64_dcache.sv",
         'excl[f_line[IW-1:0]] <= rd_excl;',
         "excl[f_line[IW-1:0]] <= 1'b1;"),
     "coh_granted_line_not_valid": (
         "rv64_dcache.sv",
-        "if (own_valid && own_way[w]) valid[own_idx] <= 1'b1;",
+        "          if (own_now && own_way[w])   valid[own_idx] <= 1'b1;\n",
         ''),
     "coh_granted_line_still_waiting": (
         "rv64_dcache.sv",
@@ -4877,8 +4922,8 @@ MUTATIONS = {
         'assign hp_go = hp_req && !pf_hw'),
     "coh_later_stores_refill_beside_probe": (
         "rv64_dcache.sv",
-        '!pf_turn && !pb_turn && !pb_go && st_req',
-        '!pf_turn && !pb_turn && st_req'),
+        '!pf_turn && !pb_turn && !pb_go && st_req && p1_mm',
+        '!pf_turn && !pb_turn && st_req && p1_mm'),
     "coh_lost_not_told_probe": (
         "rv64_dcache.sv",
         'lost_valid <= (pb_act && pr_take) || ',

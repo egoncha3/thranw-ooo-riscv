@@ -108,7 +108,7 @@ def test_hub_with_ports(kb, maxlat, minlat):
                  plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
 
 
-DCACHE2 = {"4": (0, 0, 0), "11": (0, 0, 0), "13": (0, 0, 0), "17": (0, 0, 0), "l2": (4, 6, 20), "l2_fast": (64, 0, 0)}
+DCACHE2 = {"5": (0, 0, 0), "6": (0, 0, 0), "8": (0, 0, 0), "13": (0, 0, 0), "l2": (4, 6, 20), "l2_fast": (64, 0, 0)}
 
 
 @pytest.mark.parametrize("name", DCACHE2)
@@ -116,7 +116,7 @@ def test_two_dcaches(name):
     """Two real D$s, kept coherent by the hub."""
     kb, maxlat, minlat = DCACHE2[name]
     sim.run_test("rv64_dcache2_tb", "tb_dcache2", sim.BUILD / "unit" / f"dcache2_{name}", params=(("L2_KB", kb),),
-                 extra_env={"HUB_L2": "1" if kb else "", "SEED": name if name.isdigit() else "8"},
+                 extra_env={"HUB_L2": "1" if kb else "14", "SEED": name if name.isdigit() else "8"},
                  plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
 
 

@@ -333,7 +333,7 @@ async def dcache2_random(dut):
     coh = [d.g_coh for d in dc]
     fresh, held, was_head = [None, None], [0, 0], [None, None]
     victim, w_push, w_aw = [{}, {}], [0, 0], [0, 0]       # (write-backs so far, by their order)
-    half = [0, 0]
+    half, full = [0, 0], [False, False]
     lost, where = [{}, {}], [{}, {}, None]
     base = 0x8000_0000 >> 5
     nc, ro = base + 0x8000, base + 0x4000
@@ -453,6 +453,8 @@ async def dcache2_random(dut):
                 assert f["p1_h"] & f["p1_x"], f"core {c}: CBO.{x.sp['kind'].upper()}, but the line isn't exclusive"
             if e["pb_push"] or f["cbo_go"]:
                 assert not e["wb_full"], f"core {c}: writes back into a full queue"
+            assert not (full[c] and f["go"] and i(dc[c].go_dirty)), f"core {c}: a miss takes the write-back place that a probe waits for"
+            full[c] = (e["pb_turn"] and d["need"] and not d["stays"] and e["wb_full"] and i(dc[c].p1_h) & i(dc[c].p1_d) != 0) if e["pb_turn"] else full[c]
             if i(coh[c].ah_v):
                 seen["line owned ahead"] += 1
                 owned = i(coh[c].ah_line)
