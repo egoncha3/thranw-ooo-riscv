@@ -87,6 +87,15 @@ HARTS=2 linux/ubuntu.sh           # build/linux/ubuntu/image_smp2.hex
   move all the time, `mprotect` and `mmap` under another processor's feet (TLB shootdown), code written on one and run on the other, signals. Lines with `#` depend on timing,
   the others must be `smptest.expected`. With one processor the output is the same.
 - The SMP kernel with one hart also runs on our in-order core, `smptest` included.
+- **What the SMP kernel costs when there is only one processor** (in-order core, one run each, from the first process to power-off; both kernels are otherwise configured the same):
+
+  | | Kernel for one | SMP kernel | |
+  |---|---:|---:|---:|
+  | Ubuntu, 512 KiB L2: `ls -lR`, `dpkg -l`, `perl`, `sha256sum` (million cycles) | 215.4 | 232.8 | +8% |
+  | `smptest`, no L2: hardly anything but system calls and locks | 39.9 | 59.7 | +50% |
+
+  More than the 2% that `docs/two-cores.md` estimates for a single program. That estimate is for a program that computes, this is one that calls the kernel much. Where the cycles
+  go (atomics, fences, more instructions: 7% more in the Ubuntu run with its boot) hasn't been looked at.
 
 ## What runs
 
