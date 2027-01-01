@@ -1,0 +1,2 @@
+branch inorder-faster, commit 8319d7aa12817716e2c1a67802ed11b81b0d4216
+In-order core (core=inorder mhz=155), without second-level cache.
