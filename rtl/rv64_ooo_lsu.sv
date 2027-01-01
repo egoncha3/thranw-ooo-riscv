@@ -677,7 +677,8 @@ module rv64_ooo_lsu
         sq_next[g] <= 1'b0;  sq_skip[g] <= 1'b0;
       end else begin
         sq_next[g] <= in_line && sq_dw[g] && sq_addr[g][1:0] == sq_addr[P1][1:0] + 2'd1 && sq_addr[g][1:0] != 2'd0;
-        sq_skip[g] <= sq_line[g] || in_line;     // (the line of the one before: asked for already)
+        // (the line of the one before: asked for already. With another core, one that is written whole is asked for, too)
+        sq_skip[g] <= (COH == 0 && sq_line[g]) || in_line;
       end
     end
     assign sq_dw[g]   = sq_be[g] == 8'hFF && !sq_nop[g];
@@ -698,7 +699,7 @@ module rv64_ooo_lsu
   // nothing more
   logic [SW:0]   pf_n;
   logic [SW-1:0] pf_ix;
-  logic          pf_v, pf_done, pf_skip;
+  logic          pf_v, pf_done, pf_skip, pf_full, pf_part;   // pf_full: four stores for a whole line; pf_part: not all of them have committed yet
   logic [28:0]   pf_addr;
   assign pf_ix   = hx + pf_n[SW-1:0];
   assign pf_v    = (pf_n < sq_cmt - sq_head);
@@ -707,6 +708,10 @@ module rv64_ooo_lsu
     pf_addr = '0;
     for (int i = 0; i < SQ; i++) if (pf_ix == SW'(i)) pf_addr = sq_addr[i];
   end
+  logic [SW:0] pf_left;
+  assign pf_left = (sq_cmt - sq_head) - pf_n;
+  assign pf_full = COH != 0 && sq_line[pf_ix] && pf_left >= (SW+1)'(4);
+  assign pf_part = COH != 0 && sq_line[pf_ix] && pf_left <  (SW+1)'(4);
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) pf_n <= (SW+1)'(1);
     else if ((pf_done || pf_skip) && !sq_pop)                            pf_n <= pf_n + 1'b1;
@@ -1256,7 +1261,7 @@ module rv64_ooo_lsu
     .st_full    (st_full),
     .st_soon    (st_soon),
     .st_ack     (st_ack),
-    .pf_req     (pf_v && !pf_skip),
+    .pf_req     (pf_v && !pf_skip && !pf_part),
     .pf_addr    ({pf_addr, 3'b000}),
     .pf_done    (pf_done),
     .hp_req     (hp_req || am_ask),
@@ -1299,7 +1304,7 @@ module rv64_ooo_lsu
     .wr_data    (wr_data),
     .wr_sent    (wr_sent),
     .wr_ack     (wr_ack),
-    .rd_kind (co_kind), .rd_ways (co_ways), .rd_excl (co_excl), .own_valid (co_own), .own_id (co_own_id[MW-1:0]), .wr_aw (co_aw),
+    .rd_kind (co_kind), .rd_ways (co_ways), .rd_excl (co_excl), .own_valid (co_own), .own_id (co_own_id[MW-1:0]), .wr_aw (co_aw), .pf_full (pf_full),
     .pb_valid (co_pb_valid), .pb_line (co_pb_line), .pb_take (co_pb_take), .pb_id (co_pb_id), .pb_ready (co_pb_ready),
     .an_valid (co_an_valid), .an_id (co_an_id), .an_kept (co_an_kept), .lost_valid (lost_v), .lost_line (lost_line)
   );

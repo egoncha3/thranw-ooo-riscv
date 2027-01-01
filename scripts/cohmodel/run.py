@@ -15,11 +15,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import loads  # noqa: E402
 
-SOUND = ["", "--wbs 2", "--ways 2 --lines 3 --slots0 2 --ops1 0", "--without lr-exclusive", "--sq --ways 2 --lines 2", "--sq --ways 2 --lines 2 --wbs 2"]
-FULL = ["--sq --ways 2 --lines 3 --wbs 2", "--slots0 2", "--slots0 2 --without lr-exclusive", "--lines 3 --safety --limit 100000000", "--words 2 --safety --limit 100000000",
+SOUND = ["", "--wbs 2", "--ways 2 --lines 3 --slots0 2 --ops1 0", "--without lr-exclusive", "--sq --ways 2 --lines 2", "--sq --ways 2 --lines 2 --wbs 2",
+         "--own --ways 2 --lines 2", "--own --ways 2 --lines 2 --wbs 2"]
+FULL = ["--sq --ways 2 --lines 3 --wbs 2", "--own --ways 2 --lines 3", "--sq --ways 2 --lines 3", "--slots0 2", "--slots0 2 --without lr-exclusive", "--lines 3 --safety --limit 100000000", "--words 2 --safety --limit 100000000",
         "--ways 2 --lines 3 --slots0 2 --wbs 2 --safety --limit 100000000"]
 # Which machine shows it, if the smallest doesn't: two memory instructions in one core, two misses at a time, store queues
 MACHINE = {"lr-pinned": "--slots0 2 --ops1 0", "miss-after-own-wb": "--ways 2 --lines 3 --slots0 2 --ops1 0",
+           **dict.fromkeys(["own-given-up", "own-doesnt-wait"], "--own --ways 2 --lines 2"), "own-leaves-way": "--own --ways 1 --lines 2",
+           "place-for-probe": "--sq --ways 2 --lines 3",
            **dict.fromkeys(["not-for-later", "for-the-head", "probes-in-order"], "--sq --ways 2 --lines 2")}
 
 

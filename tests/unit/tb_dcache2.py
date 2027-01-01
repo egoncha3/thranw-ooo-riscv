@@ -317,7 +317,7 @@ async def dcache2_random(dut):
     w = World(rng, seen)
     w.lsu = u = [Lsu(w, 0), Lsu(w, 1)]
     mem = Memory(w)
-    width = {"ld_req": 1, "ld_miss_ok": 1, "ld_addr": 32, "st_req": 1, "st_full": 1, "st_soon": 1, "st_addr": 32, "st_data": 64, "st_be": 8, "pf_req": 1,
+    width = {"ld_req": 1, "ld_miss_ok": 1, "ld_addr": 32, "st_req": 1, "st_full": 1, "st_soon": 1, "st_addr": 32, "st_data": 64, "st_be": 8, "pf_req": 1, "pf_full": 1,
              "pf_addr": 32, "hp_req": 1, "hp_line": 27, "sp_req": 1, "sp_flush": 1, "sp_cbo": 2, "sp_amo": 1, "sp_we": 1, "sp_addr": 32, "sp_wdata": 64,
              "sp_be": 8, "sp_amo_op": 5, "sp_amo_d": 1, "sp_soon": 1, "i_req": 4, "i_addr": 128}
     outs = {"ld_hit": 1, "ld_wait": 1, "ld_mshr": 2, "ld_data": 64, "st_ack": 1, "pf_done": 1, "hp_done": 1, "sp_done": 1, "sp_wrote": 1, "sp_rdata": 64, "sp_new": 64,
@@ -369,7 +369,12 @@ async def dcache2_random(dut):
                 h["late"] -= 1
             v["st_full"].append(whole and not late)
             v["st_soon"].append(late)
+            # (of a line that is written whole only the first store asks)
+            group = lambda n: len(sq) > n + 3 and all(s["line"] == sq[n]["line"] and s["dw"] == k and s["be"] == 0xFF for k, s in enumerate(sq[n:n + 4]))  # noqa: E731,B023
+            while x.pf_n < len(sq) and any(group(x.pf_n - k) for k in (1, 2, 3) if x.pf_n >= k):
+                x.pf_n += 1
             p = sq[x.pf_n] if x.pf_n < len(sq) else None
+            v["pf_full"].append(p is not None and group(x.pf_n))
             v["pf_req"].append(p is not None)
             v["pf_addr"].append(p["line"] << 5 | p["dw"] << 3 if p else 0)
             v["hp_req"].append(x.hp is not None)
@@ -448,6 +453,13 @@ async def dcache2_random(dut):
                 assert f["p1_h"] & f["p1_x"], f"core {c}: CBO.{x.sp['kind'].upper()}, but the line isn't exclusive"
             if e["pb_push"] or f["cbo_go"]:
                 assert not e["wb_full"], f"core {c}: writes back into a full queue"
+            if i(coh[c].ah_v):
+                seen["line owned ahead"] += 1
+                owned = i(coh[c].ah_line)
+                assert owned not in where[1 - c] or w.now % 2, f"core {c} owns line {owned:#x}, which the other D$ holds"
+                seen["line owned ahead: given up for a probe"] += e["pb_turn"] and line == owned
+                seen["line owned ahead: its way is taken"] += f["go"] and f["go_line"] != owned and f["go_line"] % SETS == owned % SETS and i(dc[c].go_way) == i(dc[c].ah_way)
+            seen["line owned ahead: written"] += i(dc[c].ah_take)
             assert e["state"] not in (8, 12) or not i(coh[c].own_left), f"core {c}: an atomic or CBO starts beside a line that is half written"
             half[c] = half[c] + 1 if i(coh[c].own_left) else 0
             assert half[c] < 60, f"core {c}: a line stays half written"
@@ -525,5 +537,5 @@ async def dcache2_random(dut):
 
 WANTED = ["load hits", "load waits for its refill", "load looks up again", "load squashed", "store", "code", "add", "lr", "sc", "clean", "flush", "inval", "fence.i",
           "nc read", "nc write", "clean+read", "SC succeeds", "SC fails", "loop: SC succeeds", "announced and dropped", "probe waits: first use", "probe waits: line half written",
-          "probe waits: after LR", "probe waits: write-back queue full", "probe takes a dirty line", "probe takes a clean line", "probe shares a dirty line", "probe shares a clean line",
+          "probe waits: after LR", "line owned ahead: given up for a probe", "line owned ahead: written", "probe waits: write-back queue full", "probe takes a dirty line", "probe takes a clean line", "probe shares a dirty line", "probe shares a clean line",
           "probe takes a load's cycle", "LR or CBO lets a probe go first", "atomic waits for a line that is written whole", "miss waits for its victim's address"]

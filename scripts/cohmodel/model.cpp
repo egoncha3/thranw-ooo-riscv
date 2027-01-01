@@ -18,13 +18,14 @@ typedef uint8_t u8;
 
 const int LMAX = 3;
 int LINES = 2, WORDS = 1, SLOTS0 = 1, SLOTS1 = 1, WBS = 1, WAYS = 1, OPS1 = 7;
+bool OWNS = false;                               // with SQ: stores write whole lines, and ask for them without their data (OWN)
 bool SQ = false;                                 // instead: a store queue in each core. Slot 0 is its head, slot 1 the store behind, whose line is fetched ahead   // SLOTSc: memory instructions of core c at a time (the second only loads);
                                                    // OPS1: what core 1 does: 0 nothing, 1 loads, 2 stores too, 7 everything
 size_t LIMIT = 60000000;
 
 enum Rule { ANSWER_AFTER_WB, REQ_AFTER_AW, READ_AFTER_WRITES, WAIT_DONE, ANSWER_BESIDE_REQUEST, FIRST_USE, USE_BY_OWNER, NOT_FOR_LATER, FOR_THE_HEAD, PROBES_IN_ORDER, FAIR_HUB, MISS_AFTER_OWN_WB,
             WRITES_ALWAYS, EXCLUSIVE_ALONE, PROBE_BEFORE_WRITE, RESV_PROBE, RESV_EVICT, LR_WINDOW, LR_PINNED, WINDOW_ENDS, WINDOW_ONCE,
-            SPECIAL_LETS_PROBES, PROBE_BEFORE_CBO, STORE_BY_GRANT, LR_EXCLUSIVE, NRULES };
+            SPECIAL_LETS_PROBES, PROBE_BEFORE_CBO, STORE_BY_GRANT, OWN_GIVEN_UP, OWN_DOESNT_WAIT, OWN_LEAVES_WAY, PLACE_FOR_PROBE, LR_EXCLUSIVE, NRULES };
 const char* RULE[NRULES][2] = {
   {"answer-after-wb", "a D$ answers a probe only when no write-back of that line of its own is unconfirmed"},
   {"request-after-aw", "a miss is requested only after the addresses of all write-backs of the replaced line were accepted"},
@@ -50,18 +51,22 @@ const char* RULE[NRULES][2] = {
   {"special-lets-probes", "an atomic or CBO that still waits for misses and write-backs doesn't hold up probes"},
   {"probe-before-cbo", "a CBO doesn't clean a line while a probe waits for it: both need a place in the write-back queue"},
   {"store-by-grant", "a store writes only a line that was granted exclusively"},
+  {"own-given-up", "a D$ that answers a probe forgets a line that it owns without data for a later store"},
+  {"own-doesnt-wait", "... and doesn't wait for that store: only for the one at the head, if the grant has come for it"},
+  {"own-leaves-way", "a miss may take the way of such a line; then it is forgotten"},
+  {"place-for-probe", "no miss writes its victim back while a probe waits for a place in the write-back queue"},
   {"lr-exclusive", "(a choice, not needed) LR fetches the line to write"}};
 bool R[NRULES];
 
 enum Op { NONE, LD, ST, LR, SC, LRSC, AMO, CLEAN };
 const char* OPN[] = {"-", "load", "store", "LR", "SC", "LR/SC loop", "AMO", "CBO.CLEAN"};
 enum St { I, S, E, M };
-enum { FREE, REQ, DATA };                          // miss register
+enum { FREE, REQ, DATA, OWNED };                   // miss register; OWNED: the line is ours, without data, and not in the D$ yet
 enum { Q = 1, ADDR, CONF };                        // write-back: waiting, address accepted, written (confirmation under way)
 enum { IDLE, PROBING, READY, FILLING };            // the hub's work on a line
 
 #pragma pack(push, 1)
-struct Miss { u8 ph : 2, line : 2, x : 1, got : 2, own : 1, vict : 3, ok : 2, way : 1; };       // vict: line + 1 whose write address goes first
+struct Miss { u8 ph : 2, line : 2, x : 1, got : 2, own : 1, vict : 3, ok : 2, way : 1, hold : 1; };       // vict: line + 1 whose write address goes first
 struct Core {
   struct Way { u8 line : 2, st : 2, hold : 2, ok : 2; } y[2];               // the D$; hold: slot + 1 that must use it first
   struct { u8 op : 3, line : 2, ph : 2, word : 1; } s[2];     // ph: 0 waits for its turn, 1 goes; LR/SC loop: 2 between them, 3 SC
@@ -125,8 +130,9 @@ bool can_miss(const Core& d, int i, int way) {      // ... and put the line ther
   if (!s.op || s.op == CLEAN || (s.op >= LR && !sc(d, i) && s.ph != 1) || d.m[i].ph) return false;
   if (sc(d, i) && (R[LR_EXCLUSIVE] || !(d.rv && d.rline == l))) return false;                // it fails at once
   if (have(d, l, to_write(d, i))) return false;
-  for (auto& m : d.m) if (m.ph && (m.line == l || m.way == way)) return false;               // joins that one; way promised already
+  for (auto& m : d.m) if (m.ph && (m.line == l || (m.way == way && !(m.ph == OWNED && !m.hold && R[OWN_LEAVES_WAY])))) return false;               // joins that one; way promised already
   if (R[MISS_AFTER_OWN_WB] && wb_of(d, l)) return false;
+  if (R[PLACE_FOR_PROBE] && d.y[way].st == M) for (int k = 0; k < LINES; k++) if (d.probe[k] && at(d, k).st == M && !at(d, k).hold) return false;
   const auto &a = d.y[way], &b = d.y[1 - way];
   if (a.st && a.line != l) {
     if (b.st && b.line == l) return false;                                                   // fetched again: into its own way
@@ -194,6 +200,11 @@ void next(const State& s) {
         const Miss* m = nullptr;
         for (auto& q : d.m) if (q.ph == DATA && q.line == l && q.got > w) m = &q;
         if (src || m) { if (!((src ? a.ok : m->ok) >> w & 1)) wrong("a load reads an old value"); fin("done"); }
+      } else if (OWNS && p.op == ST && !i && (d.m[0].ph == OWNED || (d.m[1].ph == OWNED && d.m[1].line == l))) {
+        int k = d.m[0].ph != OWNED;                // (also if it was asked for by the store behind)
+        auto& a = e.y[d.m[k].way]; a.line = l; a.st = M; a.hold = 0; a.ok = 0; memset(&e.m[k], 0, sizeof e.m[k]);
+        if (at(s.c[1 - c], l).st) wrong("a store while the other D$ holds the line");
+        write_word(n, c, l, w); fin("(whole line) done");
       } else if (p.op == ST || (p.op == AMO && p.ph)) {
         if (x && !(SQ && i)) { if (p.op == AMO && !(a.ok >> w & 1)) wrong("an atomic reads an old value"); store(); fin("done"); }
       } else if (p.op >= LR && p.op <= AMO && p.op != SC && !p.ph) {
@@ -221,6 +232,7 @@ void next(const State& s) {
       // ---- it misses
       for (int y = 0; y < WAYS; y++) if (can_miss(d, i, y)) {
         State n = s; Core& e = n.c[c];
+        for (auto& m : e.m) if (m.ph == OWNED && m.way == y) memset(&m, 0, sizeof m);
         const auto& v = d.y[y];                    // the victim (or the shared copy of the same line)
         Miss& m = e.m[i]; m.ph = REQ; m.line = l; m.x = to_write(d, i); m.got = 0; m.vict = 0; m.ok = 0; m.own = 1; m.way = y;
         if (v.st == M) push(e, v.line, v.ok);
@@ -261,6 +273,8 @@ void next(const State& s) {
     for (int l = 0; l < LINES; l++) if (int k = d.probe[l]) {
       const auto& a = at(d, l);
       bool here = a.st;
+      int o = -1; for (int i = 0; i < 2; i++) if (d.m[i].ph == OWNED && d.m[i].line == l) o = i;
+      if (o >= 0 && (d.m[o].hold || !R[OWN_DOESNT_WAIT])) continue;
       if (R[PROBES_IN_ORDER] && d.turn[l]) continue;
       if (here && R[FIRST_USE] && a.hold) continue;
       if (here && R[LR_WINDOW] && d.rv && d.win && d.rline == l) continue;
@@ -275,6 +289,7 @@ void next(const State& s) {
         emit(APPLY + 3 * c + l, n, "core %d: probe %s line %d%s", c, k == 2 ? "takes" : "shares", l, a.st == M ? ", write-back" : "");
       } else if (!R[ANSWER_AFTER_WB] || !wb_of(d, l)) {
         State n = s; n.c[c].probe[l] = 0; n.h[l].ph = READY;
+        if (o >= 0 && R[OWN_GIVEN_UP]) memset(&n.c[c].m[o], 0, sizeof n.c[c].m[o]);
         for (int j = 0; j < LINES; j++) if (d.probe[j] && d.turn[j] > d.turn[l]) n.c[c].turn[j]--;
         n.c[c].turn[l] = 0;
         Core& e = n.c[c];
@@ -301,9 +316,14 @@ void next(const State& s) {
   }
   for (int l = 0; l < LINES; l++) if (s.h[l].ph == READY) {
     int c = s.h[l].core, i = s.c[c].m[0].ph == REQ && s.c[c].m[0].line == l ? 0 : 1;
-    if (R[READ_AFTER_WRITES]) { bool w = false; for (auto& d : s.c) for (auto& q : d.wb) w |= q.ph == ADDR && q.line == l; if (w) continue; }
+    if (R[READ_AFTER_WRITES] && !OWNS) { bool w = false; for (auto& d : s.c) for (auto& q : d.wb) w |= q.ph == ADDR && q.line == l; if (w) continue; }
     State n = s; Miss& m = n.c[c].m[i];
     m.ph = DATA; m.got = 0; m.ok = s.h[l].mem; m.x = n.c[c].t[m.way].x;
+    if (OWNS) {                                    // no data: granted, and the hub is done with the line
+      m.ph = OWNED; m.ok = 0; n.h[l].ph = IDLE; n.h[l].x = 0; n.h[l].core = 0;
+      m.hold = i == 0 || (R[FOR_THE_HEAD] && s.c[c].s[0].line == l);
+      emit(READ + l, n, "hub: line %d granted to core %d, without data", l, c); continue;
+    }
     n.h[l].ph = FILLING; if (!R[WAIT_DONE]) { n.h[l].ph = IDLE; n.h[l].x = 0; n.h[l].core = 0; }
     emit(READ + l, n, "hub: line %d read, on its way to core %d%s", l, c, m.x ? ", exclusive" : "");
   }
@@ -311,6 +331,12 @@ void next(const State& s) {
 
 const char* check(const State& s) {                // what must hold in every state
   for (int l = 0; l < LINES; l++) if (at(s.c[0], l).st + at(s.c[1], l).st > 2 && at(s.c[0], l).st && at(s.c[1], l).st) return "one D$ may write a line that the other holds too";
+  for (auto& d : s.c) for (auto& m : d.m) if (m.ph == OWNED) {
+    bool listed = false;
+    for (auto& t : d.t) listed |= t.v && t.l == m.line && t.x;
+    if (!listed) return "the hub's tag copy misses a line that a D$ owns";
+    for (auto& o : s.c) if (&o != &d && at(o, m.line).st) return "a D$ owns a line that the other holds";
+  }
   for (auto& d : s.c) for (auto& a : d.y) if (a.st) {
     bool listed = false;
     for (auto& t : d.t) listed |= t.v && t.l == a.line && (a.st == S || t.x);
@@ -426,7 +452,7 @@ int main(int ac, char** av) {
     string a = av[i]; auto val = [&] { return atoi(av[++i]); };
     if (a == "--lines") LINES = val(); else if (a == "--words") WORDS = val(); else if (a == "--slots0") SLOTS0 = val();
     else if (a == "--slots1") SLOTS1 = val(); else if (a == "--wbs") WBS = val(); else if (a == "--ways") WAYS = val(); else if (a == "--ops1") OPS1 = val(); else if (a == "--limit") LIMIT = val();
-    else if (a == "--sq") SQ = true, SLOTS0 = SLOTS1 = 2; else if (a == "-v") verbose = true; else if (a == "--safety") live = false;
+    else if (a == "--sq") SQ = true, SLOTS0 = SLOTS1 = 2; else if (a == "--own") OWNS = SQ = true, SLOTS0 = SLOTS1 = 2; else if (a == "-v") verbose = true; else if (a == "--safety") live = false;
     else if (a == "--rules") { for (auto& r : RULE) printf("%s\t%s\n", r[0], r[1]); return 0; }
     else if (a == "--without") { string w = av[++i]; bool f = false; for (int k = 0; k < NRULES; k++) if (w == RULE[k][0]) R[k] = false, f = true; if (!f) return 2; }
     else return 2;

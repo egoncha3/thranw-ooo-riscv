@@ -56,6 +56,9 @@
 //      Never for a line fetched for a store behind (`pf`): two cores would block each other for ever
 //    - not all of a line that is being written whole has been written (`own`). No atomic starts meanwhile, for the same reason
 //    - LR has read the line, for 127 cycles or until SC. An LR that finds a probe waiting lets it go first
+//   Four stores that write a whole line need it exclusive, but not its data (`OWN`). It is asked for while the line before is
+//   still written (`pf_full`), and then only noted (`ah`): the line isn't in the cache before its first store is at the head (`ah_take`).
+//   Until then whoever wants it gets it at once: a probe, or a miss that takes its way. Its data is in the L2, so nothing is lost.
 //   `lost`: a line has left the cache (for the load queue), a cycle later.
 
 module rv64_dcache #(
@@ -155,6 +158,7 @@ module rv64_dcache #(
   input  logic                   rd_excl,        // with the last beat: the line is exclusive
   input  logic                   own_valid,      // the line of MSHR own_id is ours, without data
   input  logic [MW-1:0]          own_id,
+  input  logic                   pf_full,        // pf_addr: the first of four committed stores that write the whole line
   input  logic                   wr_aw,          // the address of the next write-back (in order) was accepted
   input  logic                   pb_valid,       // probe: take the line away, or share it
   input  logic [26:0]            pb_line,
@@ -228,6 +232,16 @@ module rv64_dcache #(
   logic [WAYS-1:0] p1_x, p1_hw;                   // exclusive; the line is there, exclusive if that is needed
   logic            p1_wx;                         // ... it is needed
   logic            cbo_go;                        // the CBO does its work
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic            pf_own;                        // pf_turn is for a line that is written whole
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic            ah_take;                       // the line that was asked for ahead belongs to the store at the head now
+  logic            pr_full;                       // the probe has found the write-back queue full: nobody else gets the next place
+  logic            pf_more;                       // time to ask for the next one
+  logic            pf_hold;                       // ... but there is one already, or under way
+  logic [WAYS-1:0] ah_way, p0_ah, p1_ah;          // its way; that way, if it is in the set that port 0, 1 looks at
+  logic [IW-1:0]   ah_idx;
+  logic            own_now;                       // the line granted now is for the store at the head
 
   // ============================================================== lookups
   // Port 0: loads. Port 1: stores, atomics and the flush scan.
@@ -294,7 +308,8 @@ module rv64_dcache #(
           dirty[go_idx] <= 1'b0;
         end
         if (COH != 0) begin
-          if (own_valid && own_way[w]) valid[own_idx] <= 1'b1;
+          if (own_now && own_way[w])   valid[own_idx] <= 1'b1;
+          if (ah_take && ah_way[w])    valid[ah_idx] <= 1'b1;
           if (pb_act && p1_h[w]) begin
             dirty[p1_idx] <= 1'b0;
             if (pr_take) valid[p1_idx] <= 1'b0;
@@ -309,7 +324,8 @@ module rv64_dcache #(
         if (!rst_n) excl <= '0;
         else begin
           if (fill_last && f_way[w])   excl[f_line[IW-1:0]] <= rd_excl;
-          if (own_valid && own_way[w]) excl[own_idx] <= 1'b1;
+          if (own_now && own_way[w])   excl[own_idx] <= 1'b1;
+          if (ah_take && ah_way[w])    excl[ah_idx] <= 1'b1;
           if (pb_act && p1_h[w])       excl[p1_idx] <= 1'b0;
         end
       end
@@ -347,17 +363,17 @@ module rv64_dcache #(
   // way is being refilled the miss waits, rather than evict a line used later.
   logic [WAYS-1:0] p0_e, p1_e, p0_lru, p1_lru, p0_vw, p1_vw, ld_way;
   logic            p0_vd, p1_vd, p0_ok, p1_ok, p1_new;
-  assign p0_e  = ~p0_v & ~p0_pw;                    // empty (and not promised)
-  assign p1_e  = ~p1_v & ~p1_pw;
+  assign p0_e  = ~p0_v & ~p0_pw & ~p0_ah;                    // empty (and not promised)
+  assign p1_e  = ~p1_v & ~p1_pw & ~p1_ah;
   assign p0_vw = (p0_e != '0) ? lowest(p0_e) : p0_lru;
   assign p1_vw = (COH != 0 && p1_h != '0) ? p1_h : (p1_e != '0) ? lowest(p1_e) : p1_lru;
   assign p0_vd = (p0_vw & p0_d) != '0;
   assign p1_vd = (p1_vw & p1_d) != '0;
   // A miss can start: free MSHR and way, room for a dirty victim. And for a store's: the line itself is not still
   // on its way to memory. (A load's starts all the same, but isn't sent before: `m_wb`)
-  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_prot) == '0 && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full);
-  assign p1_ok = (free_v || (p1_new && COH == 0)) && !p1_mm && (p1_vw & p1_prot) == '0 && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_full) &&
-                 !p1_wbh && !(st_soon && idle && !pf_turn);
+  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_prot) == '0 && (p0_vw & p0_pw) == '0 && (!p0_vd || !(wb_full || pr_full));
+  assign p1_ok = (free_v || (p1_new && COH == 0)) && !p1_mm && (p1_vw & p1_prot) == '0 && (p1_vw & p1_pw) == '0 && (!p1_vd || !(wb_full || pr_full)) &&
+                 !p1_wbh && !(st_soon && idle && !pf_turn) && !pf_hold && !ah_take;
   assign p1_new = st_full && idle && !pf_turn;
 
   // Used: by a load (also one of a line on its way), by a store or atomic, and
@@ -627,7 +643,7 @@ module rv64_dcache #(
         for (int i = 0; i < MSHRS; i++) begin
           if (!wb_open[m_awi[i]]) m_aw[i] <= 1'b0;
           if (go && free_id == MW'(i)) begin
-            m_kind[i] <= (go0 || !p1_wx) ? 2'd0 : p1_new ? 2'd2 : 2'd1;
+            m_kind[i] <= (go0 || !p1_wx) ? 2'd0 : (p1_new || pf_own) ? 2'd2 : 2'd1;
             // a clean line may have been dirty a moment ago: then all write-backs up to now have to go first
             m_aw[i]   <= go_dirty || (go_v && (wb_open & wb_still) != '0);
             m_awi[i]  <= go_dirty ? wb_tail : wb_tail - 1'b1;
@@ -648,7 +664,8 @@ module rv64_dcache #(
     logic [26:0]     own_line, o_line;            // the one that is being written; the one granted now
     logic [3:0]      own_left;                    // doublewords still to come
     logic [WAYS-1:0] own_w;
-    logic            own_ask;                     // asked for
+    logic            own_ask;                     // asked for, by miss register own_m
+    logic [MW-1:0]   own_m;
     /* verilator lint_off UNUSEDSIGNAL */
     logic            amo_wait;                    // (for the test) an atomic waits for it
     /* verilator lint_on UNUSEDSIGNAL */
@@ -659,17 +676,54 @@ module rv64_dcache #(
     end
     assign own_way  = m_way[own_id];
     assign own_idx  = o_line[IW-1:0];
-    assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new);
+    assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new) || ah_take;
+    assign own_now  = own_valid && own_ask && own_id == own_m;
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
-        own_line <= '0;  own_left <= 4'd0;  own_w <= '0;  own_ask <= 1'b0;
+        own_line <= '0;  own_left <= 4'd0;  own_w <= '0;  own_ask <= 1'b0;  own_m <= '0;
       end else begin
-        if (go1 && p1_new) own_ask <= 1'b1;
-        if (own_valid) begin
+        if (go1 && p1_new) begin own_ask <= 1'b1;  own_m <= free_id; end
+        if (own_now) begin
           own_ask <= 1'b0;  own_left <= 4'hF;  own_line <= o_line;  own_w <= own_way;
+        end else if (ah_take) begin
+          own_left <= 4'hF;  own_line <= ah_line;  own_w <= ah_way;
         end else if (st_ack && st_addr[31:5] == own_line) begin
           own_left[st_addr[4:3]] <= 1'b0;
         end
+      end
+    end
+
+    // ---- the same for the line behind, ahead of time. One at a time: asked for, then ours
+    logic            ah_ask, ah_v, ah_go, ah_hit, pf_was;
+    logic [26:0]     ah_line;
+    assign ah_idx  = ah_line[IW-1:0];
+    assign ah_hit  = ah_v && ah_line == st_addr[31:5];
+    // (not if a load's miss may take the way just now)
+    assign ah_take = ah_hit && st_req && st_full && idle && !pf_turn && !pb_turn && p1_h == '0 &&
+                     !(ldq && p0_h == '0 && !p0_mm && p0_idx == ah_idx && (p0_vw & ah_way) != '0);
+    assign pf_own  = pf_turn && !pf_hw && pf_was;   // (pf_full of the cycle before)
+    assign ah_go   = go1 && pf_own;
+    assign pf_hold = pf_own && (ah_v || ah_ask);
+    assign pf_more = idle && !pf_turn && !pb_turn && !pb_go && st_req && own_left != 4'd0 && pf_req && pf_full && !ah_v && !ah_ask;
+    assign p0_ah   = (ah_v && p0_idx == ah_idx) ? ah_way : '0;
+    assign p1_ah   = (ah_v && p1_idx == ah_idx) ? ah_way : '0;
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        ah_ask <= 1'b0;  ah_v <= 1'b0;  ah_line <= '0;  ah_way <= '0;  pf_was <= 1'b0;
+      end else begin
+        pf_was <= pf_full;
+        if (ah_go) begin
+          ah_ask  <= 1'b1;
+          ah_line <= go_line;
+          ah_way  <= go_way;
+        end
+        if (own_valid && !own_now) begin
+          ah_ask <= 1'b0;
+          ah_v   <= 1'b1;
+        end
+        // used, wanted by the other core, or something else gets the way or fetches the line
+        if (ah_take || (pb_turn && pr_line == ah_line) ||
+            (go && ((go_idx == ah_idx && go_way == ah_way) || go_line == ah_line))) ah_v <= 1'b0;
       end
     end
 
@@ -731,7 +785,7 @@ module rv64_dcache #(
       if (!rst_n) begin
         pr_v <= 1'b0;  pr_line <= '0;  pr_take <= 1'b0;  pr_id <= 4'd0;  pb_turn <= 1'b0;  pr_n <= 3'd0;  pr_force <= 1'b0;
         an_valid <= 1'b0;  an_id <= 4'd0;  an_kept <= 1'b0;
-        lost_valid <= 1'b0;  lost_line <= '0;
+        lost_valid <= 1'b0;  lost_line <= '0;  pr_full <= 1'b0;
       end else begin
         if (pb_valid && pb_ready) begin
           pr_v <= 1'b1;  pr_line <= pb_line;  pr_take <= pb_take;  pr_id <= pb_id;
@@ -739,6 +793,7 @@ module rv64_dcache #(
         pb_turn  <= pb_go;
         if (late && !pr_force) pr_n <= pr_n + 3'd1;
         if (pb_act)            pr_n <= 3'd0;
+        if (pb_turn) pr_full <= need && !stays && (p1_h & p1_d) != '0 && wb_full;
         pr_force <= pr_force ? !pb_act && pr_v : late && pr_n == 3'd6;
         // Nothing (more) to do, and the line isn't on its way to the L2
         an_valid <= pb_turn && !need && !p1_wbh;
@@ -752,6 +807,7 @@ module rv64_dcache #(
     assign cbo_go = (state == S_CBO) && !pb_turn && !wb_full;
   end else begin : g_alone
     assign {pb_turn, pb_go, pb_act, pb_push, pr_take, lr_wait, own_busy, p1_wx, go_v} = '0;
+    assign {ah_take, pf_own, pf_more, pf_hold, ah_way, p0_ah, p1_ah, ah_idx, own_now, pr_full} = '0;
     assign {rd_kind, rd_ways, m_hold, p0_prot, p1_prot, pr_line, own_way, own_idx} = '0;
     assign {pb_ready, an_valid, an_id, an_kept, lost_valid, lost_line} = '0;
     assign ldq    = ld_req;
@@ -790,7 +846,7 @@ module rv64_dcache #(
       sp_new     <= 64'b0;
     end else begin
       // The store's line is on its way, no beat of it yet (without PF_FILL: of no line): time for a later store
-      pf_turn <= (idle && !pf_turn && !pb_turn && !pb_go && st_req && p1_mm && !(PF_FILL ? p1_fill : fill_valid) && pf_req) || hp_go;
+      pf_turn <= (idle && !pf_turn && !pb_turn && !pb_go && st_req && p1_mm && !(PF_FILL ? p1_fill : fill_valid) && pf_req) || (COH != 0 && pf_more) || hp_go;
       pf_hw   <= hp_go;
       alt_line <= hp_go ? hp_line : pf_addr[31:5];     // (pf_req and pf_addr stay as they are for the next cycle)
       hp_late <= (!hp_req || pf_hw) ? 3'd0 : (hp_late == 3'd7) ? 3'd7 : hp_late + 3'd1;

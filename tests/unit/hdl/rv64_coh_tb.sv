@@ -367,7 +367,7 @@ module rv64_coh_tb #(
       .clk (clk), .rst_n (rst_n), .ld_req (q_ld_req), .ld_addr (q_ld_addr), .ld_miss_ok (q_ld_miss_ok), .ld_f3 (3'd3), .ld_box (1'b0),
       .ld_hit (q_ld_hit), .ld_data (q_ld_data), .ld_val (ld_val), .ld_fw (64'b0), .ld_fwm (8'b0), .ld_wait (q_ld_wait), .ld_mshr (q_ld_mshr),
       .st_req (q_st_req), .st_addr (q_st_addr), .st_data (q_st_data), .st_be (q_st_be), .st_full (q_st_full), .st_soon (q_st_soon),
-      .st_ack (q_st_ack), .pf_req (q_pf_req), .pf_addr (q_pf_addr), .pf_done (q_pf_done), .hp_req (q_hp_req), .hp_line (q_hp_line),
+      .st_ack (q_st_ack), .pf_req (q_pf_req), .pf_addr (q_pf_addr), .pf_done (q_pf_done), .pf_full (1'b0), .hp_req (q_hp_req), .hp_line (q_hp_line),
       .hp_done (q_hp_done), .fill_valid (q_fill_valid), .fill_mshr (q_fill_mshr), .fill_beat (q_fill_beat), .fill_data (q_fill_data),
       .sp_req (q_sp_req), .sp_flush (q_sp_flush), .sp_cbo (q_sp_cbo), .sp_amo (q_sp_amo), .sp_we (q_sp_we), .sp_addr (q_sp_addr),
       .sp_wdata (q_sp_wdata), .sp_be (q_sp_be), .sp_amo_op (q_sp_amo_op), .sp_amo_d (q_sp_amo_d), .sp_soon (q_sp_soon),
