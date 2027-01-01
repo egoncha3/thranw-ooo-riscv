@@ -594,6 +594,8 @@ class RV64:
         # compared entry by entry as the ISS retires each instruction
         self.rtl_commits = rtl_commits
         self.commit_idx = 0
+        self.shared: list[tuple[int, int]] = []       # also written by another core
+        self.shared_log: list[tuple] = []             # loads, stores, atomics there, and all fences
         self._wb: tuple[int, int] | None = None              # (rd, value) this step; f: rd + 32
         self._raised = 0                                     # FP flags raised this step
         self._st: tuple[int, int, int] | None = None         # (paddr, size, value)
@@ -713,13 +715,28 @@ class RV64:
         a = addr & self.ram_mask
         self.ram[a:a + size] = value.to_bytes(size, "little")
 
+    def _seen(self, pa: int, size: int) -> int | None:
+        """Memory that another core writes too (`shared`): what the RTL says it has read. peer.check_order looks
+        at it afterwards, everything that is computed from it is checked here as always."""
+        if not any(lo <= pa < hi for lo, hi in self.shared):
+            return None
+        c = self._rtl_entry()
+        return None if c is None else c[3] & (1 << 8 * size) - 1
+
     def load(self, vaddr: int, size: int, signed: bool) -> int:
-        v = self.pload(self.translate(vaddr, "r"), size)
+        pa = self.translate(vaddr, "r")
+        v = self._seen(pa, size)
+        if v is None:
+            v = self.pload(pa, size)
+        else:
+            self.shared_log.append(("load", pa, size, v))
         return sext(v, size * 8) & MASK if signed else v
 
     def store(self, vaddr: int, size: int, value: int) -> None:
         """A STORE instruction's access (AMO / SC do the same themselves)."""
         self._st = (self.translate(vaddr, "w"), size, value)
+        if any(lo <= self._st[0] < hi for lo, hi in self.shared):
+            self.shared_log.append(("store", *self._st))
         self.pstore(self._st[0], size, value)
 
     def fetch16(self, vaddr: int) -> int:
@@ -1198,13 +1215,18 @@ class RV64:
             # atomics are supported in cacheable RAM only
             if not self._is_cacheable(pa) or self.nc:
                 raise Trap(CAUSE_LOAD_ACCESS if is_lr else CAUSE_STORE_ACCESS, addr)
-            old = self.pload(pa, size)
+            old = self._seen(pa, size) if f5 != 0b00011 else None
+            other = old is not None or any(lo <= pa < hi for lo, hi in self.shared)
+            if old is None:
+                old = self.pload(pa, size)
             val = b & ((1 << bits) - 1)
             if is_lr:
                 self.reservation = pa >> 2
                 result = sext(old, bits)
             elif f5 == 0b00011:                       # SC
                 ok = self.reservation == pa >> 2
+                if other:                                 # the other core may have ended it
+                    ok = ok and self._rtl_entry()[3] == 0
                 self.reservation = None
                 if ok:
                     self.pstore(pa, size, val)
@@ -1215,9 +1237,14 @@ class RV64:
                 self.pstore(pa, size, new)
                 self._st = (pa, size, new)
                 result = sext(old, bits)
+            if other:
+                self.shared_log.append(("lr" if is_lr else "sc fails" if f5 == 0b00011 and not ok else "sc" if f5 == 0b00011 else "amo", pa, size, old,
+                                        self._st[2] if self._st else None, inst >> 25 & 3))
         elif opcode == 0b0001111:                     # FENCE / FENCE.I / CBO (Zicbom)
             if f3 not in (0, 1, 2) or f3 == 2 and (rd or inst >> 20 > 2):
                 illegal()
+            if f3 == 0 and self.shared:
+                self.shared_log.append(("fence", inst >> 20))
             if f3 == 2:
                 # INVAL has a two-bit enable (CBIE), CLEAN and FLUSH share one (CBCFE)
                 field = 0x40 if inst >> 20 else 0x30

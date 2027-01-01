@@ -58,6 +58,9 @@ module rv64_fpga_top #(
   /* verilator lint_off PINCONNECTEMPTY */
   if (OOO) begin : g_ooo
     rv64_ooo_core #(.ROB (ROB), .FPU (FPU)) u_core (
+      // (one core)
+      .co_excl (1'b0), .co_own (1'b0), .co_own_id (2'd0), .co_pb_valid (1'b0), .co_pb_line (27'd0), .co_pb_take (1'b0), .co_pb_id (4'd0),
+      .co_kind (), .co_ways (), .co_pb_ready (), .co_an_valid (), .co_an_id (), .co_an_kept (),
       .clk (clk), .rst_n (rst_n_i),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),

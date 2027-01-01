@@ -1042,6 +1042,66 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
     return wrap("".join(out), rng, paged=paged)
 
 
+SHARED = (0x8010_0000, 0x8010_8000)                       # also written by the other core (peer.py)
+
+
+def random_shared(seed: int, length: int = 500, lines: int = 3, fences: float = .06) -> str:
+    """Whole words in a few lines that another core writes at the same time. Loads of the same bytes, one behind the other, whose
+    addresses arrive in any order (from divides, multiplies, loads). Own stores and atomics there, each with a new value, FENCEs, and loads
+    that push the lines out of the cache."""
+    rng = random.Random(seed)
+    regs = [f"x{i}" for i in range(6, 9)] + ["x10", "x11", "x12"]
+    r = lambda: rng.choice(regs)  # noqa: E731
+    out = [f"    li   x{i}, 0x{rng.getrandbits(64):016x}\n" for i in (6, 7, 8, 10, 11, 12)]
+    # x20: the shared lines. x21: 1, x22: 4 KiB. x23, x24: x20, but late. x25: the next value to store
+    out.append(f"    li   x20, {SHARED[0]:#x}\n    li   x21, 1\n    li   x22, {WAY}\n    mv   x23, x20\n    mv   x24, x20\n"
+               f"    li   x25, 0x{rng.getrandbits(64) | 1:016x}\n    li   x26, 0x{rng.getrandbits(62) * 4 + 1:016x}\n")
+    new = "    mul  x25, x25, x26\n    addi x25, x25, 77\n"
+    hot = rng.randrange(4 * lines)
+
+    def at(size: int) -> int:
+        dw = hot if rng.random() < .6 else rng.randrange(4 * lines)
+        return 8 * dw + rng.randrange(0, 8, size)
+
+    load = lambda base: (lambda n: f"    {rng.choice({8: ['ld'], 4: ['lw', 'lwu']}[n])} {r()}, {at(n)}({base})\n")(rng.choice([8, 8, 4]))  # noqa: E731
+    store = lambda base: (lambda n: f"{new}    {'sd' if n == 8 else 'sw'} x25, {at(n)}({base})\n")(rng.choice([8, 8, 4]))  # noqa: E731
+    for _ in range(length):
+        if rng.random() < .05:
+            hot = rng.randrange(4 * lines)
+        kind = rng.choices(["late", "loads", "store", "atomic", "lrsc", "fence", "evict", "line", "use", "fence_i"], [22, 30, 14, 4, 2, 100 * fences, 8, 2, 8, .3])[0]
+        base = rng.choice(["x20", "x20", "x23", "x24"])
+        if kind == "late":                                # an older access gets its address after younger ones
+            b = rng.choice(["x23", "x24"])
+            out.append(rng.choice([f"    div  {b}, x20, x21\n", f"    mul  {b}, x20, x21\n", f"    div  {b}, x20, x21\n    div  {b}, {b}, x21\n",
+                                   f"    ld   x28, {WAY * rng.randint(1, 7) + 32 * rng.randrange(lines)}(x20)\n    and  x28, x28, x0\n    add  {b}, x20, x28\n"]))
+            out.append(rng.choice([load, load, load, store])(b) + "".join(load("x20") for _ in range(rng.randint(1, 4))))
+        elif kind == "loads":
+            out.append("".join(load(base) for _ in range(rng.randint(1, 3))))
+        elif kind == "store":
+            out.append(store(base) + (load(rng.choice(["x20", "x23"])) if rng.random() < .5 else ""))
+        elif kind == "atomic":
+            n = rng.choice([8, 4])
+            out.append(f"{new}    addi x28, x20, {at(n)}\n    amoswap.{'wd'[n == 8]}{rng.choice(['', '.aq', '.rl', '.aqrl'])} {r()}, x25, (x28)\n")
+        elif kind == "lrsc":
+            n = rng.choice([8, 4])
+            s = "wd"[n == 8]
+            out.append(f"{new}    addi x28, x20, {at(n)}\n1:  lr.{s} x27, (x28)\n{rng.choice(['', '    div  x27, x27, x21' + chr(10)])}    sc.{s} x27, x25, (x28)\n"
+                       + rng.choice(["    bnez x27, 1b\n", ""]))
+        elif kind == "fence":
+            out.append(rng.choice([store, load, store])(base) + f"    {rng.choice(['fence rw,rw', 'fence r,r', 'fence w,r', 'fence r,rw', 'fence.tso', 'fence w,w', 'fence w,r'])}\n" + load("x20"))
+        elif kind == "evict":                             # other lines of the same sets
+            s = 32 * rng.randrange(lines)
+            out.append("".join(f"    li   x28, {WAY * k + s}\n    add  x28, x28, x20\n    ld   {r()}, 0(x28)\n" for k in rng.sample(range(1, 8), rng.randint(1, 5))))
+        elif kind == "line":                              # a whole line
+            s = 32 * rng.randrange(lines)
+            out.append(new + "".join(f"    sd   x{29 + k % 2}, {s + 8 * k}(x20)\n" if 0 else f"{new}    sd   x25, {s + 8 * k}(x20)\n" for k in range(4)))
+        elif kind == "use":
+            out.append(f"    {rng.choice(['add', 'xor', 'mul'])} {r()}, {r()}, {r()}\n    bltu {r()}, {r()}, 1f\n" + load("x20") + "1:\n")
+        else:
+            out.append("    fence.i\n")
+    return wrap("".join(out), rng)
+
+
 def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None, pages: int = 6) -> str:
     """I-cache stress: short blocks of code at the same places of `pages` pages (more
     lines per set than ways, if there are enough), visited in random order through a list of addresses. Some run on into the

@@ -117,7 +117,7 @@ RTL_FILES = [RTL / f for f in (
     "rv64_board_top.sv",
     "rv64_axi_slave_check.sv",
     "rv64_board_sim.sv"
-    )] + [ROOT / "tests" / "unit" / "hdl" / f for f in ("rv64_decode_tb.sv", "rv64_l2_tb.sv", "rv64_hub_tb.sv", "rv64_hub_port_tb.sv", "rv64_dcache2_tb.sv")]
+    )] + [ROOT / "tests" / "unit" / "hdl" / f for f in ("rv64_decode_tb.sv", "rv64_l2_tb.sv", "rv64_hub_tb.sv", "rv64_hub_port_tb.sv", "rv64_dcache2_tb.sv", "rv64_coh_tb.sv")]
 
 
 def _build_args() -> list[str]:
@@ -201,23 +201,26 @@ def run_program(name: str, hex_file: Path, work: Path, *,
                 ext_irq: dict | None = None,
                 mem_maxlat: int | None = None,
                 mem_seed: int | None = None, commit_log: bool = False,
-                bp_check: bool = False, mem_minlat: int = 0, mem_check: bool = False) -> dict:
+                bp_check: bool = False, mem_minlat: int = 0, mem_check: bool = False,
+                peer: dict | None = None, l2_kb: int = 64) -> dict:
     """Run one program on rv64_soc. Returns cycles/instret/signature/traps.
 
     mem_maxlat=None uses the random default (MEM_MAXLAT); 0 gives the
     fastest, fully deterministic memory (used by the timing tests).
-    mem_minlat adds a fixed delay to every read and write (a slow DRAM)."""
+    mem_minlat adds a fixed delay to every read and write (a slow DRAM).
+    peer: on rv64_coh_tb instead, where tests/common/peer.py drives a second D$."""
     work.mkdir(parents=True, exist_ok=True)
     result_json = work / "result.json"
     case = {"name": name, "max_cycles": max_cycles, "expect_tohost": expect_tohost,
             "expect_sig": expect_sig, "result_json": str(result_json),
-            "ext_irq": ext_irq, "commit_log": commit_log, "mem_check": mem_check,
+            "ext_irq": ext_irq, "commit_log": commit_log, "mem_check": mem_check, "peer": peer,
             "bp_check": bp_check or os.environ.get("BP_CHECK") == "1"}
     case_file = work / "case.json"
     case_file.write_text(json.dumps(case))
     maxlat = MEM_MAXLAT if mem_maxlat is None else mem_maxlat
     seed = (zlib.crc32(name.encode()) & 0x7FFF_FFFF) if mem_seed is None else mem_seed
-    run_test("rv64_soc", "program_tb", work,
+    run_test("rv64_coh_tb" if peer else "rv64_soc", "program_tb", work,
+             params=(("L2_KB", l2_kb),) if peer else (),
              plusargs=[f"+hex={hex_file}", f"+mem_maxlat={maxlat}", f"+mem_seed={seed}",
                        f"+mem_minlat={mem_minlat}"],
              extra_env={"PROGRAM_CASE": str(case_file)})

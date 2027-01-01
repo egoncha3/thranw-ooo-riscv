@@ -45,7 +45,8 @@ module rv64_ooo_core
   parameter int          LMQ         = 8,         // load-miss queue
   parameter int          MSHRS       = 4,         // D$ misses in flight (no more: read IDs 4..7 are the devices')
   parameter int          RCK         = 8,         // rename checkpoints
-  parameter int          DPW         = 8          // load-wait predictor: 2**DPW bits
+  parameter int          DPW         = 8,         // load-wait predictor: 2**DPW bits
+  parameter int          COH         = 0          // 1: coherent with another core through rv64_hub
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -129,7 +130,21 @@ module rv64_ooo_core
   input  logic        irq_timer,
   input  logic        irq_external,     // to machine mode
   input  logic        irq_external_s,   // to supervisor mode (mip.SEIP)
-  input  logic [63:0] mtime
+  input  logic [63:0] mtime,
+  // Another core (COH = 1, docs/two-cores.md; else tie the inputs to 0). See rv64_dcache
+  output logic [MSHRS-1:0][1:0] co_kind,
+  output logic [MSHRS-1:0][3:0] co_ways,
+  input  logic                  co_excl,
+  input  logic                  co_own,
+  input  logic [1:0]            co_own_id,
+  input  logic                  co_pb_valid,
+  input  logic [26:0]           co_pb_line,
+  input  logic                  co_pb_take,
+  input  logic [3:0]            co_pb_id,
+  output logic                  co_pb_ready,
+  output logic                  co_an_valid,
+  output logic [3:0]            co_an_id,
+  output logic                  co_an_kept
 );
 
   localparam int CK_IW = $clog2(BP_CKPTS);
@@ -725,8 +740,9 @@ module rv64_ooo_core
     assign d_fast[g]  = d_rdwe[g] && !d_kind[g][0] && !d_kind[g][1] && !d_fp[g];
     assign d_fpc[g]   = {d_fp[g], d_fdiv[g], d_fsqrt[g], d_fdbl[g], d_fop[g]};
     assign d_cbop[g]  = !d_cbo[g] ? 2'b00 : {q_inst[g][21:20] != 2'd0 || cbo_inval_flush, q_inst[g][21:20] != 2'd1};
-    // {cbo, fence, amo_op, amo or fence, we, funct3, word (atomics: rl), div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
-    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g] || (d_amo[g] && q_inst[g][25]),
+    // {cbo, fence, amo_op, amo or fence, we, funct3, word (atomics: rl; FENCE: stores before loads), div, mul, link, jalr, jal, branch, pt, src_b, src_a, alu_op}
+    assign d_ctl[g] = {d_cbop[g], d_fence[g], q_inst[g][31:27], d_amo[g] || d_fence[g], d_mem_we[g], q_inst[g][14:12], d_word[g] || (d_amo[g] && q_inst[g][25])
+                         || (COH != 0 && d_fence[g] && q_inst[g][24] && q_inst[g][21] && !q_inst[g][31]),
                        d_muldiv[g] &&  q_inst[g][14], d_muldiv[g] && !q_inst[g][14], d_link[g],
                        d_jalr[g], d_jal[g], d_branch[g], q_pt[g], d_src_b[g], d_src_a[g], d_aluop[g]};
   end
@@ -1344,8 +1360,14 @@ module rv64_ooo_core
   assign m_ctl = i_ctl[2];
   assign m_im  = i_im[W];
 
+  logic [MSHRS-1:0][DC_WAYS-1:0] co_w;
+  for (genvar g = 0; g < MSHRS; g++) begin : g_co assign co_ways[g] = 4'(co_w[g]); end
+
   rv64_ooo_lsu #(.ROB(ROB), .NA(NA), .IQ(IQ), .SQ(SQ), .LMQ(LMQ), .MSHRS(MSHRS),
-                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF), .W(W)) u_lsu (
+                 .DC_SETS(DC_SETS), .DC_WAYS(DC_WAYS), .DPF(DPF), .W(W), .COH(COH)) u_lsu (
+    .co_kind (co_kind), .co_ways (co_w), .co_excl (co_excl), .co_own (co_own), .co_own_id (co_own_id), .co_pb_valid (co_pb_valid), .co_pb_line (co_pb_line),
+    .co_pb_take (co_pb_take), .co_pb_id (co_pb_id), .co_pb_ready (co_pb_ready), .co_an_valid (co_an_valid), .co_an_id (co_an_id), .co_an_kept (co_an_kept),
+    .co_aw (m_axi_awvalid && m_axi_awready && dw_burst),
     .lk_rob       (lk_rob),
     .lk_pc        (lk_pc),
     .clk          (clk),

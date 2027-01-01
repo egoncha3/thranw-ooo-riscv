@@ -136,6 +136,11 @@ module rv64_soc #(
   if (OOO) begin : g_ooo
     rv64_ooo_core #(.RESET_PC(RESET_PC), .BP_CKPTS(BP_CKPTS), .ROB(ROB), .W(WIDTH), .FPU(FPU),
                     .IC_KB(IC_KB), .DC_KB(DC_KB), .IC_MSHRS(IC_MSHRS), .IC_PF(IC_PF), .DPF(DPF)) u_core (
+      // (one core)
+      .co_excl (1'b0), .co_own (1'b0), .co_own_id (2'd0), .co_pb_valid (1'b0), .co_pb_line (27'd0), .co_pb_take (1'b0), .co_pb_id (4'd0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .co_kind (), .co_ways (), .co_pb_ready (), .co_an_valid (), .co_an_id (), .co_an_kept (),
+      /* verilator lint_on PINCONNECTEMPTY */
       .clk (clk), .rst_n (rst_n),
       .m_axi_awid (awid), .m_axi_awaddr (awaddr), .m_axi_awlen (awlen), .m_axi_awsize (awsize),
       .m_axi_awburst (awburst), .m_axi_awcache (awcache), .m_axi_awprot (awprot),

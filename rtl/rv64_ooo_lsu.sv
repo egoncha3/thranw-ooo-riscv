@@ -25,6 +25,10 @@
 // read the same bytes too early and reports them in `viol`; the core runs
 // them again, and everything after them, once they are the oldest instruction.
 //
+// Two cores (COH = 1): loads of the same bytes may not swap if the other core writes them in between. The load table also
+// notes which loads' lines have left the D$ since (`lt_lost`: a probe or a replacement; from then on the D$ hears of no write).
+// A load that looks up reports the younger ones of them that have read the same bytes in `viol`, as a store does.
+//
 // Never block an older instruction: only the oldest memory instruction that
 // isn't done (`old_rob`, from the issue queue) may sit in the AGU or the lookup
 // stage for something that depends on older ones: a page-table walk, its turn
@@ -50,6 +54,7 @@ module rv64_ooo_lsu
   parameter int DC_SETS = 128,                   // D$: x DC_WAYS x 32 bytes
   parameter int DC_WAYS = 4,
   parameter int DPF   = 4,                       // rv64_dpf: how far ahead (0: none)
+  parameter int COH   = 0,                       // 1: coherent with another core's D$
   parameter int NA    = 32,                      // architectural registers
   parameter int W     = 3,                       // dispatched, committed per cycle
   parameter int RW    = $clog2(ROB),             // (derived)
@@ -223,7 +228,22 @@ module rv64_ooo_lsu
   input  logic [1:0]             wr_beat,
   output logic [63:0]            wr_data,
   input  logic                   wr_sent,
-  input  logic                   wr_ack
+  input  logic                   wr_ack,
+  // Another core (COH = 1, docs/two-cores.md; else tie the inputs to 0). See rv64_dcache
+  output logic [MSHRS-1:0][1:0] co_kind,
+  output logic [MSHRS-1:0][DC_WAYS-1:0] co_ways,
+  input  logic                  co_excl,
+  input  logic                  co_own,
+  input  logic [1:0]            co_own_id,
+  input  logic                  co_pb_valid,
+  input  logic [26:0]           co_pb_line,
+  input  logic                  co_pb_take,
+  input  logic [3:0]            co_pb_id,
+  output logic                  co_pb_ready,
+  output logic                  co_an_valid,
+  output logic [3:0]            co_an_id,
+  output logic                  co_an_kept,
+  input  logic                  co_aw            // the address of a write-back was accepted
 );
 
   function automatic logic [63:0] merge(input logic [63:0] old, input logic [63:0] nw,
@@ -889,6 +909,38 @@ module rv64_ooo_lsu
     assign vs_done[p] = vq_v[p] && sq_dv[vq_ix[p]];
     assign vs_rob[p]  = vq_rob[p];
   end
+  // With another core: the load that has just looked up, and the loads whose line has left since they did. Compared with
+  // a part of the address only: a load that is run again for nothing does no harm.
+  // The bit comes two cycles after the line has gone. That is soon enough: in the cycle in which a line goes no load reads the D$
+  // besides the one that replaces it, and its next refill takes longer than that
+  logic                 vl_v;
+  logic [RW-1:0]        vl_rob, vl_age;
+  logic [8:0]           vl_addr;                 // doubleword in its page
+  logic [7:0]           vl_be;
+  logic [ROB-1:0]       lt_lost;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic                 lost_v;
+  logic [26:0]          lost_line;               // (16 KiB of it used)
+  /* verilator lint_on UNUSEDSIGNAL */
+  assign vl_age = vl_rob - rob_head;
+  if (COH != 0) begin : g_vl
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        vl_v <= 1'b0;  vl_rob <= '0;  vl_addr <= '0;  vl_be <= '0;  lt_lost <= '0;
+      end else begin
+        vl_v    <= iq_lk_done;
+        vl_rob  <= m1_rob;
+        vl_addr <= m1_addr[11:3];
+        vl_be   <= m1_be;
+        for (int i = 0; i < ROB; i++) begin
+          if (lost_v && lt_addr[i][12:2] == lost_line[10:0]) lt_lost[i] <= 1'b1;
+          if (iq_lk_done && m1_rob == RW'(i))                lt_lost[i] <= 1'b0;
+        end
+      end
+    end
+  end else begin : g_no_vl
+    assign {vl_v, vl_rob, vl_addr, vl_be, lt_lost} = '0;
+  end
   logic [ROB-1:0]       lt_v;
   logic [ROB-1:0][28:0] lt_addr;
   logic [ROB-1:0][7:0]  lt_be;
@@ -899,7 +951,7 @@ module rv64_ooo_lsu
     for (genvar p = 0; p < 2; p++) begin : g_p
       assign vh[p] = vq_v[p] && (age > vq_age[p]) && lt_addr[g] == vq_addr[p] && (lt_be[g] & vq_be[p]) != 8'b0;
     end
-    assign viol[g] = lt_v[g] && vh != '0;
+    assign viol[g] = lt_v[g] && (vh != '0 || (vl_v && lt_lost[g] && (age > vl_age) && lt_addr[g][8:0] == vl_addr && (lt_be[g] & vl_be) != 8'b0));
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -1084,8 +1136,9 @@ module rv64_ooo_lsu
     end
   end
   // FENCE: at the head of the ROB all older loads have their data. The younger ones
-  // have been waiting in the issue queue, as behind an atomic
-  assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);
+  // have been waiting in the issue queue, as behind an atomic.
+  // With another core, one that orders stores before loads (`rl`) also waits until the stores are written
+  assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head) && !(COH != 0 && a_rl && !drained);
   // A walk may still be under way for a load that is gone (wrong path, interrupt). Nothing special starts
   // beside it: an atomic would read the PTE, the align stage has one place for both results, and a
   // PTE's miss during a flush would lose the dirty line it evicts. Nor in the cycle in which a walk ends:
@@ -1179,7 +1232,7 @@ module rv64_ooo_lsu
     assign {hp_req, hp_line} = '0;
   end
 
-  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS)) u_dcache (
+  rv64_dcache #(.SETS(DC_SETS), .WAYS(DC_WAYS), .MSHRS(MSHRS), .COH(COH)) u_dcache (
     .clk        (clk),
     .rst_n      (rst_n),
     .ld_req     (m1_v),
@@ -1246,11 +1299,9 @@ module rv64_ooo_lsu
     .wr_data    (wr_data),
     .wr_sent    (wr_sent),
     .wr_ack     (wr_ack),
-    // (two cores: docs/two-cores.md)
-    .rd_excl (1'b0), .own_valid (1'b0), .own_id ('0), .wr_aw (1'b0), .pb_valid (1'b0), .pb_line ('0), .pb_take (1'b0), .pb_id ('0),
-    /* verilator lint_off PINCONNECTEMPTY */
-    .rd_kind (), .rd_ways (), .pb_ready (), .an_valid (), .an_id (), .an_kept (), .lost_valid (), .lost_line ()
-    /* verilator lint_on PINCONNECTEMPTY */
+    .rd_kind (co_kind), .rd_ways (co_ways), .rd_excl (co_excl), .own_valid (co_own), .own_id (co_own_id[MW-1:0]), .wr_aw (co_aw),
+    .pb_valid (co_pb_valid), .pb_line (co_pb_line), .pb_take (co_pb_take), .pb_id (co_pb_id), .pb_ready (co_pb_ready),
+    .an_valid (co_an_valid), .an_id (co_an_id), .an_kept (co_an_kept), .lost_valid (lost_v), .lost_line (lost_line)
   );
 
 endmodule

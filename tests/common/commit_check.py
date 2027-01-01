@@ -56,13 +56,16 @@ def until_tohost(commits: list[list[int]]) -> list[list[int]]:
     return commits
 
 
-def check_commits(name: str, image: bytes, res: dict, fpu: bool | None = None) -> RV64:
-    """fpu: the core has F and D (None: it has them if its log carries fflags)."""
+def check_commits(name: str, image: bytes, res: dict, fpu: bool | None = None,
+                  shared: list[tuple[int, int]] = ()) -> RV64:
+    """fpu: the core has F and D (None: it has them if its log carries fflags).
+    shared: address ranges that another core writes, too (peer.check_order looks at what was read there)."""
     irqs = [tuple(t) for t in res["traps"] if t[0] & IRQ_BIT]
     res = dict(res, commits=until_tohost(res["commits"]))
     if fpu is None:
         fpu = any(len(c) > 7 for c in res["commits"][:1])
     iss = RV64(image, irq_schedule=irqs, rtl_commits=res["commits"], fpu=fpu)
+    iss.shared = list(shared)
     ref = iss.run()
     iss.result = ref
     assert ref.tohost == res["tohost"], f"{name}: ISS ended with TOHOST={ref.tohost}"

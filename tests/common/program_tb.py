@@ -13,6 +13,7 @@ Expectations come from a JSON file named by the PROGRAM_CASE env var:
     "bp_check":      false,        # run the predictor checkpoint monitor
                                    # (on the OOO core, either one runs ooo_monitor)
     "commit_log":    false,        # also write every commit (see log_commits)
+    "peer":          null | {"mode": "take", "seed": 1, ..},   # on rv64_coh_tb: see peer.py
     "ext_irq":       null | {"seed": 1, "min_gap": 30, "max_gap": 300}
   }
 
@@ -34,6 +35,7 @@ import l2_monitor
 import mem_monitor
 import ooo_debug
 import ooo_monitor
+import peer
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
@@ -111,6 +113,11 @@ async def run_program(dut):
             cocotb.start_soon(mem_monitor.monitor(dut, mem_seen))
         if "g_l2" in {h._name for h in dut}:
             cocotb.start_soon(l2_monitor.monitor(dut, dut.g_l2.u_l2, mem_seen))
+
+    other = None
+    if case.get("peer"):
+        other = peer.Peer(dut, **case["peer"])
+        cocotb.start_soon(other.run())
 
     want_log = bool(case.get("commit_log"))
     commits: list[list[int]] = []
@@ -249,7 +256,8 @@ async def run_program(dut):
                        "traps": traps, "mispredicts": mispredicts,
                        "ext_irq_raised": irq_raised,
                        "bp_seen": dict(bp_seen), "ooo_seen": ooo_seen, "mem_seen": dict(mem_seen),
-                       **({"commits": commits} if want_log else {})}, fh)
+                       **({"commits": commits} if want_log else {}),
+                       **({"peer": other.result()} if other else {})}, fh)
 
     assert stop_reason != "timeout", f"{name}: no TOHOST write within {max_cycles} cycles"
 
