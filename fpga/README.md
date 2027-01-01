@@ -226,6 +226,8 @@ the core that got 8,000 LUTs smaller and 4.5 ns slower: flattened, a small chang
 that end in the L2 don't grow consistently, so 512 KiB is the board's default. Vivado (ZU7EV,
 `top=board`, commit 89e2430): 126.8 MHz, 97,866 LUTs, 141 block RAMs; none of the reported slowest paths touches the L2.
 With the cuts for the clock (commit 1c99e32, 140 asked for): **127.0 MHz**, 105,530 LUTs, 159 block RAMs.
+**The code now on main (commit c81a023) with `effort=high`: 140.0 MHz**, the target just met (slack 0.002 ns), 112,958 LUTs, 159 block RAMs. One run;
+how much of the gain is the effort, the code or chance isn't known. Slowest: issue queue, select -> operand bank, 15 levels; fetch PC close behind.
 With the second memory port (commit cda1c2b): 119.7 MHz, 101,108 LUTs, although the core alone lost nothing (131.8 against 129.9 MHz).
 The slowest paths are the core's own (issue queue and load data -> operands), not the L2's. One run each, 130 MHz asked for.
 
@@ -341,6 +343,7 @@ by about 4%, and most of these 5 MHz are luck in placement. It does show that th
 **The gain of the second set is unproven**: commit 75f5d7b, before it, reached 146.3 MHz with the same settings. **But the same commit reached only
 125.1 MHz with `mhz=152`.** Single runs of one version are up to 15% apart, so no comparison of single runs in this file is proven, older ones included.
 Compare several placements of each version (lowest, median, highest). Cycle counts are exact.
+Three runs each so far (targets 150 to 154): 75f5d7b 125.1, 139.1, 146.3; 1c99e32, with the second set, 138.2, 143.5, 144.8. The median is 3% higher, too little for a proof.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide
