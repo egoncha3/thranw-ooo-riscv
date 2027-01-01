@@ -20,15 +20,15 @@
     la   t0, flags
     slli t1, s0, 6
     add  t1, t1, t0
-    fence rw, rw
+    fence iorw, iorw
     sd   s7, 0(t1)
-    fence rw, rw
+    fence iorw, iorw
     xori t1, s0, 1
     slli t1, t1, 6
     add  t1, t1, t0
 77: ld   t2, 0(t1)
     bltu t2, s7, 77b
-    fence rw, rw
+    fence iorw, iorw
 .endm
 
 .section .text.init
@@ -71,6 +71,10 @@ iteration:
     add  a1, a1, t2
     lw   a2, 8(t1)
     add  a2, a2, t2
+    ld   t1, 56(s4)                    # a test with a device: location 2 is mtimecmp of hart 0 (its interrupt is off)
+    beqz t1, 1f
+    li   a2, 0x02004000
+1:
     # one of the harts, now this one and now that, sets them to 0
     srli t1, s3, 9
     andi t1, t1, 1
@@ -205,7 +209,7 @@ iteration:
     addi s9, s9, WORDS * 8
     addi s8, s8, -1
     j    1b
-9:  addi s4, s4, 56
+9:  addi s4, s4, 64
     j    next_test
 all_done:
     bnez s0, park

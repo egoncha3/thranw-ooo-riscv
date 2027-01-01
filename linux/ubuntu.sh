@@ -28,11 +28,12 @@ if [ ! -e "$u/$tar" ]; then
 fi
 
 if [ "${1:-all}" = all ]; then
-    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb_ub$s"
+    . "$here/kernel-src.sh"
+    k="make -s -C $ksrc ARCH=riscv CROSS_COMPILE=$x O=$out/kb_ub$s"
     mkdir -p "$out/kb_ub$s"
-    if [ ! -e "$out/kb_ub$s/.config" ]; then
+    if [ ! -e "$out/kb_ub$s/.config" ] || { [ -n "$s" ] && [ "$here/kernel-smp.config" -nt "$out/kb_ub$s/.config" ]; }; then
         $k tinyconfig
-        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb_ub$s" "$out/kb_ub$s/.config" \
+        (cd "$ksrc" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb_ub$s" "$out/kb_ub$s/.config" \
             "$here/kernel.config" "$here/kernel-ubuntu.config" ${s:+"$here/kernel-smp.config"} > /dev/null)
         $k olddefconfig
     fi

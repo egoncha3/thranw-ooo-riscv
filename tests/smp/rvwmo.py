@@ -6,7 +6,7 @@
    record it. Each load gets the earliest place in that order at which it can have read its value.
 
 test_rvwmo.py compares the two. Both are written from the manual's text, nothing is taken from other tools.
-Normal memory only, no misaligned accesses, no I/O. Instruction fetches and page-table walks aren't part of RVWMO.
+Normal memory only, no misaligned accesses; allowed() also knows a device register (Op.dev), ordered by fences alone. Instruction fetches and page-table walks aren't part of RVWMO.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ class Op:
     """One instruction of a small program.
     kind: R load, W store, A atomic (amo: swap, add, or), LR, SC, F fence, B branch on a register (to the next instruction).
     reg: number of the register that receives a value; each is written once. addr, data: a register on which the address or the
-    data depends without changing; B has its register in `data`. F: pred and succ are strings of "r" and "w", or pred = "tso"."""
+    data depends without changing; B has its register in `data`. F: pred and succ are strings of "i", "o", "r" and "w", or pred = "tso"."""
     kind: str
     loc: int = 0
     off: int = 0
@@ -40,6 +40,7 @@ class Op:
     amo: str = "swap"
     pred: str = ""
     succ: str = ""
+    dev: bool = False                                # the location is a device's register: fences call it "i" and "o"
 
     @property
     def mem(self): return self.kind not in "FB"
@@ -68,14 +69,17 @@ def amo_new(amo, old, val, size):
 
 def fence_orders(f: Op, a: Op, b: Op) -> bool:
     if f.pred == "tso":
-        return a.reads or b.writes
-    return ("r" in f.pred and a.reads or "w" in f.pred and a.writes) and ("r" in f.succ and b.reads or "w" in f.succ and b.writes)
+        return not a.dev and not b.dev and (a.reads or b.writes)
+    def has(which, o): return ("i" if o.dev else "r") in which and o.reads or ("o" if o.dev else "w") in which and o.writes
+    return has(f.pred, a) and has(f.succ, b)
 
 
 def static_ppo(ops, i, j) -> bool:
     """Is i before j (program order: i < j) in the global order, whatever the values are? (Rules 1, 4 to 11, 13)"""
     a, b = ops[i], ops[j]
     between = ops[i + 1:j]
+    if a.dev or b.dev:                                                           # (only what is sure: a device's own accesses stay in order)
+        return a.dev and b.dev or any(f.kind == "F" and fence_orders(f, a, b) for f in between)
     return (bool(set(a.bytes) & set(b.bytes)) and b.writes                       # 1: same bytes, then a store
             or any(f.kind == "F" and fence_orders(f, a, b) for f in between)     # 4
             or a.aq or b.rl or (a.aq or a.rl) and (b.aq or b.rl)                 # 5, 6, 7

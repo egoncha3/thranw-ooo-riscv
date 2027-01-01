@@ -6,7 +6,7 @@
 #   linux/build.sh image    only pack image.hex again (after changing init or the device tree)
 #
 # HARTS=2: a system for two processors: kernel with SMP, both in the device tree, and the test program smptest. It gets names of its own
-# (kb_smp2, ob_smp2, image_smp2.hex ...), beside the one for one processor.
+# (kb_smp2, ob_smp2, image_smp2.hex ...), beside the one for one processor. Its kernel gets kernel-smp.patch; SMP_PATCH=0: it doesn't.
 #
 # Needs: riscv64-linux-gnu-gcc, device-tree-compiler, cpio, flex, bison, bc, rsync, network the first time.
 set -euo pipefail
@@ -28,21 +28,21 @@ fetch() {                                  # name url
 
 if [ "${1:-all}" = all ]; then
     fetch linux   https://codeload.github.com/gregkh/linux/tar.gz/refs/tags/v6.6.60
-    grep -q "ARCH_HAS_MMIOWB" "$out/src/linux/include/asm-generic/spinlock.h" || patch -s -p1 -d "$out/src/linux" < "$here/kernel-smp.patch"
     fetch opensbi https://codeload.github.com/riscv-software-src/opensbi/tar.gz/refs/tags/v1.5.1
     fetch busybox https://codeload.github.com/mirror/busybox/tar.gz/refs/tags/1_36_1
     fetch musl    http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl_1.2.4.orig.tar.gz
 
     # --- kernel
-    k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb$s"
+    . "$here/kernel-src.sh"
+    k="make -s -C $ksrc ARCH=riscv CROSS_COMPILE=$x O=$out/kb$s"
     mkdir -p "$out/kb$s"
-    if [ ! -e "$out/kb$s/.config" ] || [ "$here/kernel.config" -nt "$out/kb$s/.config" ] || [ "$here/kernel-smp.config" -nt "$out/kb$s/.config" ]; then
+    if [ ! -e "$out/kb$s/.config" ] || [ "$here/kernel.config" -nt "$out/kb$s/.config" ] || { [ -n "$s" ] && [ "$here/kernel-smp.config" -nt "$out/kb$s/.config" ]; }; then
         $k tinyconfig
-        (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb$s" "$out/kb$s/.config" "$here/kernel.config" ${s:+"$here/kernel-smp.config"} > /dev/null)
+        (cd "$ksrc" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb$s" "$out/kb$s/.config" "$here/kernel.config" ${s:+"$here/kernel-smp.config"} > /dev/null)
         $k olddefconfig
     fi
     # (our test driver for a device that bypasses the caches)
-    misc=$out/src/linux/drivers/misc
+    misc=$ksrc/drivers/misc
     cmp -s "$here/copytest.c" "$misc/copytest.c" || cp "$here/copytest.c" "$misc/"
     grep -q copytest "$misc/Makefile" || echo 'obj-$(CONFIG_RISCV_ISA_ZICBOM) += copytest.o' >> "$misc/Makefile"
     $k -j"$jobs" Image

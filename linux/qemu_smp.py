@@ -69,6 +69,8 @@ if a.scale != 1:                                     # (the values of test 5 bel
 bad = [x for x in lines if any(w in x for w in ("BUG", "WARNING", "Oops", "stall", "panic", "Unable to handle", "failed to come online"))]
 if f"{a.harts} CPU" not in text.decode(errors="replace").split("Brought up")[-1][:40]:
     bad.append("the processors didn't come up")
+if a.harts > 1 and f"# processor 1 was off {10 * a.scale} times" not in text.decode(errors="replace"):
+    bad.append("smptest 9 couldn't turn the second processor off and on")
 if got != want:
     bad += ["smptest's output isn't the expected one:"] + [f"  {x}" for x in got]
 print("\n" + ("\n".join(bad) if bad else f"ok: {a.harts} processor(s), smptest as expected"))

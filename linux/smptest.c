@@ -4,6 +4,7 @@
 // It runs on one processor too, with the same output. Static, without floating point.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <setjmp.h>
@@ -283,14 +284,51 @@ static void t_signals(void) {
     printf("8 signals: %d %d\n", got8[0] / scale, got8[1] / scale);
 }
 
+// ---- 9: new pages of code: written on one processor, run on both, also when the other was off meanwhile and has old code in its I$.
+// The code comes from a file, as programs do: the kernel has to see to the I$ itself. A deleted file's page is likely to be the next one's.
+static int cpu1(int on) {                                        // 1: done
+    int f = open("/sys/devices/system/cpu/cpu1/online", O_WRONLY);
+    if (f < 0) return 0;
+    int ok = write(f, on ? "1" : "0", 1) == 1;
+    close(f);
+    return ok;
+}
+static void t_new_code(void) {
+    long old = 0, offs = 0, same = 0; static uint64_t before[4000];
+    const int n = 40 * scale, maps = open("/proc/self/pagemap", O_RDONLY);
+    for (int i = 0; i < n; i++) {
+        char name[64]; snprintf(name, sizeof name, "/tmp/smptest.%d", (int)getpid());
+        const int off = i % 4 == 3;                              // every fourth time the other one is off while the code is written
+        uint32_t text[1024]; for (int k = 0; k < 1022; k++) text[k] = 0x00000013;                        // nop
+        text[1022] = 0x00000513 | (uint32_t)(i % 2000) << 20; text[1023] = 0x00008067;                   // li a0, i % 2000; ret
+        pin(0);
+        if (off && cpus > 1) { if (cpu1(0)) offs++; else if (offs) CHECK(0, "the processor doesn't go off: %s", strerror(errno)); }
+        int f = open(name, O_RDWR | O_CREAT | O_TRUNC, 0700);
+        if (f < 0 || write(f, text, 4096) != 4096) { perror(name); exit(1); }
+        long (*run)(void) = mmap(0, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE, f, 0);
+        if (run == MAP_FAILED) { perror("mmap"); exit(1); }
+        if (i % 2) old += run() != i % 2000;                     // (else the other one is the first to run it)
+        if (off && offs && cpus > 1) CHECK(cpu1(1), "the processor doesn't come back: %s", strerror(errno));
+        pin(1);
+        old += run() != i % 2000;
+        uint64_t e = 0;
+        if (pread(maps, &e, 8, (uintptr_t)run / 4096 * 8) == 8) { e &= (1ull << 55) - 1; for (int k = 0; e && k < i && k < 4000; k++) if (before[k % 4000] == e) { same++; break; } before[i % 4000] = e; }
+        munmap((void*)run, 4096); close(f); unlink(name);
+    }
+    close(maps);
+    CHECK(!old, "%ld calls ran old code", old);
+    printf("9 new code: %ld old pages\n", old);
+    printf("# processor 1 was off %ld times; %ld times a page that had been used before\n", offs, same);
+}
+
 int main(int argc, char** argv) {
-    static void (*const all[])(void) = {t_atomics, t_order, t_futex, t_processes, t_migrate, t_tlb, t_code, t_signals};
+    static void (*const all[])(void) = {t_atomics, t_order, t_futex, t_processes, t_migrate, t_tlb, t_code, t_signals, t_new_code};
     setvbuf(stdout, 0, _IOLBF, 0);
     cpus = sysconf(_SC_NPROCESSORS_ONLN);
     if (argc > 1) scale = atoi(argv[1]);
     const int only = argc > 2 ? atoi(argv[2]) : 0;
     printf("# smptest on %d processor(s), scale %d\n", cpus, scale);
-    for (int i = 0; i < 8; i++) if (!only || only == i + 1) all[i]();
+    for (int i = 0; i < 9; i++) if (!only || only == i + 1) all[i]();
     printf("smptest: %d errors\n", errors);
     return errors != 0;
 }

@@ -16,7 +16,7 @@ def has(test, outcomes, want):
     return any(all(o[names.index(k)] == v for k, v in want.items()) for o in outcomes)
 
 
-@pytest.mark.parametrize("t", lt.known(), ids=lambda t: t[0].name)
+@pytest.mark.parametrize("t", lt.known() + lt.device(), ids=lambda t: t[0].name)
 def test_known(t):
     test, outcome, ok = t
     assert has(test, allowed(test), outcome) == ok

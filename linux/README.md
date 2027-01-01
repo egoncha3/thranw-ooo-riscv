@@ -86,6 +86,15 @@ HARTS=2 linux/ubuntu.sh           # build/linux/ubuntu/image_smp2.hex
 - `smptest.c` tests what two processors can get wrong: atomics and a lock, message passing and fences, futexes, processes with shared memory and copy on write, threads that
   move all the time, `mprotect` and `mmap` under another processor's feet (TLB shootdown), code written on one and run on the other, signals. Lines with `#` depend on timing,
   the others must be `smptest.expected`. With one processor the output is the same.
+- `smptest` 9 turns the second processor off and on (as root; `CONFIG_HOTPLUG_CPU`), and runs new code from files on both, in pages that had other code before. QEMU has no I$ that could be
+  out of date, so there it only shows that off and on works; the I$ is tried once two cores run in RTL.
+- **`kernel-smp.patch`** is for `HARTS=2` only: it goes into a copy of the sources (`src/linux_smp`, `kernel-src.sh`). `SMP_PATCH=0 HARTS=2 linux/build.sh`: without it. The kernel for one differs from
+  the one before only in its build time and build ID. It changes three things:
+  1. No count of device writes in every lock (`MMIOWB`); the fence at the unlock names O instead.
+  2. With one processor online, a FENCE.I for the others is skipped.
+  3. A processor that comes up does a FENCE.I after it is marked online (`smp_callin()`). Linux 6.6 does only the SFENCE.VMA there, and tells only processors that are online, with or without 2.
+     OpenSBI does a FENCE.I when a hart starts (`_reset_regs` in `fw_base.S`), but that is before it is marked online, and no specification promises it. The full fences before the FENCE.I in `smp_callin()` and before
+     the count in `flush_icache_all()` make sure that one of the two notices the other.
 - The SMP kernel with one hart also runs on our in-order core, `smptest` included.
 - **What the SMP kernel costs when there is only one processor** (in-order core, one run each, from the first process to power-off; both kernels are otherwise configured the same):
 
@@ -101,7 +110,7 @@ HARTS=2 linux/ubuntu.sh           # build/linux/ubuntu/image_smp2.hex
   |---|---:|---:|---:|---:|
   | Kernel for one | 155.8 | | 117.4 | |
   | SMP kernel | 175.1 | +12% | 133.9 | +14% |
-  | SMP kernel with `kernel-smp.patch` | 166.3 | +7% | 128.0 | +9% |
+  | SMP kernel with `kernel-smp.patch` (its first version: without 3. and without `HOTPLUG_CPU`) | 166.3 | +7% | 128.0 | +9% |
 
   The kernel for one happened to spend about 3 million more on random numbers at boot; without those the patched kernel costs +9% and +12%, the unpatched one +15% and +18%.
   User programs cost the same. Extra cycles by cause, in-order / out-of-order:

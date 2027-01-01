@@ -19,11 +19,13 @@ x=riscv64-linux-gnu-
 [ -e "$out/initrd.cpio" ] || "$here/build.sh"                    # (sources, BusyBox)
 
 # --- kernel
-k="make -s -C $out/src/linux ARCH=riscv CROSS_COMPILE=$x O=$out/kb_board$s"
+. "$here/kernel-src.sh"
+k="make -s -C $ksrc ARCH=riscv CROSS_COMPILE=$x O=$out/kb_board$s"
 mkdir -p "$out/kb_board$s"
-if [ ! -e "$out/kb_board$s/.config" ] || [ "$here/kernel-board.config" -nt "$out/kb_board$s/.config" ]; then
+if [ ! -e "$out/kb_board$s/.config" ] || [ "$here/kernel-board.config" -nt "$out/kb_board$s/.config" ] ||
+   { [ -n "$s" ] && [ "$here/kernel-smp.config" -nt "$out/kb_board$s/.config" ]; }; then
     $k tinyconfig
-    (cd "$out/src/linux" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb_board$s" "$out/kb_board$s/.config" \
+    (cd "$ksrc" && ./scripts/kconfig/merge_config.sh -m -O "$out/kb_board$s" "$out/kb_board$s/.config" \
         "$here/kernel.config" "$here/kernel-ubuntu.config" "$here/kernel-board.config" ${s:+"$here/kernel-smp.config"} > /dev/null)
     $k olddefconfig
 fi

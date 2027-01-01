@@ -4,6 +4,9 @@ State as of 25 December 2026, moved from a Claude chat to Claude Code. The READM
 says what the design is; this file has what it doesn't: setup, where things
 stand, lessons, and what comes next.
 
+**Two cores, everything but the RTL:** `docs/two-cores-tests.md` (litmus tests, commit check for two harts; `tests/smp`, 127 tests, 4 to 5 min, part of the in-order `make`)
+and `linux/README.md`, "Two processors" (`HARTS=2`).
+
 ## Setup
 
 Needs Linux, macOS or WSL2 on Windows. On an empty Ubuntu machine, `scripts/setup_ubuntu.sh`

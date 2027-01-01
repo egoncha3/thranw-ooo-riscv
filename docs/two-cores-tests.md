@@ -19,6 +19,9 @@ hart is enough, on our in-order core. The design of the two cores themselves: `d
 `allowed(test)` builds the global memory order of a small program in every way that the 13 rules of preserved program order leave open, byte by byte,
 so mixed sizes need nothing special. `HartView` applies the same rules to an execution of any length whose stores are known in their order (3). Checked:
 - 74 small tests with the verdict worked out by hand from the manual (`known()`), among them one for nearly every rule: SB+rfi, PPOCA, PPOAA, RSW, LB+addr-po ...
+- **Devices:** 14 tests (`--set device`) with a device register, CLINT's `mtimecmp` of hart 0, beside memory: what a fence with I or O promises. `DEVlock+orw.w+w.o` is the case that Linux's locks rely on
+  (`linux/kernel-smp.patch`): a device write under a lock comes before that of the lock's next owner, **so a device write must have arrived before a store behind `fence o,w` becomes visible**.
+  Without the O the model allows the wrong order; the test bench must then not fail. Dependencies and .aq/.rl are taken not to order devices, which may be too mild. QEMU shows no relaxed outcome here.
 - Both versions give the same outcomes for 2,000 random programs (three memory instructions per hart) and a third of the classic ones.
 - Each rule left out in turn: the known tests notice 14 of 15. The other, LR before SC (rule 8), follows from rule 1, as both go to the same bytes.
 
@@ -76,10 +79,11 @@ A store in `order` is matched with the hart's oldest open store to the same byte
 as places) is the oldest that still counts. If that leaves several translations, the log decides: did the instruction trap, and why; where did it store; are its bytes there; can the loaded value come from there.
 So an old translation after an SFENCE.VMA that followed the other hart's message is found, and one before it is accepted. Mild: the PTEs of one walk, and of two accesses after each other, are judged separately.
 
-**Not checked, or only believed:** values from devices, CLINT included; DMA writes need an entry of their own in `order`; CSRs and an SC's result carry no dependency, which is a little too mild.
+**Not checked, or only believed:** values from devices, CLINT included (`litmus.py --set device` looks at their order); DMA writes need an entry of their own in `order`; CSRs and an SC's result carry no dependency, which is a little too mild.
 
-**Tried on** `model2.py`: each hart is the ISS with a store queue that empties out of order and loads that wait until their value is needed, which gives all four reorderings. 16 injected bugs (a fence that
-doesn't wait, two loads of one address swapped, SC succeeds wrongly, a lost invalidation, a torn doubleword ...): the commit check finds all 16, the litmus outcomes alone most of them.
+**Tried on** `model2.py`: each hart is the ISS with a store queue that empties out of order and loads that wait until their value is needed, which gives all four reorderings. 17 injected bugs (a fence that
+doesn't wait, two loads of one address swapped, SC succeeds wrongly, a lost invalidation, a torn doubleword ...): the commit check finds 16, the litmus outcomes alone most of them, and the 17th (a fence
+that doesn't wait for device writes), which the commit check can't see.
 `stress2.py` makes programs for it alone: all sizes, LR/SC, fences, dependencies, FENCE.I, whole lines, on 2 to 6 lines. 3,000 programs (11 million instructions) passed, and each bug shows within 60.
 With `--paged` both harts run in S mode on the same page tables and change them all the time (150 programs, 1.5 million instructions, 59,000 translations that had a choice).
 Speed: 80,000 instructions per second, half of it the ISS itself.

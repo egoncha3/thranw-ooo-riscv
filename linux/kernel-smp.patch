@@ -1,4 +1,4 @@
-Linux 6.6 (GPL-2.0), two things that make the SMP kernel cheaper (linux/README.md). The kernel for one processor is the same with and without.
+Linux 6.6 (GPL-2.0), for HARTS=2 (kernel-src.sh): makes the SMP kernel cheaper (linux/README.md), and a CPU that comes up flushes its I$.
 
 --- a/arch/riscv/Kconfig
 +++ b/arch/riscv/Kconfig
@@ -10,13 +10,40 @@ Linux 6.6 (GPL-2.0), two things that make the SMP kernel cheaper (linux/README.m
  	select ARCH_HAS_NON_OVERLAPPING_ADDRESS_SPACE
  	select ARCH_HAS_PMEM_API
  	select ARCH_HAS_PTE_SPECIAL
+--- a/arch/riscv/kernel/smpboot.c
++++ b/arch/riscv/kernel/smpboot.c
+@@ -25,6 +25,7 @@
+ #include <linux/of.h>
+ #include <linux/sched/task_stack.h>
+ #include <linux/sched/mm.h>
++#include <asm/cacheflush.h>
+ #include <asm/cpu_ops.h>
+ #include <asm/cpufeature.h>
+ #include <asm/irq.h>
+@@ -258,6 +259,12 @@
+ 	 * a local TLB flush right now just in case.
+ 	 */
+ 	local_flush_tlb_all();
++	/*
++	 * The same for FENCE.I. Either flush_icache_all() on another CPU sees this
++	 * one online and tells it, or this one sees the code that the other wrote.
++	 */
++	smp_mb();
++	local_flush_icache_all();
+ 	complete(&cpu_running);
+ 	/*
+ 	 * Disable preemption before enabling interrupts, so we don't try to
 --- a/arch/riscv/mm/cacheflush.c
 +++ b/arch/riscv/mm/cacheflush.c
-@@ -19,6 +19,10 @@
+@@ -19,6 +19,14 @@
  {
  	local_flush_icache_all();
  
-+	/* (nobody else to tell: save the call to the firmware) */
++	/*
++	 * Nobody else to tell: save the call to the firmware. A CPU that comes up
++	 * later flushes its I$ itself after it is online, in smp_callin().
++	 */
++	smp_mb();
 +	if (num_online_cpus() < 2)
 +		return;
 +

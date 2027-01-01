@@ -32,8 +32,12 @@ BUGS = {
     "lost_store": "a store never reaches memory",
     "tlb_kept": "SFENCE.VMA leaves old translations in the TLB",
     "sfence_early": "SFENCE.VMA doesn't wait for earlier stores",
+    "fence_o": "a fence doesn't wait for device writes that are still on their way",
     "load_passes_branch_store": "a store becomes visible before an earlier load that a branch depends on has its value",
 }
+
+
+MTIMECMP = 0x0200_4000
 
 
 class Hart(RV64):
@@ -48,6 +52,7 @@ class Hart(RV64):
         self.defer = None
         self.what = "data"
         self.tlb: dict[int, int] = {}                # address of a PTE -> its value when it was last read
+        self.posted: list[int] = []                  # device writes on their way
         self.old = None                              # (an address and its value some time ago)
 
     def csr_read(self, a):
@@ -97,6 +102,12 @@ class Hart(RV64):
         while self.queue and (before is None or self.queue[0][3] < before):
             self.drain()
 
+    def arrive(self):
+        """Device writes get there"""
+        for v in self.posted:
+            self.m.mtimecmp = v
+        self.posted = []
+
     def overlaps(self, addr, size):
         return any(e[0] < addr + size and addr < e[0] + e[1] for e in self.queue)
 
@@ -136,6 +147,9 @@ class Hart(RV64):
             if addr not in self.tlb or self.m.rng.random() < 0.2:
                 self.tlb[addr] = super().pload(addr, size)
             return self.tlb[addr]
+        if addr == MTIMECMP:
+            self.arrive()
+            return self.m.mtimecmp >> 8 * (addr & 7) & (1 << 8 * size) - 1
         if self.what != "data" or not self._is_cacheable(addr):
             return super().pload(addr, size)
         if not (self.m.bug("loads_swap") and self.op == LOAD):
@@ -158,6 +172,9 @@ class Hart(RV64):
 
     def pstore(self, addr, size, value):
         value &= (1 << 8 * size) - 1
+        if addr == MTIMECMP and size == 8:                       # a register that both harts can see; the write takes its time
+            self.posted.append(value)
+            return super().pstore(addr, size, value)
         if not self._is_cacheable(addr):
             self.resolve_all()
             self.drain_all()
@@ -194,7 +211,11 @@ class Hart(RV64):
                 self.resolve_all()
                 self.drain_all()
             else:
+                if inst >> 26 & 1 and not bug("fence_o"):        # predecessor O
+                    self.arrive()
                 tso, pred, succ = inst >> 28 == 8, inst >> 24 & 3, inst >> 20 & 3
+                if inst >> 22 & 3 and pred & 1 and not bug("fence_wr"):      # successor I or O: device accesses don't wait in a queue
+                    self.drain_all()
                 if pred & 2 and not bug("fence_r"):
                     self.resolve_all()
                 if pred & 1 and succ & 2 and not tso and not bug("fence_wr"):
@@ -223,6 +244,7 @@ class Machine:
         assert not unknown, unknown
         self.rng, self.lazy, self.p_drain, self.bugs, self.ram_bytes = random.Random(seed), lazy, drain, frozenset(bugs), ram_bytes
         self.order: list[list[int]] = []
+        self.mtimecmp = 0
         self.harts = [Hart(self, n, image) for n in range(harts)]
         for h in self.harts:
             h.ram = self.harts[0].ram
@@ -244,6 +266,8 @@ class Machine:
             g = rng.choice(harts)
             if g.queue and rng.random() < 3 * self.p_drain:
                 g.drain()
+            if g.posted and rng.random() < 0.1:
+                g.arrive()
             if g.waiting and rng.random() < 0.06:
                 g.resolve(rng.choice(list(g.waiting)))
             if h.tohost:
@@ -252,6 +276,7 @@ class Machine:
         for h in harts:
             h.resolve_all()
             h.drain_all()
+            h.arrive()
         return {"harts": [{"commits": h.commits, "traps": [[c, pc, 0] for pc, c, _ in h.traps]} for h in harts], "order": self.order, "tohost": tohost, "drained": True}
 
 

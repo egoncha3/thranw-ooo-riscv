@@ -137,6 +137,31 @@ def known() -> list[tuple[Test, dict, bool]]:
     return out
 
 
+def device() -> list[tuple[Test, dict, bool]]:
+    """A device register (location 2) and memory: a fence has to name "i" and "o". The first ones are what Linux relies on: a device write under
+    a lock comes before that of the lock's next owner (linux/kernel-smp.patch), a message about a device write, a doorbell."""
+    f = lambda p, s: [Op("F", pred=p, succ=s)]                                                                # noqa: E731
+    dw = lambda v=1: w(Z, v, dev=True)                                                                        # noqa: E731
+    dr = lambda reg: r(Z, reg, dev=True)                                                                      # noqa: E731
+    take = Op("A", Y, val=2, reg=0)
+    lock, msg, bell, sb = {(1, 0): 1, "m2": 1}, {(1, 0): 1, (1, 1): 0}, {(1, 0): 1, (1, 1): 0}, {(0, 0): 0, (1, 0): 0}
+    return [(Test(name, threads, 3), bad, ok) for name, threads, bad, ok in (
+        ("DEVlock+orw.w+w.o", [[dw(), *f("orw", "w"), w(Y)], [take, *f("w", "o"), dw(2)]], lock, False),
+        ("DEVlock+o.w+w.o", [[dw(), *f("o", "w"), w(Y)], [take, *f("w", "o"), dw(2)]], lock, False),
+        ("DEVlock+rw.w+w.o", [[dw(), *f("rw", "w"), w(Y)], [take, *f("w", "o"), dw(2)]], lock, True),
+        ("DEVlock+orw.w+po", [[dw(), *f("orw", "w"), w(Y)], [take, dw(2)]], lock, True),
+        ("DEVmsg+o.w+r.i", [[dw(), *f("o", "w"), w(Y)], [r(Y, 0), *f("r", "i"), dr(1)]], msg, False),
+        ("DEVmsg+orw.w+r.ir", [[dw(), *f("orw", "w"), w(Y)], [r(Y, 0), *f("r", "ir"), dr(1)]], msg, False),
+        ("DEVmsg+rw.w+r.i", [[dw(), *f("rw", "w"), w(Y)], [r(Y, 0), *f("r", "i"), dr(1)]], msg, True),
+        ("DEVmsg+po+r.i", [[dw(), w(Y)], [r(Y, 0), *f("r", "i"), dr(1)]], msg, True),
+        ("DEVbell+w.o+i.r", [[w(X), *f("w", "o"), dw()], [dr(0), *f("i", "r"), r(X, 1)]], bell, False),
+        ("DEVbell+po+i.r", [[w(X), dw()], [dr(0), *f("i", "r"), r(X, 1)]], bell, True),
+        ("DEVbell+w.o+po", [[w(X), *f("w", "o"), dw()], [dr(0), r(X, 1)]], bell, True),
+        ("DEVsb+o.r+w.i", [[dw(), *f("o", "r"), r(Y, 0)], [w(Y), *f("w", "i"), dr(0)]], sb, False),
+        ("DEVsb+iorw.iorw", [[dw(), *f("iorw", "iorw"), r(Y, 0)], [w(Y), *f("iorw", "iorw"), dr(0)]], sb, False),
+        ("DEVsb+po+w.i", [[dw(), r(Y, 0)], [w(Y), *f("w", "i"), dr(0)]], sb, True))]
+
+
 def named() -> list[Test]:
     return [t for t, _, _ in known()]
 

@@ -35,18 +35,18 @@ def run(tests, seed, tmp_path, bugs=()):
     return wrong, judged
 
 
-@pytest.mark.parametrize("which", ["named", "classic", "rand"])
+@pytest.mark.parametrize("which", ["named", "classic", "rand", "device"])
 def test_litmus(which, tmp_path):
     tests = litmus.select(which, rand=60, seed=1)
-    tests = tests[::len(tests) // 60]
+    tests = tests[::max(1, len(tests) // 60)]
     wrong, judged = run(tests, 1, tmp_path)
     assert wrong is None, wrong
     assert not judged["bad"], judged["bad"]
     print(which, {k: v for k, v in judged.items() if k not in ("bad", "relaxed_tests")})
-    assert judged["relaxed"] >= 5, "hardly any relaxed outcome: the tests don't get near the interesting cases"
+    assert judged["relaxed"] >= (1 if which == "device" else 5), "hardly any relaxed outcome: the tests don't get near the interesting cases"
 
 
-@pytest.mark.parametrize("bug", [b for b in model2.BUGS if b not in ("tlb_kept", "sfence_early")])
+@pytest.mark.parametrize("bug", [b for b in model2.BUGS if b not in ("tlb_kept", "sfence_early", "fence_o")])
 def test_finds(bug, tmp_path):
     """The commit check notices every kind of mistake."""
     for seed in range(1, 6):
@@ -58,13 +58,19 @@ def test_finds(bug, tmp_path):
     pytest.fail(f"not noticed: {model2.BUGS[bug]}")
 
 
+def test_finds_fence_o(tmp_path):
+    """The commit check believes devices: this one shows in the outcomes only."""
+    _, judged = run(litmus.select("device"), 1, tmp_path, ["fence_o"])
+    assert any("DEVlock+orw.w" in b for b in judged["bad"]) and any("DEVmsg+o.w" in b for b in judged["bad"]), judged["bad"]
+
+
 def test_stress():
     for seed in range(100):
         _, wrong, _ = stress2.one(seed)
         assert not wrong, f"seed {seed}: {wrong}"
 
 
-@pytest.mark.parametrize("bug", list(model2.BUGS))
+@pytest.mark.parametrize("bug", [b for b in model2.BUGS if b != "fence_o"])
 def test_stress_finds(bug):
     kind = stress2.paged if bug in ("tlb_kept", "sfence_early") else None
     assert any(stress2.one(seed, (bug,), kind)[1] for seed in range(60)), model2.BUGS[bug]

@@ -3,7 +3,7 @@
     python3 tests/smp/litmus.py --on model                        the software model of two harts (model2.py), commits checked too
     python3 tests/smp/litmus.py --on qemu --iterations 20000      QEMU with two threads
     python3 tests/smp/litmus.py --on "build/two/Vrv64_soc +max=1000000000"     a simulator: gets +hex=FILE, +log=FILE as tests/stress has them
-      --set classic,named,rand    --only MP+    --rand 300 (how many random ones)   --seed 1   --iterations 200
+      --set classic,named,device,rand    --only MP+    --rand 300 (how many random ones)   --seed 1   --iterations 200
       --list: prints the outcomes of every test      --must: fails if no relaxed outcome was seen at all
 
 A forbidden outcome is a failure (exit code 1). Allowed outcomes that no order of whole instructions could give ("relaxed") are
@@ -115,8 +115,8 @@ def program(tests: list[Test], iterations: int, seed: int) -> str:
         for h in (0, 1):
             out += [".balign 32", f"t{n}_{h}:", code(t.threads[h])]
         regs = [sum(o.reg >= 0 for o in ops) for ops in t.threads]
-        table.append(f"    .dword t{n}_0, t{n}_1, {regs[0]}, {regs[1]}, {iterations}, {t.locs}, {0x4C540000 + n:#x}")
-    return "\n".join(out + table + ["    .dword 0, 0, 0, 0, 0, 0, 0", ""])
+        table.append(f"    .dword t{n}_0, t{n}_1, {regs[0]}, {regs[1]}, {iterations}, {t.locs}, {0x4C540000 + n:#x}, {int(any(o.dev for ops in t.threads for o in ops))}")
+    return "\n".join(out + table + ["    .dword 0, 0, 0, 0, 0, 0, 0, 0", ""])
 
 
 def build(tests, iterations, seed, work: Path, qemu=False) -> tuple[Path, Path, bytes]:
@@ -151,7 +151,7 @@ def parse(words: list[int], tests: list[Test]) -> list[Counter]:
 
 def sequential(test: Test) -> set:
     """Outcomes of whole instructions one after the other (sequential consistency): everything a full fence apart."""
-    full = Op("F", pred="rw", succ="rw")
+    full = Op("F", pred="iorw", succ="iorw")
     return allowed(Test(test.name, [[x for o in ops for x in (o, full)] for ops in test.threads], test.locs))
 
 
@@ -205,14 +205,14 @@ def on_simulator(cmd: str, hex_file: Path, work: Path) -> list[int]:
 def select(sets: str, only: str = "", rand: int = 200, seed: int = 0) -> list[Test]:
     out = []
     for s in sets.split(","):
-        out += {"classic": lt.classic, "named": lt.named, "rand": lambda: [lt.rand(seed * 100000 + i) for i in range(rand)]}[s]()
+        out += {"classic": lt.classic, "named": lt.named, "device": lambda: [t for t, _, _ in lt.device()], "rand": lambda: [lt.rand(seed * 100000 + i) for i in range(rand)]}[s]()
     return [t for t in out if re.search(only, t.name)]
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--on", default="model")
-    p.add_argument("--set", default="classic,named,rand")
+    p.add_argument("--set", default="classic,named,device,rand")
     p.add_argument("--only", default="")
     p.add_argument("--rand", type=int, default=300)
     p.add_argument("--seed", type=int, default=0)
