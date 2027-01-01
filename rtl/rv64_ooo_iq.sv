@@ -281,6 +281,8 @@ module rv64_ooo_iq #(
   end
 
   logic [NP-1:0]              pk_v, pk_ok;
+  logic [NP-1:0]              i_go;                        // issues, unless it is squashed just now: enough for what is kept
+  logic                       sa_go;                       // here, as the squash clears the entry itself
   logic [NP-1:0][ENTRIES-1:0] pk;                          // one-hot, or nothing
   assign al        = (W == 3) ? a3 : a2;                   // the youngest that still gets a port: port 0, if that is free
   assign pk_v[3:0] = {sdt != '0, (may != '0) && mem_ok, alu != '0, (own != '0) || (al != '0)};
@@ -323,7 +325,8 @@ module rv64_ooo_iq #(
     assign i_s2_ld[p] = !q_r2;
     // cancelled if it counted on a load that missed, or squashed
     assign pk_ok[p]   = ((q_r1 || p == 3) && (q_r2 || (p == 2 && q_st)) && (q_r3 || p != 0)) || ld_hit;
-    assign i_valid[p] = pk_v[p] && pk_ok[p] && !flush && !(kill && q_young);
+    assign i_go[p]    = pk_v[p] && pk_ok[p];
+    assign i_valid[p] = i_go[p] && !flush && !(kill && q_young);
   end
 
   // The store-address port
@@ -337,7 +340,8 @@ module rv64_ooo_iq #(
     end
   end
   assign sa_s1_ld = ((ao & r1e) == '0);
-  assign sa_valid = (sma != '0) && (!sa_s1_ld || ld_hit) && !flush && !(kill && (ao & young) != '0);
+  assign sa_go    = (sma != '0) && (!sa_s1_ld || ld_hit);
+  assign sa_valid = sa_go && !flush && !(kill && (ao & young) != '0);
 
   // Port 0's third operand, port 2's entry number
   always_comb begin
@@ -353,9 +357,9 @@ module rv64_ooo_iq #(
   assign i_s3_ld = ((pk[0] & r3e) == '0);
   // (even if it is squashed in this cycle: who waits for it is younger and is squashed, too, and nothing dispatches
   // in the cycle after. So no wakeup hangs on the late kill and flush)
-  assign i_wk[1:0] = {pk_v[1] && pk_ok[1] && (pk[1] & fast) != '0, pk_v[0] && pk_ok[0] && (pk[0] & fast) != '0};
+  assign i_wk[1:0] = {i_go[1] && (pk[1] & fast) != '0, i_go[0] && (pk[0] & fast) != '0};
   if (W == 3) begin : g_wk4
-    assign i_wk[2] = pk_v[4] && pk_ok[4] && (pk[4] & fast) != '0;
+    assign i_wk[2] = i_go[4] && (pk[4] & fast) != '0;
   end
 
   // ---------------------------------------------------------------- leave
@@ -380,11 +384,11 @@ module rv64_ooo_iq #(
     if (ag_done && st[ag_ix]) ad_n[ag_ix] = 1'b1;
     if (agl_q && st[agl_ix])  ad_n[agl_ix] = 1'b1;
     if (sa_done)              ad_n[sa_aix] = 1'b1;
-    if (i_valid[3])           dd_n = dd_n | pk[3];
+    if (i_go[3])              dd_n = dd_n | pk[3];
     gone = st & ad_n & dd_n;
-    if (i_valid[0]) gone = gone | pk[0];
-    if (i_valid[1]) gone = gone | pk[1];
-    if (i_valid[NP-1] && W == 3) gone = gone | pk[NP-1];
+    if (i_go[0]) gone = gone | pk[0];
+    if (i_go[1]) gone = gone | pk[1];
+    if (i_go[NP-1] && W == 3) gone = gone | pk[NP-1];
     if (ag_done && !st[ag_ix]) gone[ag_ix] = 1'b1;
     if (agl_q && !st[agl_ix])  gone[agl_ix] = 1'b1;
     if (lkd_q)                 gone[lkq_ix] = 1'b1;
@@ -511,7 +515,7 @@ module rv64_ooo_iq #(
       ad <= ad_n;
       dd <= dd_n;
       if (st_data)       hd        <= '0;
-      fl <= fl | (mo & {ENTRIES{i_valid[2]}}) | (ao & {ENTRIES{sa_valid}});
+      fl <= fl | (mo & {ENTRIES{i_go[2]}}) | (ao & {ENTRIES{sa_go}});
       if (sa_retry)      begin fl[sa_aix] <= 1'b0; ga[sa_aix] <= 1'b1; end
       if (agr_q)         begin fl[agl_ix] <= 1'b0; ho[agl_ix] <= 1'b1; end
       if (lkr_q)         begin fl[lkq_ix] <= 1'b0; hd[lkq_ix] <= !(st_data || std_q); end

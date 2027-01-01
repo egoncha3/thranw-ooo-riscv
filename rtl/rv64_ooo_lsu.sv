@@ -89,7 +89,7 @@ module rv64_ooo_lsu
 
   // Dispatch: stores entering this cycle
   input  logic [1:0]    sq_alloc,
-  input  logic [W-1:0]  d_fire,                  // anything entering, and where
+  input  logic [W-1:0]  d_free,                  // free places in the ROB from the tail on: what enters gets them
   input  logic [W-1:0][RW-1:0] d_rob,
   output logic [SW:0]   sq_tail,
   output logic [SW:0]   sq_free,
@@ -695,11 +695,11 @@ module rv64_ooo_lsu
     else if (sq_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;
   end
 
-  logic [SQ-1:0] sq_new;                         // entries being allocated: less than sq_alloc behind the tail
+  logic [SQ-1:0] sq_new;                         // free entries: stay without address and data until they are given away
   for (genvar g = 0; g < SQ; g++) begin : g_new
     logic [SW-1:0] behind;
     assign behind    = SW'(g) - sq_tail[SW-1:0];
-    assign sq_new[g] = {1'b0, behind} < (SW+1)'(sq_alloc);
+    assign sq_new[g] = {1'b0, behind} < sq_free;
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -913,7 +913,7 @@ module rv64_ooo_lsu
           lt_addr[i] <= m1_addr[31:3];
           lt_be[i]   <= m1_be;
         end
-      for (int k = 0; k < W; k++) if (d_fire[k]) lt_v[d_rob[k]] <= 1'b0;
+      for (int k = 0; k < W; k++) if (d_free[k]) lt_v[d_rob[k]] <= 1'b0;
     end
   end
 

@@ -600,6 +600,8 @@ module rv64_ooo_core
     .rs1_p    (d_s1),
     .rs2_p    (d_s2),
     .rs3_p    (d_s3),
+    .rs1_m    (d_m1),
+    .rs2_m    (d_m2),
     .rd_p     (d_new),
     .old_p    (d_old),
     .src_dep  (dep),
@@ -618,6 +620,7 @@ module rv64_ooo_core
   // Ready table. A wakeup reaches it one cycle later, so dispatch looks at the tags of this
   // cycle and the last one, too. (No register is handed out again that soon.)
   logic [NA+ROB-1:0]          prdy;
+  logic [W-1:0][PW-1:0] d_m1, d_m2;              // where d_r1, d_b1 .. are looked up: not this group's own results
   logic [NWK-1:0]       wk_v, wq_v;
   logic [NWK-1:0][PW-1:0]  wk_tag, wq_tag;
   logic [W-1:0]         d_r1, d_r2, d_r3;
@@ -636,26 +639,26 @@ module rv64_ooo_core
     logic [2:0]     dp;
     assign dp = dep[g];
     for (genvar w = 0; w < NWK; w++) begin : g_w
-      assign m1[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_s1[g]) || (wq_v[w] && wq_tag[w] == d_s1[g]);
-      assign m2[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_s2[g]) || (wq_v[w] && wq_tag[w] == d_s2[g]);
+      assign m1[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_m1[g]) || (wq_v[w] && wq_tag[w] == d_m1[g]);
+      assign m2[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_m2[g]) || (wq_v[w] && wq_tag[w] == d_m2[g]);
       assign m3[w] = (w < NWK - 1 && wk_v[w] && wk_tag[w] == d_s3[g]) || (wq_v[w] && wq_tag[w] == d_s3[g]);
     end
     // a source may be an earlier slot's result, just allocated
-    assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) && !dp[0];
-    assign d_r2[g] = (prdy[d_s2[g]] || m2 != '0) && !dp[1];
+    assign d_r1[g] = (prdy[d_m1[g]] || m1 != '0) && !dp[0];
+    assign d_r2[g] = (prdy[d_m2[g]] || m2 != '0) && !dp[1];
     assign d_r3[g] = (prdy[d_s3[g]] || m3 != '0) && !dp[2];
     always_comb begin
-      d_b1[g] = 5'(lvt[d_s1[g]]);
-      d_b2[g] = 5'(lvt[d_s2[g]]);
+      d_b1[g] = 5'(lvt[d_m1[g]]);
+      d_b2[g] = 5'(lvt[d_m2[g]]);
       d_b3[g] = 5'(lvt[d_s3[g]]);
       for (int w = 0; w < NWK; w++) begin
-        if (wq_v[w] && wq_tag[w] == d_s1[g]) d_b1[g] = {1'b0, WF[w], WB[3*w +: 3]};
-        if (wq_v[w] && wq_tag[w] == d_s2[g]) d_b2[g] = {1'b0, WF[w], WB[3*w +: 3]};
+        if (wq_v[w] && wq_tag[w] == d_m1[g]) d_b1[g] = {1'b0, WF[w], WB[3*w +: 3]};
+        if (wq_v[w] && wq_tag[w] == d_m2[g]) d_b2[g] = {1'b0, WF[w], WB[3*w +: 3]};
         if (wq_v[w] && wq_tag[w] == d_s3[g]) d_b3[g] = {1'b0, WF[w], WB[3*w +: 3]};
       end
       for (int w = 0; w < NWK - 1; w++) begin
-        if (wk_v[w] && wk_tag[w] == d_s1[g]) d_b1[g] = {WF[w], !WF[w], WB[3*w +: 3]};
-        if (wk_v[w] && wk_tag[w] == d_s2[g]) d_b2[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (wk_v[w] && wk_tag[w] == d_m1[g]) d_b1[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (wk_v[w] && wk_tag[w] == d_m2[g]) d_b2[g] = {WF[w], !WF[w], WB[3*w +: 3]};
         if (wk_v[w] && wk_tag[w] == d_s3[g]) d_b3[g] = {WF[w], !WF[w], WB[3*w +: 3]};
       end
     end
@@ -667,7 +670,7 @@ module rv64_ooo_core
       wq_v   <= wk_v;
       wq_tag <= wk_tag;
       for (int w = 0; w < NWK; w++) if (wq_v[w]) prdy[wq_tag[w]] <= 1'b1;
-      for (int s = 0; s < W; s++)   if (fire[s] && d_rdwe[s]) prdy[d_new[s]] <= 1'b0;
+      for (int s = 0; s < W; s++)   if (rob_ok[s] && d_rdwe[s]) prdy[d_new[s]] <= 1'b0;   // (free, if it doesn't go)
     end
   end
 
@@ -834,7 +837,7 @@ module rv64_ooo_core
       for (int p = 0; p < 2; p++) if (vs_done[p]) rb_done[vs_rob[p]] <= 1'b1;
       if (sd_done)                    rb_done[sd_rob]  <= 1'b1;
       for (int s = 0; s < W; s++) begin
-        if (fire[s]) begin
+        if (rob_ok[s]) begin                     // (a free place may take anything)
           rb_done[d_rob[s]] <= 1'b0;
           rb_rp[d_rob[s]]   <= 1'b0;
           rb_we[d_rob[s]]   <= d_rdwe[s];
@@ -1388,7 +1391,7 @@ module rv64_ooo_core
     .tlb_flush_pg (tlb_flush_pg),
     .tlb_flush_vpn (tlb_flush_vpn),
     .sq_alloc     (ones(fire & d_st)),
-    .d_fire       (fire),
+    .d_free       (rob_ok),
     .d_rob        (d_rob),
     .sq_tail      (sq_tail),
     .sq_free      (sq_free),

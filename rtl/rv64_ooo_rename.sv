@@ -43,6 +43,8 @@ module rv64_ooo_rename #(
   output logic [W-1:0][PW-1:0] rs1_p,
   output logic [W-1:0][PW-1:0] rs2_p,
   output logic [W-1:0][PW-1:0] rs3_p,
+  output logic [W-1:0][PW-1:0] rs1_m,              // the same before this group's own results are looked at (src_dep):
+  output logic [W-1:0][PW-1:0] rs2_m,              // enough to look up whether it is ready
   output logic [W-1:0][PW-1:0] rd_p,                  // new register
   output logic [W-1:0][PW-1:0] old_p,                 // the one it replaces
   output logic [W-1:0][2:0]  src_dep,            // {rs3, rs2, rs1} is the result of an earlier slot
@@ -138,7 +140,8 @@ module rv64_ooo_rename #(
         if (rd_we[j] && rd[j] == o1) k1 = 1'b1;
         if (rd_we[j] && rd[j] == o2) k2 = 1'b1;
       end
-      rs1_p[i] = k1 ? w1 : m1;  rs2_p[i] = k2 ? w2 : m2;  rs3_p[i] = m3;  old_p[i] = md;
+      rs1_m[i] = k1 ? w1 : m1;  rs2_m[i] = k2 ? w2 : m2;
+      rs1_p[i] = rs1_m[i];      rs2_p[i] = rs2_m[i];      rs3_p[i] = m3;  old_p[i] = md;
       d1 = 1'b0;      d2 = 1'b0;      d3 = 1'b0;
       for (int j = 0; j < i; j++) begin
         if (rd_we[j] && rd[j] == a1) begin rs1_p[i] = got[j]; d1 = 1'b1; end

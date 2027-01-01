@@ -58,9 +58,9 @@ MUTATIONS = {
         "      lg  <= ln_go;\n",
         "      lg  <= 1'b0;\n"),
     "ooo_iq_dispatch_ready_for_new_load_wrong": (
-        'rv64_ooo_iq.sv',
-        "rq_g[i]  <= (d_r1[k] || dt1[k]) && (",
-        "rq_g[i]  <= ("),
+        "rv64_ooo_iq.sv",
+        "rq_g[i]   <= (d_r1[k] || de1[k]) ",
+        "rq_g[i]   <= 1'b1 "),
     "ooo_dispatched_load_passes_atomic": (
         'rv64_ooo_iq.sv',
         '(d_st[k] || (!at && (!d_wait[k] || !sta)))',
@@ -79,19 +79,19 @@ MUTATIONS = {
         'd_clr[k] = !any || (('),
     "ooo_operand_stays_in_bypass": (
         "rv64_ooo_iq.sv",
-        "b1_n[g] = {1'b0, b1[g][4], b1[g][2:0]};",
-        "b1_n[g] = b1[g];"),
+        "b1_n[g] = {1'b0, b1e[g][4], b1e[g][2:0]};",
+        "b1_n[g] = b1e[g];"),
     "ooo_load_hit_read_from_bank_too_early": (
         "rv64_ooo_iq.sv",
-        "if (l2[g] && ld_hit) b2_n[g] = {2'b10, LB};",
-        "if (l2[g] && ld_hit) b2_n[g] = {2'b01, LB};"),
+        "assign b2e[g]   = (p2[g] && lh) ? {2'b10, LB}",
+        "assign b2e[g]   = (p2[g] && lh) ? {2'b01, LB}"),
     "ooo_dispatch_misses_last_cycles_bank": (
         "rv64_ooo_core.sv",
-        "        if (wq_v[w] && wq_tag[w] == d_s1[g]) d_b1[g] = {1'b0, WF[w], WB[3*w +: 3]};\n",
+        "        if (wq_v[w] && wq_tag[w] == d_m1[g]) d_b1[g] = {1'b0, WF[w], WB[3*w +: 3]};\n",
         ""),
     "ooo_dispatch_misses_this_cycles_bank": (
         "rv64_ooo_core.sv",
-        "        if (wk_v[w] && wk_tag[w] == d_s2[g]) d_b2[g] = {WF[w], !WF[w], WB[3*w +: 3]};\n",
+        "        if (wk_v[w] && wk_tag[w] == d_m2[g]) d_b2[g] = {WF[w], !WF[w], WB[3*w +: 3]};\n",
         ""),
     "ooo_late_load_read_from_bypass": (
         'rv64_ooo_core.sv',
@@ -169,9 +169,9 @@ MUTATIONS = {
         "assign pg_sel[TE]           = !itrans && pc[63:32] == 32'b0 &&",
         "assign pg_sel[TE]           = !itrans &&"),
     "ooo_mul_takes_load_too_early": (
-        'rv64_ooo_iq.sv',
-        ' & (r3 | w3 | t3) & ~(kmul & (t1 | t2));',
-        ' & (r3 | w3 | t3);'),
+        "rv64_ooo_iq.sv",
+        "rq_g   <= (r1e | w1 |      (t1 & ~kmul))",
+        "rq_g   <= (r1e | w1 |      t1)"),
     "ooo_mispredict_leaves_ex": (
         "rv64_ooo_core.sv",
         "assign x0_live   = x0_v && !flush && !(kill && x0_age > kill_age);",
@@ -194,36 +194,36 @@ MUTATIONS = {
         "older[g] & ~fr[0];"),
     "ooo_iq_load_in_lookup_forgotten": (
         "rv64_ooo_iq.sv",
-        'assign h1[g]    = l1[g] && ln_hold;',
-        "assign h1[g]    = 1'b0;"),
+        "assign l1  = lg ? l1_g : (p1 & {ENTRIES{lo}});",
+        "assign l1  = lg ? l1_g : '0;"),
     "ooo_iq_load_left_lookup": (
         "rv64_ooo_iq.sv",
-        'assign h2[g]    = l2[g] && ln_hold;',
-        'assign h2[g]    = l2[g];'),
+        "assign l2  = lg ? l2_g : (p2 & {ENTRIES{lo}});",
+        "assign l2  = lg ? l2_g : p2;"),
     "ooo_iq_dispatch_misses_load_entering_lookup": (
         "rv64_ooo_iq.sv",
         'l1_g[i] <= dt1[k];',
         "l1_g[i] <= 1'b0;"),
     "ooo_iq_dispatch_misses_load_staying_in_lookup": (
         "rv64_ooo_iq.sv",
-        'assign dh1[k] = ln_hold && ld_tag == d_s1[k];',
-        "assign dh1[k] = 1'b0;"),
+        "assign dl1[k] = (ld_tag == d_s1[k]) && d_s1[k] != '0;",
+        "assign dl1[k] = 1'b0;"),
     "ooo_iq_hit_doesnt_wake": (
         "rv64_ooo_iq.sv",
-        "assign w1[g]    = (m1 != '0) || (l1[g] && ld_hit);",
-        "assign w1[g]    = (m1 != '0);"),
+        "assign r1e = r1 | (p1 & {ENTRIES{lh}});",
+        "assign r1e = r1;"),
     "ooo_iq_wakes_without_result": (
         "rv64_ooo_iq.sv",
-        "pk_v[0] && pk_ok[0] && (pk[0] & fast) != '0};",
-        "pk_v[0] && pk_ok[0]};"),
+        "i_go[0] && (pk[0] & fast) != '0};",
+        "i_go[0]};"),
     "ooo_iq_mul_wait_ignored": (
         "rv64_ooo_iq.sv",
         "!(kmul[g] && p0_wait[1]) && ",
         ""),
     "ooo_dispatch_misses_last_wakeup": (
         "rv64_ooo_core.sv",
-        "assign m1[w] = (wk_v[w] && wk_tag[w] == d_s1[g]) || (wq_v[w] && wq_tag[w] == d_s1[g]);",
-        "assign m1[w] = (wk_v[w] && wk_tag[w] == d_s1[g]);"),
+        " || (wq_v[w] && wq_tag[w] == d_m1[g]);",
+        ";"),
     "ooo_store_address_missed_by_waiting_load": (
         "rv64_ooo_lsu.sv",
         "      else if (sq_wr[g]) sq_same[g] <= wr_same;\n",
@@ -271,13 +271,13 @@ MUTATIONS = {
         "if (rd_we[i] && rd[i] == AW'(of)) begin rd_n",
         "if (1'b0) begin rd_n"),
     "ooo_copy_source_rewritten_by_the_one_before": (
-        'rv64_ooo_rename.sv',
-        'rs1_p[i] = k1 ? w1 : m1;  ',
-        'rs1_p[i] = m1;  '),
+        "rv64_ooo_rename.sv",
+        "rs1_m[i] = k1 ? w1 : m1;  ",
+        "rs1_m[i] = m1;  "),
     "ooo_copy_source_rewritten_by_the_one_before_rs2": (
-        'rv64_ooo_rename.sv',
-        'rs2_p[i] = k2 ? w2 : m2;  ',
-        'rs2_p[i] = m2;  '),
+        "rv64_ooo_rename.sv",
+        "rs2_m[i] = k2 ? w2 : m2;",
+        "rs2_m[i] = m2;"),
     "ooo_copy_root_when_source_is_new": (
         'rv64_ooo_rename.sv',
         '((d1 || k1) ? a1',
@@ -442,9 +442,9 @@ MUTATIONS = {
         "assign fr[2][i] = !v[i] && nb[i][0] && !nb[i][2];",
     ),
     "ooo_dispatch_misses_wakeup": (
-        'rv64_ooo_core.sv',
-        "assign d_r1[g] = (prdy[d_s1[g]] || m1 != '0) &&",
-        'assign d_r1[g] = prdy[d_s1[g]] &&'),
+        "rv64_ooo_core.sv",
+        "assign d_r1[g] = (prdy[d_m1[g]] || m1 != '0) &&",
+        "assign d_r1[g] = prdy[d_m1[g]] &&"),
     "ooo_dispatch_slot1_dep_ready": (
         "rv64_ooo_core.sv",
         "m1 != '0) && !dp[0]",
@@ -456,14 +456,12 @@ MUTATIONS = {
         'prdy[d_new[s]] <= prdy[d_new[s]];'),
     "ooo_rob_overflows": (
         "rv64_ooo_core.sv",
-        "assign ok = (rob_free > (RW+1)'(g)) &&",
-        "assign ok = (rob_free > (RW+1)'(g) || g == 0) &&",
-    ),
+        "assign rob_ok[g] = rob_free > (RW+1)'(g);",
+        "assign rob_ok[g] = rob_free > (RW+1)'(g) || g == 0;"),
     "ooo_rob_overflows_slot1": (
         "rv64_ooo_core.sv",
-        "assign ok = (rob_free > (RW+1)'(g)) &&",
-        "assign ok = (rob_free > (RW+1)'(g > 1 ? 1 : g)) &&",
-    ),
+        "assign rob_ok[g] = rob_free > (RW+1)'(g);",
+        "assign rob_ok[g] = rob_free > (RW+1)'(g > 1 ? 1 : g);"),
     "ooo_sq_overflows": (
         "rv64_ooo_core.sv",
         "sq_free >= (SW+1)'(u_st[g])",
@@ -809,9 +807,9 @@ MUTATIONS = {
         "(!wt[g] || (todo & st & older[g]) == '0)",
         "1'b1"),
     "ooo_load_never_leaves_queue": (
-        'rv64_ooo_iq.sv',
-        "    if (lk_done)               gone[lk_ix] = 1'b1;\n",
-        ''),
+        "rv64_ooo_iq.sv",
+        "    if (lkd_q)                 gone[lkq_ix] = 1'b1;\n",
+        ""),
     "ooo_stport_viol_missed": (
         "rv64_ooo_lsu.sv",
         "vq_v    <= {b_go, a_go_st};",
@@ -1020,9 +1018,9 @@ MUTATIONS = {
         "if (sq_new[i]) sq_dv[i] <= 1'b0;",
     ),
     "ooo_miss_forgets_forwarded_bytes": (
-        'rv64_ooo_lsu.sv',
-        'q_data[i] <= merge(q_fill[i], q_data[i], q_mask[i]);',
-        'q_data[i] <= q_fill[i];'),
+        "rv64_ooo_lsu.sv",
+        "q_data[i] <= merge(q_fill[i], q_dat[i], q_mask[i]);",
+        "q_data[i] <= q_fill[i];"),
     "ooo_missed_load_survives_squash": (
         'rv64_ooo_lsu.sv',
         "if (q_young[i]) q_v[i] <= 1'b0;",
@@ -2319,17 +2317,17 @@ MUTATIONS = {
         "assign rd0 = (ra0 == 5'd0)"),
     # ------------------------------------------------ floating point, out-of-order core
     "ooo_fp_third_operand_not_waited": (
-        'rv64_ooo_iq.sv',
-        '& (r3 | w3 | h3) & ~(kmul',
-        '& ~(kmul'),
+        "rv64_ooo_iq.sv",
+        "& (r3e | w3 | l3);",
+        ";"),
     "ooo_fp_third_operand_miss_not_cancelled": (
         "rv64_ooo_iq.sv",
         "&& (q_r3 || p != 0)) || ld_hit;",
         ") || ld_hit;"),
     "ooo_fp_third_operand_misses_wakeup": (
         "rv64_ooo_iq.sv",
-        "r3 <= r3 | w3;",
-        "r3 <= r3;"),
+        "r3 <= r3e | w3;",
+        "r3 <= r3e;"),
     "ooo_fp_slot1_third_dep_ignored": (
         "rv64_ooo_rename.sv",
         "begin rs3_p[i] = got[j]; d3 = 1'b1; end",
@@ -3055,25 +3053,32 @@ MUTATIONS = {
         ".t_en  ({go, st_ack || look_hit, 1'b0}),"),
     "plru_points_to_used_half": (
         "rv64_plru.sv",
-        "if (t_en[t]) top[t_idx[t]] <= t_low[t];", "if (t_en[t]) top[t_idx[t]] <= !t_low[t];"),
+        "if (q_en[t]) top[q_idx[t]] <= t_low[t];",
+        "if (q_en[t]) top[q_idx[t]] <= !t_low[t];"),
     "plru_low_half_points_to_used_way": (
         "rv64_plru.sv",
-        "lo[t_idx[t]] <= t_w0[t];", "lo[t_idx[t]] <= !t_w0[t];"),
+        "lo[q_idx[t]] <= t_w0[t];",
+        "lo[q_idx[t]] <= !t_w0[t];"),
     "plru_high_half_points_to_used_way": (
         "rv64_plru.sv",
-        "hi[t_idx[t]] <= t_w2[t];", "hi[t_idx[t]] <= !t_w2[t];"),
+        "hi[q_idx[t]] <= t_w2[t];",
+        "hi[q_idx[t]] <= !t_w2[t];"),
     "plru8_low_quarter_points_to_used": (
         "rv64_plru.sv",
-        "lo[t_idx[t]] <= t_lo[t];", "lo[t_idx[t]] <= !t_lo[t];"),
+        "lo[q_idx[t]] <= t_lo[t];",
+        "lo[q_idx[t]] <= !t_lo[t];"),
     "plru8_high_quarter_points_to_used": (
         "rv64_plru.sv",
-        "hi[t_idx[t]] <= t_hi[t];", "hi[t_idx[t]] <= !t_hi[t];"),
+        "hi[q_idx[t]] <= t_hi[t];",
+        "hi[q_idx[t]] <= !t_hi[t];"),
     "plru8_way_points_to_used": (
         "rv64_plru.sv",
-        "t_idx[t]}] <= t_even[t];", "t_idx[t]}] <= !t_even[t];"),
+        "q_idx[t]}] <= t_even[t];",
+        "q_idx[t]}] <= !t_even[t];"),
     "plru8_quarters_share_a_bit": (
         "rv64_plru.sv",
-        "{!t_low[g], |t_way[g][7:6] || |t_way[g][3:2]};", "{!t_low[g], 1'b0};"),
+        "{!t_low[g], |q_way[g][7:6] || |q_way[g][3:2]};",
+        "{!t_low[g], 1'b0};"),
     "plru8_two_ways_swapped": (
         "rv64_plru.sv",
         "a &&  c && !e[3],  a && !c &&  e[2],", "a && !c &&  e[2],  a &&  c && !e[3],"),
@@ -3955,15 +3960,15 @@ MUTATIONS = {
     ),
     "ooo_iq_port4_wakeup_lost": (
         "rv64_ooo_iq.sv",
-        "assign i_wk[2] = pk_v[4] && pk_ok[4] && (pk[4] & fast) != '0;",
+        "assign i_wk[2] = i_go[4] && (pk[4] & fast) != '0;",
         "assign i_wk[2] = 1'b0;"),
     "ooo_iq_port4_wakes_when_cancelled": (
         "rv64_ooo_iq.sv",
-        "assign i_wk[2] = pk_v[4] && pk_ok[4] && ",
+        "assign i_wk[2] = i_go[4] && ",
         "assign i_wk[2] = pk_v[4] && "),
     "ooo_iq_port4_stays_in_queue": (
         "rv64_ooo_iq.sv",
-        "    if (i_valid[NP-1] && W == 3) gone = gone | pk[NP-1];\n",
+        "    if (i_go[NP-1] && W == 3) gone = gone | pk[NP-1];\n",
         "",
     ),
     "ooo_port4_never_done": (
@@ -4012,9 +4017,8 @@ MUTATIONS = {
     ),
     "ooo_store_flags_of_third_kept": (
         "rv64_ooo_lsu.sv",
-        "{1'b0, behind} < (SW+1)'(sq_alloc)",
-        "{1'b0, behind} < (SW+1)'(sq_alloc == 2'd3 ? 2'd2 : sq_alloc)",
-    ),
+        "assign sq_new[g] = {1'b0, behind} < sq_free;",
+        "assign sq_new[g] = {1'b0, behind} < (SW+1)'(2) && {1'b0, behind} < sq_free;"),
     "ooo_table_row_not_carried": (
         "rv64_ooo_table.sv",
         "+ (RW-BW)'(wa[BW-1:0] > BW'(k))",
@@ -4083,8 +4087,8 @@ MUTATIONS = {
     # ---- write registers, and what is decided before the flush is known
     "ooo_ex_misses_write_register": (
         "rv64_ooo_core.sv",
-        "op2 = op2 | (pr_wr[w] & {64{o2[2+w]}});",
-        "op2 = op2 | (w == 1 ? 64'b0 : pr_wr[w] & {64{o2[2+w]}});"),
+        "op2 = op2 | (ex_wr[w] & {64{o2[2+w]}});",
+        "op2 = op2 | (w == 1 ? 64'b0 : ex_wr[w] & {64{o2[2+w]}});"),
     "ooo_store_data_misses_write_register": (
         "rv64_ooo_lsu.sv",
         "sd_op = sd_op | (wr[w] & {64{sd_o[2+w]}});",
@@ -4095,8 +4099,8 @@ MUTATIONS = {
         "as_v2[g] = as_v2[g];"),
     "ooo_mul_takes_old_operand": (
         "rv64_ooo_core.sv",
-        "mx_a    <= i_b1[0][4] ? mx_fa : pr_rd[0];",
-        "mx_a    <= pr_rd[0];"),
+        "mx_sa   <= i_b1[0][4];",
+        "mx_sa   <= 1'b0;"),
     "ooo_prf_bank_ignores_we": (
         "rv64_ooo_prf.sv",
         "if (we_q[w] && wa_q[w] != '0) bank[wa_q[w]]",
@@ -4625,6 +4629,55 @@ MUTATIONS = {
         "rv64_hub.sv",
         '(!s_awvalid[0] || !aw_last));',
         '!s_awvalid[0]);'),
+    # ---- late answers in registers, and what does not wait for the flush
+    "ooo_mul_goes_while_load_stays": (
+        "rv64_ooo_iq.sv",
+        " && !(mw[g] && lo)",
+        ""),
+    "ooo_mul_dispatched_for_load_that_stays": (
+        "rv64_ooo_iq.sv",
+        "mw[i]  <= d_kind[k][1] && (dl1[k] || dl2[k]);",
+        "mw[i]  <= 1'b0;"),
+    "ooo_iq_staying_load_not_counted": (
+        "rv64_ooo_iq.sv",
+        "lp  <= ld_hit || ln_hold;",
+        "lp  <= ld_hit;"),
+    "ooo_iq_ready_with_both_loads_wrong": (
+        "rv64_ooo_iq.sv",
+        "rq2_gp <= r2e | w2 | l2 | t2;",
+        "rq2_gp <= r2e | w2 | t2;"),
+    "ooo_iq_dispatch_ready_with_hit_wrong": (
+        "rv64_ooo_iq.sv",
+        "(d_r2[k] || dl2[k] || de2[k] || d_st[k])",
+        "(d_r2[k] || de2[k] || d_st[k])"),
+    "ooo_iq_retry_forgotten": (
+        "rv64_ooo_iq.sv",
+        "      if (lkr_q)         begin fl[lkq_ix] <= 1'b0;",
+        "      if (1'b0)          begin fl[lkq_ix] <= 1'b0;"),
+    "ooo_iq_store_data_before_retry_missed": (
+        "rv64_ooo_iq.sv",
+        "hd[lkq_ix] <= !(st_data || std_q);",
+        "hd[lkq_ix] <= 1'b1;"),
+    "ooo_iq_store_address_never_known": (
+        "rv64_ooo_iq.sv",
+        "    if (agl_q && st[agl_ix])  ad_n[agl_ix] = 1'b1;\n",
+        ""),
+    "ooo_lmq_full_overwrites_first": (
+        "rv64_ooo_lsu.sv",
+        "fwq_v <= lq_room;",
+        "fwq_v <= 1'b1;"),
+    "ooo_lmq_forwarded_bytes_late": (
+        "rv64_ooo_lsu.sv",
+        "q_data[i] <= merge(q_fill[i], q_dat[i], q_mask[i]);",
+        "q_data[i] <= merge(q_fill[i], q_data[i], q_mask[i]);"),
+    "ooo_tables_written_when_full": (
+        "rv64_ooo_core.sv",
+        "rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(1)) u_t_ptgt (\n    .clk (clk), .we (rob_ok)",
+        "rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(1)) u_t_ptgt (\n    .clk (clk), .we ('1)"),
+    "ooo_ready_bit_of_full_rob_cleared": (
+        "rv64_ooo_core.sv",
+        "if (rob_ok[s] && d_rdwe[s]) prdy",
+        "if (d_rdwe[s]) prdy"),
 }
 
 
