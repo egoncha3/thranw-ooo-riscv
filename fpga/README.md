@@ -340,20 +340,23 @@ by about 4%, and most of these 5 MHz are luck in placement. It does show that th
 commit cda1c2b). Of its 5,000 slowest paths 62 touch anything outside the core, and the L2 is small (2,000 LUTs). So the
 11 MHz against the core alone come from the same paths, placed worse. That gap was 3 and 12 MHz in earlier versions.
 
-**Third set, for the wires** (commit 5d1e06e, not through Vivado yet). Yosys' path model, the same as above:
+**Third set, for the wires** (commit de69f9f, not through Vivado yet). Longest way from the one to the other by Yosys' path model:
 
-| Paths of those two reports | Change | Before | After |
+| From, to | Change | Before | After |
 |---|---|---:|---:|
-| load address in lookup -> "it hits" -> ready bits and banks of all queue entries (the board's top group) | the answer ends in one register, next to "a new load starts" and "it stays"; the queue keeps its ready bits for every case | 9.5 | 6.9 |
-| address -> translation -> AGU done -> queue entry leaves | counts a cycle later, from a register | 9.3 | 9.1, no longer across to the queue |
-| bytes in the store queue -> load-miss queue (top group of the core alone) | through a register, a cycle later | (7.3) | 5.8 |
-| select -> register file -> fresh result? -> multiplier | both operands into registers, chosen in front of the DSPs | 8.9 | 8.6 |
-| flush -> dispatch -> write enables of the dispatch tables, ROB bits, load table, store queue | free places are written anyway | 10.1 | gone |
-| D$ tags -> pseudo-LRU bits | written a cycle later | 10.0 | 7.5 |
+| load address in lookup -> ready bits and banks of all queue entries (the board's top group) | "it hits", "it stays" and "a new load starts" end in one register each. The queue keeps its ready bits for every case, and "woken, if it hits" for what issues in expectation of the hit | 9.10 | 6.55 |
+| address -> translation -> AGU -> queue entry leaves | counts a cycle later, from a register | 9.29, 65 registers | 8.48, 3 registers |
+| decode register -> rename -> ready bits | looked up before this group's own results are | 9.33 | 9.20 |
+| D$ tags -> pseudo-LRU bits | written a cycle later | 10.05 | 7.47 |
+| flush -> dispatch -> write enables of the dispatch tables, ROB bits, load table, store queue | free places are written anyway | 9.9 to 10.1 | gone |
+| store queue -> load-miss queue (top group of the core alone) | through a register, a cycle later | 5.5, 512 registers | 5.1, 64 registers |
 | write registers of the register file: 57 readers a bit | a second set for EX | | |
+| select -> multiplier's operands | nothing found yet | 8.60 | 8.96 |
+| select -> ready bits: the queue's own loop | (one more choice in front) | 9.59 | 9.61 |
 
-Longest path 10.32 -> 10.00 (flush -> dispatch -> queue entry valid). Cycles out of order: CoreMark +0.1%, the other kernels 0.0% to -0.03%.
-LUTs 98,148 -> 99,003, flip-flops 25,621 -> 25,962. Tried and dropped: the multiplier waits for a fresh operand (CoreMark +1.4%).
+Longest path of all 10.32 -> 10.01 (flush -> dispatch -> queue entry valid). Cycles out of order: CoreMark +0.1%, the other kernels 0.0% to -0.03%.
+LUTs 98,148 -> 99,799, flip-flops 25,621 -> 25,895. Tried and dropped: the multiplier waits for a fresh operand (CoreMark +1.4%); its
+operands chosen behind their registers (the multiplication itself got longer, 8.4 -> 9.1).
 
 Single runs of Vivado differ by about 4%, so a few runs of one version with different `place_design` directives would show what is luck. A
 floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the core and belong together anyway, so a fixed

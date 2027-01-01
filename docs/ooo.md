@@ -90,7 +90,8 @@ decided at dispatch: the instruction before it in the decode register may still 
   align stage through a bypass in EX.
 - **The select starts from registers.** Whether an entry's operands are ready (`rq`) is worked out as the wakeups
   arrive, a cycle ahead. What comes too late for that ends in a register of its own: a new load enters the lookup (`lg`), the old one hits
-  (`lh`) or stays (`lo`). The ready bits are kept for each case, and the select begins with choosing among them. Whether a memory instruction has nothing older in its way (`clr`) comes from the cycle before, too:
+  (`lh`) or stays (`lo`). The ready bits are kept for each case, and the select begins with choosing among them. What issues for a load in lookup
+  wakes its own readers conditionally (`wk_s`, `e1` ..): they count as woken if the load has hit. Whether a memory instruction has nothing older in its way (`clr`) comes from the cycle before, too:
   that may let it go a cycle late, never too early, as what is older only gets less. A retry clears it.
 - **A squash is known late, so little looks at it.** A free entry takes whatever dispatch offers, only its valid bit waits
   for whether that really goes. The store queue does the same with addresses (`sq_av`). A wakeup doesn't ask whether
