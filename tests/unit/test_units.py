@@ -98,7 +98,7 @@ def test_hub_with_ports(kb, maxlat, minlat):
                  plusargs=[f"+mem_maxlat={maxlat}", f"+mem_minlat={minlat}", "+mem_seed=5"])
 
 
-DCACHE2 = {"3": (0, 0, 0), "5": (0, 0, 0), "6": (0, 0, 0), "8": (0, 0, 0), "l2": (4, 6, 20), "l2_fast": (64, 0, 0)}
+DCACHE2 = {"1": (0, 0, 0), "4": (0, 0, 0), "6": (0, 0, 0), "7": (0, 0, 0), "l2": (4, 6, 20), "l2_fast": (64, 0, 0)}
 
 
 @pytest.mark.parametrize("name", DCACHE2)

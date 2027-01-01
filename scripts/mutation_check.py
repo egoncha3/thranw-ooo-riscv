@@ -4447,10 +4447,6 @@ MUTATIONS = {
         "rv64_dcache.sv",
         "assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new);",
         "assign own_busy = 1'b0;"),
-    "coh_atomic_forgotten_after_wait": (
-        "rv64_dcache.sv",
-        '(amo_late && sp_req));',
-        "1'b0);"),
     "coh_lr_not_protected": (
         "rv64_dcache.sv",
         "assign lr_v  = resv_valid && lr_n != 7'd0;",
@@ -4541,8 +4537,8 @@ MUTATIONS = {
         'assign cbo_go = (state == S_CBO) && !pb_turn;'),
     "coh_get_waits_not_for_queue": (
         "rv64_dcache.sv",
-        "if (p1_hw != '0 && !pb_turn && !wb_full && !lr_wait) state <= S_CBO;",
-        'if (!pb_turn && !wb_full && !lr_wait) state <= S_CBO;'),
+        "if (p1_hw != '0 && !pb_turn && !lr_wait) state <= S_CBO;",
+        'if (!pb_turn && !lr_wait) state <= S_CBO;'),
     "coh_atomic_writes_in_probes_cycle": (
         "rv64_dcache.sv",
         'fill_beat == sp_addr[4:3]) || pb_turn;',

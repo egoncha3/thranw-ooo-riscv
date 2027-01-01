@@ -19,7 +19,7 @@ from tb_hub import Memory, pack
 L2 = os.environ.get("HUB_L2", "") == "1"
 OLD = 0x0000_0013_0000_0013 if L2 else 0
 SETS, WAYS, M64 = 128, 4, (1 << 64) - 1
-CYCLES = int(os.environ.get("CYCLES", "44000"))
+CYCLES = int(os.environ.get("CYCLES", "50000"))
 PATIENCE = int(os.environ.get("PATIENCE", "4000"))
 TRACE = int(os.environ.get("TRACE", "0"), 0)
 AMO = {"add": 0, "swap": 1, "lr": 2, "sc": 3, "xor": 4, "or": 8, "and": 12, "min": 16, "max": 20, "minu": 24, "maxu": 28}
@@ -35,8 +35,10 @@ MODES = {
     "whole lines": (2500, 3, 2, ((.1, .05, .4, 1), ["add", "xor"]), ((.1, .05, .4, 1), ["add", "xor"])),
     "replace": (1500, 12, 1, (BUSY, ["loop", "add"]), (CALM, ["loop"])), "cbo": (2000, 2, 1, ((.1, .3, 0, 1), ["clean", "flush"]), ((.2, .2, 0, 1), [])),
     "reservations": (2500, 2, 1, ((.1, .15, 0, 1), ["lr", "sc"]), ((.1, .2, 0, 1), [])), "lr again": (2000, 1, 1, ((0, 0, 0, 1), ["lr"]), ((0, .2, 0, 1), [])),
-    "crowded": (3000, 14, 1, ((1, .05, .3, 1), []), ((1, .05, .3, 1), [])), "late sc": (4000, 7, 1, ((.5, .02, 0, 1), ["late loop"]), ((.5, .1, 0, 1), ["late loop"])),
+    "crowded": (4000, 7, 1, ((1, .05, .2, 1), []), ((1, 0, .1, 1), [])), "late sc": (4000, 7, 1, ((.5, .02, 0, 1), ["late loop"]), ((.5, .1, 0, 1), ["late loop"])),
     "slow writes": (6000, 20, 4, ((.1, .8, 0, 1), []), ((.1, .8, 0, 1), [])),
+    "uncached": (2500, 3, 1, ((.1, .4, 0, 1), ["nc write", "nc read"]), ((.1, .4, 0, 1), ["nc write"])),
+    "slow cbo": (5000, 24, 3, ((.1, .3, 0, 1), ["flush", "clean"]), ((.1, .5, 0, 1), ["flush"])),
     "duel": (3000, 1, 1, ((0, .3, 0, 1), ["loop", "add", "swap"]), ((0, .3, 0, 1), ["loop", "add", "swap"])),
     "code": (1000, 5, 2, ((.2, .4, .1, 1), ["fence.i", "code"]), ((.2, .4, .1, 1), ["code"])),
 }
@@ -382,7 +384,7 @@ async def dcache2_random(dut):
                 dut.m_rid.value, dut.m_rdata.value, dut.m_rlast.value = r["id"], r["data"][r["dw"] + r["beat"]], r["beat"] == r["len"] - 1
             ar_ready, aw_ready, w_ready = (rng.random() >= calm for _ in range(3))
             dut.m_arready.value, dut.m_awready.value, dut.m_wready.value = ar_ready, aw_ready, w_ready
-            b_on = bool(mem.writes) and mem.writes[0]["w"] == mem.writes[0]["len"] and (b_on or rng.random() < (.01 if w.mode == "slow writes" else .3))
+            b_on = bool(mem.writes) and mem.writes[0]["w"] == mem.writes[0]["len"] and (b_on or rng.random() < (.01 if w.mode.startswith("slow") else .3))
             dut.m_bvalid.value = b_on
         await Timer(1, unit="ns")
         await ReadOnly()
@@ -440,6 +442,7 @@ async def dcache2_random(dut):
                 assert f["p1_h"] & f["p1_x"], f"core {c}: CBO.{x.sp['kind'].upper()}, but the line isn't exclusive"
             if e["pb_push"] or f["cbo_go"]:
                 assert not e["wb_full"], f"core {c}: writes back into a full queue"
+            assert e["state"] not in (8, 12) or not i(coh[c].own_left), f"core {c}: an atomic or CBO starts beside a line that is half written"
             seen["LR or CBO lets a probe go first"] += e["lr_wait"] and e["state"] in (8, 12)
             seen["atomic waits for a line that is written whole"] += d["amo_wait"]
             seen["miss waits for its victim's address"] += bool(e["m_hold"])

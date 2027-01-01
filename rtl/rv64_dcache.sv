@@ -600,7 +600,6 @@ module rv64_dcache #(
   assign hp_go = hp_req && !pb_go && !pf_hw && !sp_req && idle && !pf_turn && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
 
   // ======================================================= another core
-  logic amo_late;                                 // an atomic was announced, but had to wait for `own_busy`
   if (COH != 0) begin : g_coh
     // ---- what the misses are for, and when they may be sent
     logic [MSHRS-1:0][1:0]    m_kind;
@@ -645,7 +644,7 @@ module rv64_dcache #(
     logic [3:0]      own_left;                    // doublewords still to come
     logic [WAYS-1:0] own_w;
     logic            own_ask, amo_wait;           // asked for; an atomic waits for it
-    assign amo_wait = idle && own_busy && (sp_soon || amo_late);
+    assign amo_wait = idle && own_busy && (sp_soon || sp_req);
     always_comb begin
       o_line = '0;
       for (int i = 0; i < MSHRS; i++) if (own_id == MW'(i)) o_line = m_line[i];
@@ -655,7 +654,7 @@ module rv64_dcache #(
     assign own_busy = own_ask || own_left != 4'd0 || (go1 && p1_new);
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
-        own_line <= '0;  own_left <= 4'd0;  own_w <= '0;  own_ask <= 1'b0;  amo_late <= 1'b0;
+        own_line <= '0;  own_left <= 4'd0;  own_w <= '0;  own_ask <= 1'b0;
       end else begin
         if (go1 && p1_new) own_ask <= 1'b1;
         if (own_valid) begin
@@ -663,7 +662,6 @@ module rv64_dcache #(
         end else if (st_ack && st_addr[31:5] == own_line) begin
           own_left[st_addr[4:3]] <= 1'b0;
         end
-        amo_late <= idle && ((sp_soon && own_busy) || (amo_late && sp_req));
       end
     end
 
@@ -745,7 +743,7 @@ module rv64_dcache #(
     end
     assign cbo_go = (state == S_CBO) && !pb_turn && !wb_full;
   end else begin : g_alone
-    assign {pb_turn, pb_go, pb_act, pb_push, pr_take, lr_wait, own_busy, amo_late, p1_wx, go_v} = '0;
+    assign {pb_turn, pb_go, pb_act, pb_push, pr_take, lr_wait, own_busy, p1_wx, go_v} = '0;
     assign {rd_kind, rd_ways, m_hold, p0_prot, p1_prot, pr_line, own_way, own_idx} = '0;
     assign {pb_ready, an_valid, an_id, an_kept, lost_valid, lost_line} = '0;
     assign ldq    = ld_req;
@@ -827,7 +825,7 @@ module rv64_dcache #(
       case (state)
         // (a CBO needn't wait until earlier write-backs are confirmed: device
         // accesses do, and so does a miss to one of those lines)
-        S_IDLE: if (sp_soon ? !own_busy : amo_late && sp_req && !own_busy) begin
+        S_IDLE: if (sp_soon && !own_busy) begin
           sp_wrote <= 1'b0;
           state    <= S_LOOK;
         end else if (sp_req && m_v == '0 && (wb_v == '0 || (sp_cbo != '0 && !wb_full)) && !go && !pb_push && !own_busy) begin
@@ -846,7 +844,7 @@ module rv64_dcache #(
         S_DRAIN: if (wb_v == '0) state <= S_DONE;
 
         // First the line, so that the other core's copy is written back or gone. (INVAL and FLUSH: exclusive)
-        S_GET: if (p1_hw != '0 && !pb_turn && !wb_full && !lr_wait) state <= S_CBO;
+        S_GET: if (p1_hw != '0 && !pb_turn && !lr_wait) state <= S_CBO;
 
         S_CBO: if (cbo_go) state <= S_DONE;
 
