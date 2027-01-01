@@ -973,7 +973,6 @@
  "btb_trains_lower_half": "tests/unit/test_units.py::test_bpu_sizes[16byte_small]",
  "ooo_icache_half_a_block_early": "tests/core/test_ooo.py::test_ooo_groups_of_three",
  "ooo_release_too_early": "tests/core/test_core.py::test_random_order[0]",
-<<<<<<< HEAD
  "hub_line_free_before_refill": "tests/unit/test_units.py::test_unit[rv64_hub]",
  "hub_writes_wait_for_probes": "tests/unit/test_units.py::test_unit[rv64_hub]",
  "hub_write_probes_only_exclusive": "tests/unit/test_units.py::test_unit[rv64_hub]",
@@ -1037,8 +1036,7 @@
  "hubport_l2_call_back_ignored": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
  "hubport_l2_call_back_wrong_place": "tests/unit/test_units.py::test_hub_with_ports[1-0-0]",
  "hubport_l2_call_back_lost_in_shift": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
- "hub_core0_writes_first": "tests/unit/test_units.py::test_hub_more[2]"
-=======
+ "hub_core0_writes_first": "tests/unit/test_units.py::test_hub_more[2]",
  "ooo_ex_misses_write_register": "tests/core/test_ooo.py::test_ooo_groups_of_three",
  "ooo_store_data_misses_write_register": "tests/core/test_core.py::test_random_memory[1]",
  "ooo_agu_second_operand_misses_write_register": "tests/core/test_ooo.py::test_ooo_memory_order[atomic]",
@@ -1052,5 +1050,4 @@
  "ooo_stport_address_valid_too_early": "tests/core/test_ooo.py::test_ooo_wrong_path[mret]",
  "ooo_load_waits_with_stale_address": "tests/core/test_ooo.py::test_ooo_memory_order[late_data]",
  "ooo_fetch_head_places_differ": "tests/core/test_core.py::test_directed[fence_i_selfmod_straddle]"
->>>>>>> 4872a82
 }
