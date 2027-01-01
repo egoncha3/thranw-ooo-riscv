@@ -1,0 +1,2 @@
+branch tage-predictor, commit 1c99e329022681b21d66b8eb39c66ff880a36323
+Out-of-order core (core=ooo mhz=154), without second-level cache.
