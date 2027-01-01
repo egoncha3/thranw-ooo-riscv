@@ -422,6 +422,22 @@ needs most of these cuts together (gains are estimates):
 Yosys's `share` pass lets unrelated logic use one shifter when it can prove that both never need it at
 once. The in-order core has 23.8 instead of 26.6 ns without it. `synth_ecp5` has no option to leave it out.
 
+**The front end, for the board's clock** (127.0 MHz with everything on the board; `rv64_fetch` starts or ends many of its slowest paths).
+Cycles are the same to the last one: both cores on bench, branchbench, membench and CoreMark, Ubuntu's user part out of order (34.52 million).
+
+| Path | Change |
+|---|---|
+| head of the parcel buffer -> decode register | read by row, then by column, from registers: a position bit had 535 readers, now about 60; decoded at all five places, both lengths, before the lengths choose |
+| dispatch -> how many parcels go -> next head | every next head is ready, chosen last |
+| fetch PC -> I$ -> length bits of the parcels | worked out beside the choice of the way, not behind it |
+| fetch PC -> return-address stack, checkpoints | the stack is written a cycle later, from registers; a free checkpoint may be written any time |
+| fetch PC -> the I$'s data RAMs | a copy of the index for each way |
+
+Estimates (Yosys, which doesn't see wires), before -> after: whole core, buffer -> decode register 20.6 -> 19.6 ns; `rv64_fetch` alone, longest from a register 19.0 -> 18.8,
+next head 13.4 -> 15.8 (longer, but far from the longest). The whole core's longest path, in the back end, went 21.2 -> 23.2 without a change there: taken as noise. LUT4s 182,854 -> 177,364.
+The pseudo-LRU bits are now written as whole vectors, each update decoded once: in Vivado the D$'s took 15 LUTs a bit, the I$'s 4.
+Yosys sees no gain from that (1,957 -> 2,178 LUTs). Nothing of this has been through Vivado yet.
+
 ## v4 numbers
 
 These were made with open-source tools:
