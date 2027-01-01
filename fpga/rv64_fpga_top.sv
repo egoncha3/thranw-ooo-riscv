@@ -99,7 +99,7 @@ module rv64_fpga_top #(
       .retire_we (), .retire_rd (), .retire_wdata (), .retire_late (), .retire_lid (),
       .retire_fp (), .retire_fid (), .fp_wb_valid (), .fp_wb_id (), .fp_wb_data (), .fp_wb_fflags (),
       .late_wb_valid (), .late_wb_lid (), .late_wb_data (), .retire_st (), .retire_st_addr (),
-      .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_we1 (), .retire_rd1 (),
+      .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_inst1 (), .retire_swap (), .retire_st1 (), .retire_st_addr1 (), .retire_st_data1 (), .retire_we1 (), .retire_rd1 (),
       .retire_wdata1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
       .irq_software (msip), .irq_timer (mtip), .irq_external (irq_sync[1]), .irq_external_s (1'b0), .mtime (mtime)
@@ -150,7 +150,7 @@ module rv64_fpga_top #(
       .s_awaddr (s_awaddr[0]), .s_awlen (s_awlen[0]), .s_awvalid (s_awvalid[0]), .s_awready (s_awready[0]),
       .s_wdata (s_wdata[0]), .s_wstrb (s_wstrb[0]), .s_wlast (s_wlast[0]), .s_wvalid (s_wvalid[0]), .s_wready (s_wready[0]),
       .s_bresp (s_bresp[0]), .s_bvalid (s_bvalid[0]), .s_bready (s_bready[0]),
-      .s_arid (s_arid[0]), .s_araddr (s_araddr[0]), .s_arlen (s_arlen[0]), .s_arvalid (s_arvalid[0]), .s_arready (s_arready[0]),
+      .s_arid (s_arid[0]), .s_arkill (1'b0), .s_araddr (s_araddr[0]), .s_arlen (s_arlen[0]), .s_arvalid (s_arvalid[0]), .s_arready (s_arready[0]),
       .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]), .s_rlast (s_rlast[0]),
       .s_rvalid (s_rvalid[0]), .s_rready (s_rready[0]),
       .m_awaddr (y_awaddr), .m_awlen (y_awlen), .m_awvalid (y_awvalid), .m_awready (y_awready),

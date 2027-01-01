@@ -1,7 +1,7 @@
 """Protocol model for two coherent D$s (docs/two-cores.md): every state of a small machine, then the same with each rule left out.
 
     python3 scripts/cohmodel/run.py          20 seconds on 4 CPUs
-    python3 scripts/cohmodel/run.py --full   larger machines too: 9 minutes, some 10 GB of memory
+    python3 scripts/cohmodel/run.py --full   larger machines too: 15 minutes, some 10 GB of memory
     python3 scripts/cohmodel/run.py --show RULE   the events that lead to the fault without it
 
 Fails if a fault is found with all rules, or none without one of them."""
@@ -15,11 +15,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import loads  # noqa: E402
 
-SOUND = ["", "--wbs 2", "--ways 2 --lines 3 --slots0 2 --ops1 0", "--without lr-exclusive"]
-FULL = ["--slots0 2", "--slots0 2 --without lr-exclusive", "--lines 3 --safety --limit 100000000", "--words 2 --safety --limit 100000000",
+SOUND = ["", "--wbs 2", "--ways 2 --lines 3 --slots0 2 --ops1 0", "--without lr-exclusive", "--sq --ways 2 --lines 2", "--sq --ways 2 --lines 2 --wbs 2"]
+FULL = ["--sq --ways 2 --lines 3 --wbs 2", "--slots0 2", "--slots0 2 --without lr-exclusive", "--lines 3 --safety --limit 100000000", "--words 2 --safety --limit 100000000",
         "--ways 2 --lines 3 --slots0 2 --wbs 2 --safety --limit 100000000"]
-# Which machine shows it, if the smallest doesn't: two memory instructions in one core, or two misses at a time
-MACHINE = {"lr-pinned": "--slots0 2 --ops1 0", "miss-after-own-wb": "--ways 2 --lines 3 --slots0 2 --ops1 0"}
+# Which machine shows it, if the smallest doesn't: two memory instructions in one core, two misses at a time, store queues
+MACHINE = {"lr-pinned": "--slots0 2 --ops1 0", "miss-after-own-wb": "--ways 2 --lines 3 --slots0 2 --ops1 0",
+           **dict.fromkeys(["not-for-later", "for-the-head", "probes-in-order"], "--sq --ways 2 --lines 2")}
 
 
 def main() -> int:

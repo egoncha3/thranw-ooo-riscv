@@ -31,11 +31,20 @@ static map<string, int> P = {
     {"fe", 2},        // cycles from fetch to dispatch
     {"ldlat", 2},     // load hit: select to select
     {"rr", 0},        // extra cycles between select and EX (register-read stage)
-    {"fuse", 0},      // 1: lui/auipc + addi / load, shift + shift / add, compare + branch;  2: pairs of loads and stores too
+    {"fuse", 0},      // neighbours that run as one, a sum of: 1 lui/auipc + addi, 2 ... + load, 4 slli + srli, 8 slli + add, 16 add/addi + load,
+                      // 32 slt + branch, 64 two ld and 128 two sd of one 16-byte block, 256, 512 the same for smaller sizes,
+                      // 1024 other ALU operation + beqz/bnez, 2048 two ALU operations, the second overwriting the first
+    {"cheap", 0},     // pairs for existing hardware, a sum of: 1 lui/auipc + addi, 2 slli by 1..3 + add, 4 slli + srli by 32, 8 shift + andi, 16 andi + beqz/bnez
+    {"sq2", 0},       // 1: a pair of stores takes two store-queue entries and sends its data in two cycles
     {"l2", 0},        // second-level cache, KiB
     {"l2lat", 7}, {"mem", 3}, {"pf", 4}, {"perfd", 0}, {"perfi", 0}, {"perfb", 0},
     {"skip", 0}, {"n", 0}, {"prof", 0}, {"tlb", 1},
     {"tlb2", 128},    // second-level TLB, entries (0: none)
+    {"ickb", 16}, {"icw", 4}, {"dckb", 16}, {"dcw", 4},      // first-level caches: KiB, ways
+    {"mve", 0},       // 1: register copies and "li 0" take no issue-queue entry and no time; 2: any "li" too
+    {"csrr", 0},      // 1: CSR reads run like ALU operations, 2: writes too (not satp)
+    {"fnc", 0},       // 1: FENCE costs nothing, 2: atomics don't wait to be the oldest either
+    {"sred", 0},      // 1: SFENCE.VMA, FENCE.I, xRET: fetch goes on without waiting for them
     {"dpf", 4}, {"ijp", 1}};    // stride prefetcher, steps ahead; I$ prefetches jump targets
 
 
@@ -143,7 +152,7 @@ struct Mem {
     void write(u64 l, u64 t) { if (!has) return; nx = max(nx + 4, t); int i = l2.find(l); bool d; if (i < 0) l2.fill(l, d); else l2.touch(i); }
 };
 
-struct E { u64 seq; Op o; u64 ea, done, s1, s2, s3; bool issued, sdone, miss, two; u64 addr_at, data_at; int nin; u32 ckg; bool stage; int port; u64 leave; uint8_t second; };
+struct E { u64 seq; Op o; u64 ea, done, s1, s2, s3; u64 s2b = 0; bool issued, sdone, miss, two; u64 addr_at, data_at; int nin; u32 ckg; bool stage; int port; u64 leave; uint8_t second; };
 
 int main(int argc, char** argv) {
     if (argc < 2) return 1;
@@ -155,9 +164,9 @@ int main(int argc, char** argv) {
 
     const int FB = P["fb"], PB = P["pb"], DW = P["dw"], CW = P["cw"], NALU = P["alu"], NBR = P["br"], NLD = P["ld"], NSD = P["sd"], ROB = P["rob"],
         IQ = P["iq"], SQ = P["sq"], RCK = P["rck"], LMQ = P["lmq"], MSHR = P["mshr"], CK = P["ck"], REDIR = P["redir"], FE = P["fe"],
-        STEER = P["steer"], LDL = P["ldlat"], RR = P["rr"], FUSE = P["fuse"], CFD = P["cfd"], TLBW = P["tlb"];
+        SQ2 = P["sq2"], CHEAP = P["cheap"], STEER = P["steer"], LDL = P["ldlat"], RR = P["rr"], FUSE = P["fuse"], CFD = P["cfd"], TLBW = P["tlb"];
     const bool PD = P["perfd"], PI = P["perfi"], PBR = P["perfb"];
-    Mem mem; Cache ic(16, 4), dc(16, 4); Tlb itlb, dtlb;
+    Mem mem; Cache ic(P["ickb"], P["icw"]), dc(P["dckb"], P["dcw"]); Tlb itlb, dtlb;
     struct Fl { u64 line, at; bool dirty; }; vector<Fl> dm, im;                 // misses in flight: first doubleword comes at `at`
     u64 salt = 0;
     auto line = [&](u64 a) { return (a >> 63 ? a : a ^ salt) >> 5; };
@@ -172,11 +181,23 @@ int main(int argc, char** argv) {
     deque<Q> fq; int fparc = 0;
     size_t fi = 0; u64 now = 0, fstall = 0; bool fwait = false; u64 fwaitseq = 0; bool fwtrap = false;
     u32 grp = 0; deque<pair<u32, u64>> dummy; int half = 0; bool crossed = false;
-    vector<u64> sq;                                 // stores, oldest first (seq), until written
+    int sdlate = 0; vector<u64> sq;                                 // stores, oldest first (seq), until written
     u64 sqcom = 0; int iqn = 0, rckn = 0; vector<u64> lm_free, rck_free; u64 divb = 0, fdivb = 0, wbport = 0; vector<u64> agbusy(NLD, 0);
     int portn[8] = {0}, rot = 0; u64 committed = 0; u32 relg = 0; bool sysv = false; u64 sysdone = 0;
-    u64 pr[12] = {0}; u64 imiss = 0, dmiss = 0, msp = 0, fused = 0, itw = 0, dtw = 0;
+    u64 pr[12] = {0}; u64 imiss = 0, dmiss = 0, msp = 0, fused = 0, kinds[12] = {0}, itw = 0, dtw = 0;
     vector<Op> D(N + 1); for (size_t i = 0; i < N; i++) D[i] = decode(T[i].inst); D[N] = Op();
+    const int MVE = P["mve"], CSRR = P["csrr"], FNC = P["fnc"], SRED = P["sred"]; vector<char> mv(MVE ? N + 1 : 0, 0); u64 cnt[6] = {0};
+    for (size_t i = 0; i < N; i++) { u32 x = T[i].inst, f3 = x >> 12 & 7; Op& o = D[i];
+        if ((x & 0x7f) == 0x73 && f3) { cnt[0]++; bool ro = (f3 & 2) && !(x >> 15 & 31); cnt[1] += ro; if ((CSRR && ro) || (CSRR > 1 && x >> 20 != 0x180)) o.cls = ALU; }
+        if ((x & 0x7f) == 0x0f && f3 == 0) { cnt[2]++; if (FNC) o = Op(); }
+        if (o.cls == AMO) { cnt[3]++; if (FNC > 1) o.cls = LD; }
+        if (o.cls == SYS) cnt[4]++;
+        if (MVE && o.cls == ALU && o.rd) {
+            bool c16 = (x & 3) != 3; int q = x & 3, cf = x >> 13 & 7;
+            bool copy = c16 ? q == 2 && cf == 4 && !o.s1 : (x & 0x7f) == 0x13 && f3 == 0 && !(x >> 20) && o.s1;
+            bool li = c16 ? q == 1 && cf == 2 : (x & 0x7f) == 0x13 && f3 == 0 && !o.s1;
+            bool z = li && (c16 ? !(x >> 2 & 31) && !(x >> 12 & 1) : !(x >> 20));
+            if (copy || z || (li && MVE > 1)) { mv[i] = copy ? 1 : 2; cnt[5]++; } } }
     u64 lastnow = 0, lastc = 0; u64 pfline = ~0ull; int pfn = 9;
     auto len = [&](size_t i) { return (T[i].inst & 3) == 3 ? 2 : 1; };
     struct SW { u64 line; u64 at; };
@@ -205,7 +226,7 @@ int main(int argc, char** argv) {
         // ---- commit
         for (int c = 0; c < CW && head < tail; c++) {
             E& e = R[head % RING]; if (!e.issued || e.done >= now) break;
-            if (e.o.cls == ST) sqcom++;
+            if (e.o.cls == ST) sqcom += SQ2 && e.o.size == 16 ? 2 : 1;
             if (e.stage) { e.stage = false; iqn--; }
             committed += e.nin; relg = e.ckg; head++;
             if (e.o.cls == SYS) break;
@@ -221,7 +242,7 @@ int main(int argc, char** argv) {
         // (one prefetch per cycle, if a refill is free)
         if (!dq.empty() && (int)dm.size() < MSHR - 1) { u64 l = dq.front(); dq.pop_front(); bool have = dc.find(l) >= 0; u64 at; if (!have) { u64 k = dmiss; dget(l, false, at); dpfn += dmiss - k; dmiss = k; } }
         u32 banks = 0; int nl = 0;
-        int alu = 0, own = 0, usedp = 0, sdn = 0, ldn = 0, a0 = 0; bool seen_amo = false;
+        int alu = 0, own = 0, usedp = 0, sdn = sdlate, ldn = 0, a0 = 0; bool seen_amo = false; sdlate = 0;
         for (int pass = 0; pass < 2; pass++)            // branches, MUL, FP choose first; ALU operations take the ports left
         for (u64 s = head; s < tail; s++) {
             E& e = R[s % RING];
@@ -229,8 +250,9 @@ int main(int argc, char** argv) {
             if (pass == 1 && p0) continue;
             if (e.stage && e.leave <= now) { e.stage = false; iqn--; }
             if (pass == 0 && !p0) continue;
-            if (e.o.cls == ST && !e.sdone && e.s2 != ~0ull && sdn < NSD && ready(e.s2, head - 1, now)) {
-                e.sdone = true; sdn++; e.data_at = now + 2 + RR; if (e.addr_at) { e.done = max(e.addr_at, e.data_at) - 1; e.issued = true; e.leave = now + 1; e.stage = true; }
+            if (e.o.cls == ST && !e.sdone && e.s2 != ~0ull && sdn < NSD && ready(e.s2, head - 1, now) && ready(e.s2b, head - 1, now)) {
+                const bool l2 = SQ2 && e.o.size == 16; sdlate += l2;
+                e.sdone = true; sdn++; e.data_at = now + 2 + RR + l2; if (e.addr_at) { e.done = max(e.addr_at, e.data_at) - 1; e.issued = true; e.leave = now + 1; e.stage = true; }
                 }
             if (e.issued) continue;
             if (e.o.cls == SYS) { if (s == head && now > e.done) { e.issued = true; e.done = now + 1; rdy[s % RING] = now + 2; sysdone = now + 2; } continue; }
@@ -290,37 +312,44 @@ int main(int argc, char** argv) {
         while (n < DW) {
             if (sysv) { if (sysdone && now >= sysdone) { sysv = false; sysdone = 0; } else { wi = 1; break; } }
             if (fq.empty() || fq.front().at + FE > now) { wi = fwait || now < fstall + FE + 1 ? 2 : 3; break; }
-            size_t i = fq.front().i; Op o = D[i]; bool two = false; Op o2 = D[i + 1];
+            size_t i = fq.front().i; Op o = D[i]; bool two = false, f_add = false; Op o2 = D[i + 1];
             if ((int)(tail - head) >= ROB) { wi = 4; break; }
             if (o.cls != SYS && iqn >= IQ) { wi = 5; break; }
-            if (o.cls == ST && (int)sq.size() >= SQ) { wi = 6; break; }
+            if (o.cls == ST && (int)sq.size() + SQ2 >= SQ) { wi = 6; break; }
             if (o.cls == BR && (cf >= CFD || rckn >= RCK)) { wi = 7; break; }
             if (o.cls == SYS && n) { wi = 1; break; }
-            if (FUSE && fq.size() > 1 && fq[1].at + FE <= now && !(T[i + 1].flags & F_TRAP) && o.rd && o.cls != BR) {
-                bool same = o2.rd == o.rd && o2.s1 == o.rd && !o2.s2;
-                if (o.f == U_LUI && (o2.f == U_ADDI || o2.f == U_ADDIW) && same) two = true;
-                if (o.f == U_AUIPC && (o2.f == U_ADDI || (o2.cls == LD)) && same) two = true;
-                if (o.f == U_LUI && o2.cls == LD && same) two = true;
-                if (o.f == U_SLLI && o2.f == U_SRLI && same) two = true;
-                if (o.f == U_SLLI && o2.f == U_ADD && o2.rd == o.rd && (o2.s1 == o.rd) != (o2.s2 == o.rd)) two = true;
-                if (o.f == U_SLT && o2.f == U_BZ && o2.s1 == o.rd) two = true;
-                if (FUSE > 1 && o.cls == LD && o2.cls == LD && o.size == 8 && o2.size == 8 && o.s1 == o2.s1 && o.rd != o.s1 && (T[i + 1].ea == T[i].ea + 8) && (T[i].ea >> 4 == T[i + 1].ea >> 4)) two = true;
+            if ((FUSE || CHEAP) && fq.size() > 1 && fq[1].at + FE <= now && !(T[i + 1].flags & F_TRAP)) {
+                bool same = o.rd && o.cls == ALU && o2.rd == o.rd && o2.s1 == o.rd && !o2.s2, li = o.f == U_LUI || o.f == U_AUIPC;
+                bool near = o.s1 == o2.s1 && o.size == o2.size && T[i].ea >> 4 == T[i + 1].ea >> 4 && (T[i + 1].ea == T[i].ea + o.size || T[i].ea == T[i + 1].ea + o.size);
+                int k = same && li && (o2.f == U_ADDI || o2.f == U_ADDIW) ? 1 : same && li && o2.cls == LD ? 2 : same && o.f == U_SLLI && o2.f == U_SRLI ? 4 :
+                    o.rd && o.f == U_SLLI && o2.f == U_ADD && o2.rd == o.rd && (o2.s1 == o.rd) != (o2.s2 == o.rd) ? 8 : same && (o.f == U_ADD || o.f == U_ADDI) && o2.cls == LD ? 16 :
+                    o.rd && o.f == U_SLT && o2.f == U_BZ && o2.s1 == o.rd ? 32 : o.cls == LD && o2.cls == LD && o.size == 8 && near && o.rd != o.s1 ? 64 :
+                    o.cls == ST && o2.cls == ST && o.size == 8 && near ? 128 : o.cls == LD && o2.cls == LD && near && o.rd != o.s1 ? 256 : o.cls == ST && o2.cls == ST && near ? 512 :
+                    o.rd && o.cls == ALU && o2.f == U_BZ && o2.s1 == o.rd ? 1024 : same && o2.cls == ALU ? 2048 : 0;
+                // what existing hardware does in one go: a constant; sh1add..sh3add; zext.w; a shift with a mask; a branch on masked bits
+                auto field = [](u32 x) { return (x & 3) == 3 ? int(x >> 20 & 63) : int(x >> 7 & 32 | x >> 2 & 31); };
+                auto andi = [](u32 x) { return (x & 0x707f) == 0x7013 || (x & 0xec03) == 0x8801; };
+                u32 a = T[i].inst, b = T[i + 1].inst; int cheap = k == 1 ? 1 : k == 8 && field(a) < 4 ? 2 : k == 4 && field(a) == 32 && field(b) == 32 ? 4 :
+                    same && (o.f == U_SRLI || o.f == U_SLLI) && andi(b) ? 8 : k == 1024 && andi(a) ? 16 : 0;
+                if (cheap & CHEAP) { two = true; kinds[__builtin_ctz(cheap)]++; f_add = cheap == 2; }
+                if (FUSE & k) two = true;
+ if (two && !cheap) kinds[__builtin_ctz(max(k, 1))]++; if (two && (FUSE & k)) { f_add = k == 8 || (k == 16 && o.s2); }
             }
-            if (FUSE > 1 && o.cls == ST && fq.size() > 1 && fq[1].at + FE <= now && o2.cls == ST && o.size == 8 && o2.size == 8 && o.s1 == o2.s1 && T[i + 1].ea == T[i].ea + 8 && (T[i].ea >> 4 == T[i + 1].ea >> 4)) two = true;
             E& e = R[tail % RING]; e = E(); e.seq = tail; e.o = o; e.ea = T[i].ea; e.nin = 1; pcs[tail % RING] = T[i].pc; hold[tail % RING] = 0; e.ckg = fq.front().g;
             auto w = [&](int r) -> u64 { return r ? wr[r] : 0; };
             e.s1 = w(o.s1); e.s2 = w(o.s2); e.s3 = w(o.s3); rdy[tail % RING] = ~0ull;
             if (two) {                                                           // one entry does both
                 fused++; e.nin = 2; if (o.rd) wr[o.rd] = tail;
-                if (o.f == U_SLLI && o2.f == U_ADD) { e.s2 = w(o2.s1 == o.rd ? o2.s2 : o2.s1); if (o2.s1 == o2.s2) e.s2 = 0; }
-                if (o.cls == LD || o.cls == ST) { e.o.size = 16; }
+                if (f_add && o.f == U_SLLI) { e.s2 = w(o2.s1 == o.rd ? o2.s2 : o2.s1); if (o2.s1 == o2.s2) e.s2 = 0; }
+                if (o.cls == LD || o.cls == ST) { e.o.size *= 2; e.ea = min(e.ea, T[i + 1].ea); }
                 else { e.o.cls = o2.cls; e.o.size = o2.size; e.ea = T[i + 1].ea; }
-                if (o.cls == ST) e.s3 = 0;
+                if (o.cls == ST) { e.s2b = w(o2.s2); e.s3 = 0; }
                 if (o2.rd) wr[o2.rd] = tail;
                 e.ckg = fq[1].g;
-            } else if (o.rd) wr[o.rd] = tail;
+            } else if (MVE && mv[i]) { wr[o.rd] = mv[i] == 1 ? w(o.s1 ? o.s1 : o.s2) : 0; e.issued = true; e.done = now + 1; iqn--; }
+            else if (o.rd) wr[o.rd] = tail;
             u64 last = two ? i + 1 : i;
-            if (e.o.cls == ST) { sq.push_back(tail); }
+            if (e.o.cls == ST) { sq.push_back(tail); if (SQ2 && e.o.size == 16) sq.push_back(tail); }
             if (e.o.cls >= BR && e.o.cls <= FDIV) portn[0]++;
             if (STEER && e.o.cls == ALU) { int b = -1; for (int k = 0; k < NALU; k++) { int q = STEER == 2 ? (NALU - 1 - k) : (k + rot) % NALU; if (b < 0 || portn[q] < portn[b]) b = q; } if (STEER == 3) { b = rot % NALU; } rot++; e.port = b; portn[b]++; }
             if (e.o.cls == BR) { cf++; rckn++; }
@@ -357,7 +386,7 @@ int main(int argc, char** argv) {
                     if (cross) { if (taken) { fstall = now + 2; strad = true; } }
                     fq.push_back({fi, now + (cross ? 1 : 0), grp}); crossed = cross; fparc += len(fi); fi++;
                     bool miss = !PBR && (r.flags & F_MISS), trap = T[fi].flags & F_TRAP;
-                    bool sred = D[fi - 1].cls == SYS && (taken || (T[fi].flags & F_SATP) || (r.inst & 0xfe007fff) == 0x12000073 || r.inst == 0x100f);
+                    bool sred = D[fi - 1].cls == SYS && (taken || (T[fi].flags & F_SATP) || (r.inst & 0xfe007fff) == 0x12000073 || r.inst == 0x100f) && (!SRED || (T[fi].flags & F_SATP));
                     if (trap || sred) { fwait = fwtrap = true; msp++; break; }
                     if (miss) { crossed = false; fwait = true; fwtrap = false; fwaitseq = ~u64(fi - 1); msp++; break; }
                     if (taken || cross) break;
@@ -371,5 +400,7 @@ int main(int argc, char** argv) {
     printf(" | RTL %9llu %.3f  model/RTL %+.1f%%", (unsigned long long)rtl, double(N) / rtl, 100.0 * now / rtl - 100);
     if (P["prof"]) { const char* nm[] = {"used", "system", "redirect", "fetch", "ROB", "IQ", "SQ", "branch"}; printf("\n   slots:"); for (int k = 0; k < 8; k++) printf(" %s %.1f%%", nm[k], 100.0 * pr[k] / (now * DW));
         printf("\n   per 1000: I$ %.1f D$ %.1f L2 %.1f, redirects %.2f, walks I %.2f D %.2f, fused %.1f, prefetches %.1f; two loads in %.1f%% of the cycles, bank conflicts %.2f", 1e3 * imiss / N, 1e3 * dmiss / N, 1e3 * mem.miss / N, 1e3 * msp / N, 1e3 * itw / N, 1e3 * dtw / N, 1e3 * fused / N, 1e3 * dpfn / N, 100.0 * two2 / now, 1e3 * confl / N); }
+    if (P["prof"]) printf("\n   per 1000: CSR %.2f (reads %.2f) FENCE %.2f AMO %.2f system %.2f copies %.1f", 1e3 * cnt[0] / N, 1e3 * cnt[1] / N, 1e3 * cnt[2] / N, 1e3 * cnt[3] / N, 1e3 * cnt[4] / N, 1e3 * cnt[5] / N);
+    if (FUSE || CHEAP) { printf("\n   pairs per 1000:"); for (int k = 0; k < 12; k++) if (kinds[k]) printf(" %d: %.2f", 1 << k, 1e3 * kinds[k] / N); }
     puts("");
 }

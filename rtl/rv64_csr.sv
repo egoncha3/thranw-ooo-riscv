@@ -36,7 +36,8 @@ module rv64_csr
   import rv64_pkg::*;
 #(
   parameter logic [63:0] MTVEC_RESET = 64'h8000_0000,
-  parameter logic        FPU         = 1'b0
+  parameter logic        FPU         = 1'b0,
+  parameter int          HARTID      = 0         // mhartid
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -65,7 +66,7 @@ module rv64_csr
 
   // Instructions committed this cycle (0..3)
   input  logic [1:0]  instret_inc,
-  // Events for mhpmcounter3..5
+  // Events for mhpmcounter3..5. They are known late and count a cycle afterwards
   input  logic        mispredict_inc,
   input  logic        icache_miss_inc,
   input  logic        dcache_miss_inc,
@@ -131,6 +132,7 @@ module rv64_csr
   logic [1:0]  me_cbie, se_cbie;
   logic [43:0] satp_ppn;
   logic [63:0] mcycle, minstret, mhpm3, mhpm4, mhpm5;
+  logic        ev_h3, ev_h4, ev_h5;
   logic        inhibit_cy, inhibit_ir, inhibit_h3, inhibit_h4, inhibit_h5;
 
   assign mepc_o      = mepc;
@@ -139,11 +141,10 @@ module rv64_csr
 
   // How many instructions commit is known late: the sums are ready by then.
   // (keep: else Yosys turns this back into one adder behind the choice)
-  (* keep *) logic [63:0] minstret_p1, minstret_p2, minstret_p3, wdata_p1;
+  (* keep *) logic [63:0] minstret_p1, minstret_p2, minstret_p3;
   assign minstret_p1 = minstret + 64'd1;
   assign minstret_p2 = minstret + 64'd2;
   assign minstret_p3 = minstret + 64'd3;         // (three only on the out-of-order core)
-  assign wdata_p1    = wdata + 64'd1;
   assign priv_o      = priv;
   assign mpp_o       = st_mpp;
   assign mprv_o      = st_mprv;
@@ -226,7 +227,8 @@ module rv64_csr
         if (!addr[0]) rdata = {61'b0, frm};
       end
       12'h301: rdata = MISA;
-      12'hF11, 12'hF12, 12'hF13, 12'hF14, 12'hF15: rdata = 64'b0;
+      12'hF11, 12'hF12, 12'hF13, 12'hF15: rdata = 64'b0;
+      12'hF14: rdata = 64'(HARTID);
       12'h300: rdata = mstatus_r;
       12'h302: rdata = {48'b0, medeleg};
       12'h303: rdata = {52'b0, mideleg};
@@ -308,6 +310,7 @@ module rv64_csr
       mhpm3      <= 64'b0;
       mhpm4      <= 64'b0;
       mhpm5      <= 64'b0;
+      {ev_h5, ev_h4, ev_h3} <= 3'b0;
       inhibit_cy <= 1'b0;
       inhibit_ir <= 1'b0;
       inhibit_h3 <= 1'b0;
@@ -323,9 +326,10 @@ module rv64_csr
           2'd1:    minstret <= minstret_p1;
           default: minstret <= minstret;
         endcase
-      if (!inhibit_h3 && mispredict_inc)  mhpm3    <= mhpm3 + 64'd1;
-      if (!inhibit_h4 && icache_miss_inc) mhpm4    <= mhpm4 + 64'd1;
-      if (!inhibit_h5 && dcache_miss_inc) mhpm5    <= mhpm5 + 64'd1;
+      {ev_h5, ev_h4, ev_h3} <= {dcache_miss_inc, icache_miss_inc, mispredict_inc};
+      if (!inhibit_h3 && ev_h3) mhpm3 <= mhpm3 + 64'd1;
+      if (!inhibit_h4 && ev_h4) mhpm4 <= mhpm4 + 64'd1;
+      if (!inhibit_h5 && ev_h5) mhpm5 <= mhpm5 + 64'd1;
 
       if (FPU) begin
         fflags <= fflags | fp_flags;               // (CSR instructions wait until none can come)
@@ -434,22 +438,15 @@ module rv64_csr
           12'h320: begin
             inhibit_cy <= wdata[0];
             inhibit_ir <= wdata[2];
-            // The writer (lane 0) counts under the old setting, a younger
-            // lane-1 instruction in the same cycle under the new one.
-            case ({!inhibit_ir, !wdata[2] && instret_inc[1]})
-              2'b11:   minstret <= minstret_p2;
-              2'b00:   minstret <= minstret;
-              default: minstret <= minstret_p1;
-            endcase
+            // (it commits alone, and counts under the old setting: above)
             inhibit_h3 <= wdata[3];
             inhibit_h4 <= wdata[4];
             inhibit_h5 <= wdata[5];
           end
           // A write replaces this cycle's increment
           12'hB00: mcycle   <= wdata;
-          // The writing instruction (lane 0) doesn't count itself, but a
-          // younger lane-1 instruction committing in the same cycle does.
-          12'hB02: minstret <= (!inhibit_ir && instret_inc[1]) ? wdata_p1 : wdata;
+          // The writing instruction doesn't count itself. (It commits alone)
+          12'hB02: minstret <= wdata;
           12'hB03: mhpm3    <= wdata;
           12'hB04: mhpm4    <= wdata;
           12'hB05: mhpm5    <= wdata;

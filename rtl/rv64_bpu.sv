@@ -88,7 +88,7 @@ module rv64_bpu #(
   /* verilator lint_off UNUSEDSIGNAL */
   // IF lookup (fetch address, halfword aligned)
   input  logic [63:0] if_pc,
-  input  logic        nx_valid,     // if_pc becomes nx_pc at the end of this cycle
+  input  logic [2:0]  nx_valid,     // if_pc becomes nx_pc at the end of this cycle
   input  logic [63:0] nx_pc,
   input  logic        nx_group,     // ... behind a group of its own, not the 2nd half of a straddling instruction
   input  logic        alloc,        // a fetch group entered the queue: checkpoint it
@@ -270,7 +270,8 @@ module rv64_bpu #(
 
   for (genvar x = 0; x < NE; x++) begin : g_way
     localparam int W = x % 2;
-    (* no_rw_check *) logic [BEW-1:0] btb   [BTB_SETS / HB];
+    // (block RAM: UltraRAM would take a third of a cycle longer to answer)
+    (* no_rw_check, ram_style = "block" *) logic [BEW-1:0] btb   [BTB_SETS / HB];
     (* no_rw_check *) logic [3:0]     stamp [BTB_SETS / HB];
     logic [BEW-1:0]    e;
     logic [3:0]        st;
@@ -289,7 +290,7 @@ module rv64_bpu #(
     assign sa = (W == 0) ? u_i  : u_i ^ u_hi;
     assign wa = !u_kill ? sa : (W == 0) ? k_i : k_i ^ k_hi;
     always_ff @(posedge clk) begin
-      if (nx_valid) begin
+      if (nx_valid[0]) begin
         e  <= btb[ra];
         st <= stamp[ra];
       end
@@ -305,13 +306,14 @@ module rv64_bpu #(
   end
 
   for (genvar o = 0; o < NP; o++) begin : g_bim
-    (* no_rw_check *) logic [1:0] bim [BIM_ENTRIES / HB];
+    // (block RAM although it is small: its address is the end of the longest loop, and it takes that in a register)
+    (* no_rw_check, ram_style = "block" *) logic [1:0] bim [BIM_ENTRIES / HB];
     logic [1:0] q;
 `ifndef YOSYS
     initial for (int i = 0; i < BIM_ENTRIES / HB; i++) bim[i] = 2'b01;
 `endif
     always_ff @(posedge clk) begin
-      if (nx_valid)  q <= bim[nx_pc[BO +: BIM_IW]];
+      if (nx_valid[1])  q <= bim[nx_pc[BO +: BIM_IW]];
       if (bim_we[o]) bim[u_pc[BO +: BIM_IW]] <= bim_new;
     end
     assign bc[o] = q;
@@ -323,7 +325,7 @@ module rv64_bpu #(
   logic [LKW-1:0] lk_nx, lk;                         // from this group; for this group
   logic           lk_v;                              // there was one
   logic           lk_en;
-  assign lk_en = nx_valid && nx_group;               // (what a redirect reads isn't used: lk_v)
+  assign lk_en = nx_valid[2] && nx_group;               // (what a redirect reads isn't used: lk_v)
   always_ff @(posedge clk) if (lk_en) lk <= lk_nx;
 
   logic [TT-1:0]  pc_t, u_pc_t;                      // the PC's part of the tag
@@ -518,7 +520,7 @@ module rv64_bpu #(
       rd_ok <= 1'b0;
       lk_v  <= 1'b0;
     end else begin
-      if (nx_valid)       rd_ok <= 1'b1;
+      if (nx_valid[2])    rd_ok <= 1'b1;
       if (rec_valid)      lk_v  <= 1'b0;
       else if (lk_en)     lk_v  <= 1'b1;
       if (rec_valid) begin

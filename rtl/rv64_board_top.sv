@@ -186,7 +186,7 @@ module rv64_board_top #(
       .retire_we (), .retire_rd (), .retire_wdata (), .retire_late (), .retire_lid (),
       .retire_fp (), .retire_fid (), .fp_wb_valid (), .fp_wb_id (), .fp_wb_data (), .fp_wb_fflags (),
       .late_wb_valid (), .late_wb_lid (), .late_wb_data (), .retire_st (), .retire_st_addr (),
-      .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_we1 (), .retire_rd1 (),
+      .retire_st_be (), .retire_st_data (), .retire_pc1 (), .retire_inst1 (), .retire_swap (), .retire_st1 (), .retire_st_addr1 (), .retire_st_data1 (), .retire_we1 (), .retire_rd1 (),
       .retire_wdata1 (),
       .trap_valid (), .trap_cause (), .trap_pc (), .trap_instret (), .bp_mispredict (),
       .irq_software (msip), .irq_timer (mtip), .irq_external (plic_m), .irq_external_s (plic_s), .mtime (mtime)
@@ -273,7 +273,7 @@ module rv64_board_top #(
     .s_awaddr (x_awaddr), .s_awlen (x_awlen), .s_awvalid (x_awvalid), .s_awready (x_awready),
     .s_wdata (x_wdata), .s_wstrb (x_wstrb), .s_wlast (x_wlast), .s_wvalid (x_wvalid), .s_wready (x_wready),
     .s_bresp (s_bresp[0]), .s_bvalid (x_bvalid), .s_bready (x_bready),
-    .s_arid (x_arid), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
+    .s_arid (x_arid), .s_arkill (1'b0), .s_araddr (x_araddr), .s_arlen (x_arlen), .s_arvalid (x_arvalid), .s_arready (x_arready),
     .s_rid (s_rid[0]), .s_rdata (s_rdata[0]), .s_rresp (s_rresp[0]), .s_rlast (s_rlast[0]),
     .s_rvalid (x_rvalid), .s_rready (x_rready),
     .m_awaddr (m_awaddr), .m_awlen (m_awlen), .m_awvalid (m_awvalid), .m_awready (m_awready),

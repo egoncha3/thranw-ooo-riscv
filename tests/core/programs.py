@@ -837,6 +837,7 @@ def random_program(seed: int, length: int = 400, irq: dict | None = None,
                 base = f"addi x28, x31, {rng.randrange(0, BUF_WORDS * 4, al)}"
             else:
                 base = f"li x28, {big_offset(rng, al)}\n    add x28, x28, x19"
+            m += ("", ".rl", ".aqrl", "", ".aq")[len(items) % 5]
             items.append(f"{base}\n    {m} {rd()}, {rs()}, (x28)")
         elif kind == "lrsc":
             # LR/SC pair: same address (succeeds), another address or none (fails)
@@ -1041,15 +1042,15 @@ def random_order(seed: int, length: int = 350, paged: dict | None = None) -> str
     return wrap("".join(out), rng, paged=paged)
 
 
-def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None) -> str:
-    """I-cache stress: short blocks of code at the same places of six pages (more lines per
-    set than ways), visited in random order through a list of addresses. Some run on into the
+def random_fetch(seed: int, jumps: int = 260, paged: dict | None = None, pages: int = 6) -> str:
+    """I-cache stress: short blocks of code at the same places of `pages` pages (more
+    lines per set than ways, if there are enough), visited in random order through a list of addresses. Some run on into the
     next line, some end with the page. Now and then a block is patched, then FENCE.I."""
     rng = random.Random(seed)
     slots = {0: 16, 64: 16, 128: 16, 4096 - 64: 8, 4096 - 32: 8}     # place: instructions that fit
     step = "    ld   x12, 0(x11)\n    addi x11, x11, 8\n    jr   x12\n"      # on to the next in the list
     code, n_blk = "", 0
-    for _ in range(6):
+    for _ in range(pages):
         code += "    .balign 4096\n"
         at = 0
         for place, room in slots.items():
@@ -1153,6 +1154,7 @@ def random_device(seed: int, length: int = 160, paged: dict | None = None) -> st
             reg = "x14"
         elif atomic and not load and rng.random() < 0.15:
             m, n = rng.choice([("amoadd.d", 8), ("amoxor.w", 4), ("amoswap.d", 8)])
+            m += ("", ".rl", "", ".aqrl", "")[len(out) % 5]
             out.append(f"    addi x12, {reg}, {off & -n}\n    {m} {r()}, {r()}, (x12)\n")
             dirty[b] = True
             return
