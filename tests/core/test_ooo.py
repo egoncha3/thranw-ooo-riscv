@@ -820,7 +820,7 @@ _FIRST_PORT_DATA = "".join(f"""
         ld   x11, 72(x7)
         add  x9, x9, x12
         add  x8, x10, x9
-""".replace("        sd   x8", "        addi x8, x7, 1\n" + "        addi x8, x8, 1\n" * n + "        sd   x8") for k, n in enumerate([*range(4, 11)] * 3))
+""".replace("        sd   x8", "        addi x8, x7, 1\n" + "        addi x8, x8, 1\n" * n + "        sd   x8") for k, n in enumerate([*range(3, 15)] * 3))
 
 # The load behind the walk stays in lookup, because all MSHRs are taken, when the store gets its address: the same
 # doubleword or, every second round, the one next to it. Lines 160 bytes apart: the second-level cache doesn't fetch
