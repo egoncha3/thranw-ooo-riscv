@@ -53,7 +53,7 @@ Verilator comes first on `PATH`.
 - **Target board: RFSoC 4x2** (Zynq UltraScale+ ZU48DR: about 425,000 LUTs, 4,272 DSPs, 38 Mb
   of BRAM, 4 GB of DDR4 on the programmable logic). Size is no longer the limit there, clock and
   wiring are. With 16 KiB caches the design no longer fits the ECP5 that compared the clocks of
-  earlier versions. **Vivado: 152 MHz in order, 137 MHz out of order** (ZU7EV; `fpga/README.md`).
+  earlier versions. **Vivado: 152.7 MHz in order, 138.2 MHz out of order** (ZU7EV; `fpga/README.md`).
 - A second-level cache (`rv64_l2`, off unless `L2_KB` is set; 512 KiB recommended) takes a quarter of the cycles off
   Ubuntu with a memory 30 cycles away, 43% at 60. Its clock on the chip has not been measured: `timing.tcl ... l2=256`.
   It has not run on Icarus either.
@@ -78,11 +78,11 @@ Verilator comes first on `PATH`.
 - Cuts for the clock of the out-of-order core (`fpga/README.md`, "From 131.8 towards 150 MHz"): 131.8 -> 137.0 MHz in Vivado (commit
   7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
   cycles with 512 KiB). A second set (commit 1c99e32) went through the rest of the report, without a lost cycle by the kernels and
-  CoreMark. Neither has been through Vivado yet.
+  CoreMark: 138.2 MHz. Wires are the limit now, not logic (`fpga/README.md`).
 - Fewer cycles in the in-order core: loads, stores, branches and jumps in lane 1 as well, whole lines not read, two neighbouring SD
   at once, a D-TLB of 16 entries. Ubuntu's user part with 512 KiB L2: 54.53 -> 46.36 million cycles (-15%). `CORE=inorder
   scripts/profile/run.sh` shows what each lost issue slot waited for. CoreMark 3.75 -> 4.14 per MHz. Slower: membench's scatter (4.5%) and copy (2.5%).
-  Not through Vivado yet (`fpga/README.md`, "The second lane").
+  152.7 MHz in Vivado (`fpga/README.md`, "The second lane").
   Tried and not kept: 8 entries in the load-miss queue (0.1%), atomics that start before the store buffer is empty (0.5%).
 - The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
   memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),

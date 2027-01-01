@@ -39,11 +39,13 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 
 | | Clock | Asked for | LUTs | FF | Slowest path |
 |---|---:|---:|---:|---:|---|
-| **In-order** (commit cda1c2b) | **151.6 MHz** | 150 | 53,022 | 13,764 | store data in M1 -> result register of M2, 23 levels |
+| **In-order, memory and branch instructions in the second lane** (commit 8319d7a) | **152.7 MHz** | 150 | | | |
+| In-order (commit cda1c2b) | 151.6 MHz | 150 | 53,022 | 13,764 | store data in M1 -> result register of M2, 23 levels |
 | an older version | 130.3 MHz | 125 | 46,991 | 11,693 | load leaving M2 -> `minstret` enable, 23 levels |
 | the same | 107.9 MHz | 100 | 46,374 | 11,616 | load data -> alignment -> forwarding -> operand register; 80% of it wires |
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
-| **Out-of-order, cut for the clock** (commit 7285c09) | **137.0 MHz** | 150 | 101,626 | 23,615 | load data -> address -> ready bits of the issue queue, 28 levels |
+| **Out-of-order, second set of cuts, register copies** (commit 1c99e32) | **138.2 MHz** | 150 | 100,855 | 24,753 | byte masks of the store queue -> load-miss queue data, 13 levels, 7.2 ns: mostly wires |
+| Out-of-order, cut for the clock (commit 7285c09) | 137.0 MHz | 150 | 101,626 | 23,615 | load data -> address -> ready bits of the issue queue, 28 levels |
 | Out-of-order, three wide, second memory port (commit 19a19ac) | 131.8 MHz | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
 | the same without the second port (commit 89e2430) | 129.9 MHz | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
 | Two wide, with two more registers (mispredict; decode / rename) and the TAGE predictor | **132.3 MHz** | 150 | 84,075 | 25,545 | load data -> alignment -> address operand of the next load, 18 levels |
@@ -51,11 +53,11 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
 | before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
 
-**The second lane** (in-order core: loads, stores, branches and jumps in lane 1, whole lines, 16 entries in the D-TLB) hasn't been through
-Vivado. Yosys and `paths.py`, whole SoC with F and D: 84,591 -> 89,245 LUT4 (+5.5%), 14,256 -> 14,899 flip-flops, longest path 29.0 -> 30.1 ns.
+**The second lane** (in-order core: loads, stores, branches and jumps in lane 1, whole lines, 16 entries in the D-TLB): 152.7 MHz in
+Vivado, so it cost no clock. Before that, Yosys and `paths.py`, whole SoC with F and D: 84,591 -> 89,245 LUT4 (+5.5%), 14,256 -> 14,899 flip-flops, longest path 29.0 -> 30.1 ns.
 Builds with nearly the same logic were up to 2.5 ns apart on one path, so this says little about the clock. By endpoint:
 - fetch queue -> decode -> may two issue -> fetch queue: 28.9 -> 29.4. It was 30.8 when the pairing rules used the decoder's outputs; now they
-  look at the opcodes. If Vivado names this path, look there first.
+  look at the opcodes. If Vivado ever names this path, look there first.
 - load data -> address -> D-TLB -> commit -> CSRs: 27.6 -> 30.1 (27.4 in the build before). The D-TLB of 16 entries is on it.
 - load data -> forwarding -> operand registers: 29.0 -> 29.0.
 What lane 1 lends out (branch unit, memory address) is chosen by a register, together with the late operand, so that nothing is added in front of them.
@@ -293,7 +295,7 @@ The longest path by Yosys for UltraScale+ (whole core with F and D; delays by a 
 Logic: 86,400 -> 91,000 LUTs, 22,200 -> 23,400 flip-flops.
 
 **Vivado (commit 7285c09, 150 MHz asked for): 137.0 MHz**, 101,626 LUTs, 23,615 flip-flops. Less than hoped for: 30 paths alone kept it below
-142 MHz, load data -> address -> translation -> "a load starts next" -> ready bits. Cut since then, not measured in Vivado yet:
+142 MHz, load data -> address -> translation -> "a load starts next" -> ready bits. Cut since then:
 
 | Paths | Cut | Cycles |
 |---|---|---|
@@ -302,7 +304,7 @@ Logic: 86,400 -> 91,000 LUTs, 22,200 -> 23,400 flip-flops.
 | class of a queue entry -> select | one-hot | the same |
 | write beat -> device registers -> read answer -> D$ | a read waits for the whole write | not visible |
 
-**Second set** (commit 1c99e32, not measured in Vivado yet), against the rest of that report:
+**Second set** (commit 1c99e32), against the rest of that report:
 
 | Paths | Cut | Cycles |
 |---|---|---|
@@ -321,6 +323,10 @@ Ubuntu's user part (512 KiB L2): 35.50 million cycles, as with the register copi
 copies of rename (`docs/ooo.md`), which are worth 3.7% on CoreMark; without them it was 89,943 LUTs. At the top now: store
 queue -> D$ tags -> dirty bits, LRU and MSHRs; flush -> store queue; the prediction loop. Below that a stage between select and
 register read would come next, with a bubble per mispredict.
+
+**Vivado (commit 1c99e32, 150 MHz asked for): 138.2 MHz**, 100,855 LUTs, 24,753 flip-flops: only 1.2 MHz more, although the longest path fell
+from 28 to 13 levels of logic. It still takes 7.2 ns, so most of it is wires now, and about 3,000 paths of 9 to 15 levels are
+nearly as long. Cutting more logic alone won't help much; what is left is fewer readers per register and shorter distances.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide
