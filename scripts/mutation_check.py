@@ -1037,7 +1037,7 @@ MUTATIONS = {
         'assign miss_ok = ('),
     "ooo_special_speculative": (
         'rv64_ooo_lsu.sv',
-        'head_valid && (a_rob == rob_head) &&',
+        '!sp_busy && head_valid && (a_rob == rob_head) &&',
         'head_valid &&'),
     "ooo_special_passes_stores": (
         'rv64_ooo_lsu.sv',
@@ -3354,8 +3354,8 @@ MUTATIONS = {
         "fence   = 1'b0;"),
     "ooo_fence_before_older_loads_done": (
         'rv64_ooo_lsu.sv',
-        'assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head);',
-        'assign a_go_fn = a_live && a_fence;'),
+        'assign a_go_fn = a_live && a_fence && head_valid && (a_rob == rob_head) &&',
+        'assign a_go_fn = a_live && a_fence &&'),
     "ooo_fence_lets_loads_pass": (
         'rv64_ooo_core.sv',
         '.d_amo     (d_amo | d_fence),',
