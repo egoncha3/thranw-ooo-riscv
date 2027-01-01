@@ -34,6 +34,27 @@ def run(name: str, asm: str, mode: dict, **more) -> tuple[dict, Counter]:
     return res, peer.check_order(iss.shared_log, res["peer"]) if shared else Counter()
 
 
+A, B = 0x8010_0000, 0x8010_0020
+HIST = {A: [[10, 1, 0], [20, 2, 1], [30, 3, 0], [40, 4, 1]], B: [[15, 5, 1], [25, 6, 0], [35, 7, 1]]}
+RW, R_R, ORW_W = ("fence", 0x33), ("fence", 0x22), ("fence", 0x71)
+load, store = (lambda a, v: ("load", a, 4, v)), (lambda a, v: ("store", a, 4, v))      # noqa: E731
+FINE = [load(A, 0x13), load(B, 5), store(A, 1), load(A, 2), R_R, load(B, 5), store(A, 3), ("device write", 0x200_0000), ORW_W, store(B, 6), RW, load(B, 7), load(A, 3)]
+WRONG = {"goes back": [load(A, 2), load(A, 0x13)], "before the own store": [store(A, 3), load(A, 2)], "own store before what was read": [load(A, 4), store(A, 3)],
+         "never written": [load(A, 9)], "old behind FENCE r,r": [load(A, 4), R_R, load(B, 5)], "old behind FENCE w,r": [store(A, 3), RW, load(B, 5)],
+         "something between an atomic's read and write": [("amo", A, 4, 1, 3, 0)], "SC in spite of a write": [("lr", A, 4, 1, None, 0), ("sc", A, 4, 0, 3, 0)],
+         "device write too late": [("device write", 0x200_0000), ORW_W, store(A, 1)]}
+
+
+def test_the_order_check():
+    """It finds what it is there for."""
+    hist = {"hist": {str(a): h for a, h in HIST.items()}, "device": [22]}
+    peer.check_order(FINE, hist)
+    for what, log in WRONG.items():
+        with pytest.raises(AssertionError):
+            peer.check_order(log, hist)
+            print("not noticed:", what)
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_lines_taken(seed):
     """Lines come and go, but nobody changes them: everything as on one core."""

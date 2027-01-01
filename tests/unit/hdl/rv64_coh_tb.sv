@@ -1,5 +1,5 @@
 // rv64_coh_tb.sv - one out-of-order core (COH = 1) and a second D$ ("peer") that the test plays the load/store unit for, kept
-// coherent by rv64_hub in front of the real L2. Around the core what rv64_soc has: CLINT, test I/O. Not a SoC, only for tests:
+// coherent by rv64_hub in front of the real L2. Around the core what rv64_soc has: CLINT, UART, PLIC, test I/O. Not a SoC, only for tests:
 // program_tb.py runs programs on it, tb_peer.py drives the peer (ports q_*: see rv64_dcache).
 
 module rv64_coh_tb #(
@@ -119,7 +119,6 @@ module rv64_coh_tb #(
 );
 
   assign core_fpu = FPU;
-  assign {uart_tx_valid, uart_tx_data} = '0;
 
   // ------------------------------------------------------------ core <-> xbar
   logic [31:0] awaddr, araddr;
@@ -137,7 +136,7 @@ module rv64_coh_tb #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   logic [63:0] mtime;
-  logic        msip, mtip;
+  logic        msip, mtip, plic_m, plic_s;
 
   logic [1:0]       s_arvalid, s_arready, s_rready, s_awvalid, s_awready, s_wlast, s_wvalid, s_wready, s_bvalid, s_bready;
   logic [1:0][31:0] s_araddr, s_awaddr;
@@ -201,8 +200,8 @@ module rv64_coh_tb #(
       .retire_st_addr2 (retire_st_addr2), .retire_st_be2 (retire_st_be2), .retire_st_data2 (retire_st_data2),
       .trap_valid (trap_valid), .trap_cause (trap_cause), .trap_pc (trap_pc),
       .trap_instret (trap_instret), .bp_mispredict (bp_mispredict),
-      .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1]),
-      .irq_external_s (1'b0),
+      .irq_software (msip), .irq_timer (mtip), .irq_external (ext_irq_sync[1] || plic_m),
+      .irq_external_s (plic_s),
       .mtime (mtime)
     );
     assign retire_late   = 1'b0;                 // values are known at commit
@@ -307,13 +306,32 @@ module rv64_coh_tb #(
     .s_rlast (z_rlast[2]), .s_rvalid (z_rvalid[2]), .s_rready (z_rready[2]),
     .reg_addr (t_addr), .reg_we (t_we), .reg_re (t_re), .reg_wdata (t_wdata), .reg_be (t_be),
     .reg_wait (1'b0),
-    .reg_rdata (64'b0)
+    .reg_rdata (t_plic ? plic_rdata : t_uart ? {56'b0, uart_rdata} : 64'b0)
   );
 
+  logic [7:0]  uart_rdata;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [15:0] uart_divisor;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic        uart_irq;
+  logic [63:0] plic_rdata;
   assign t_plic = t_addr[26];
   assign t_uart = !t_plic && t_addr[12];
   assign t_dma  = !t_plic && !t_addr[12] && t_addr[13];
   assign t_test = !t_plic && !t_addr[12] && !t_addr[13];
+
+  rv64_uart u_uart (
+    .clk (clk), .rst_n (rst_n), .addr (t_addr[5:3]), .we (t_we && t_uart && t_be[0]),
+    .re (t_re && t_uart && t_be[0]), .wdata (t_wdata[7:0]), .rdata (uart_rdata), .irq (uart_irq),
+    .tx_valid (uart_tx_valid), .tx_data (uart_tx_data), .tx_ready (1'b1), .tx_idle (1'b1),
+    .rx_valid (uart_rx_valid), .rx_data (uart_rx_data), .divisor (uart_divisor)
+  );
+
+  rv64_plic #(.SOURCES(8)) u_plic (
+    .clk (clk), .rst_n (rst_n), .src ({6'b0, uart_irq, 1'b0}),
+    .addr (t_addr[21:3]), .we (t_we && t_plic), .re (t_re && t_plic), .be (t_be),
+    .wdata (t_wdata), .rdata (plic_rdata), .irq_m (plic_m), .irq_s (plic_s)
+  );
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
