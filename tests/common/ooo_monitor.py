@@ -372,7 +372,7 @@ async def monitor(dut, seen: Counter) -> None:
         if fp is not None:
             fs_v, fs_rob = i(c.fs_v), fields(i(c.fs_rob), rb, 5)
             in_pipe = [r for k, r in enumerate(fs_rob) if fs_v >> k & 1]
-            want_mul = i(iq.v) & i(iq.ready)
+            want_mul = i(iq.v) & i(iq.ready) & ~(i(iq.mw) if i(iq.lo) else 0)
             seen["five FP operations in flight"] += fs_v == 31
             seen["MUL held back for an FP result"] += not i(c.mul_ok) and any(
                 want_mul >> k & 1 and i(iq.kmul) >> k & 1 for k in range(n_iq))
