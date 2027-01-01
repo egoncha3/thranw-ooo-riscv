@@ -65,7 +65,9 @@ module rv64_dcache #(
   input  logic          ld_box,
   output logic          ld_hit,
   output logic [63:0]   ld_data,                 // the doubleword
-  output logic [63:0]   ld_val,                  // the load's result: aligned and extended (rv64_ldfmt)
+  output logic [63:0]   ld_val,                  // the load's result: aligned and extended (rv64_ldfmt), ORed with
+  input  logic [63:0]   ld_fw,                   // ... what the user has for it, in the same form (0 elsewhere)
+  input  logic [7:0]    ld_fwm,                  // ... and which bytes
   output logic          ld_wait,
   output logic [MW-1:0] ld_mshr,
 
@@ -104,7 +106,7 @@ module rv64_dcache #(
   input  logic [7:0]    sp_be,
   input  logic [4:0]    sp_amo_op,               // inst[31:27]
   input  logic          sp_amo_d,                // .D (else .W)
-  input  logic          sp_soon,                 // an atomic, sp_req comes in the next cycle: may start already
+  input  logic          sp_soon,                 // an atomic, sp_req probably comes in the next cycle: may start already
   output logic          sp_done,                 // one-cycle pulse, results valid
   output logic [63:0]   sp_rdata,
   output logic          sp_wrote,                // the atomic wrote memory ...
@@ -168,7 +170,8 @@ module rv64_dcache #(
   assign wb_full = wb_v[wb_tail];
 
   // Special-operation sequencer
-  typedef enum logic [2:0] {S_IDLE, S_FLUSH, S_DRAIN, S_UNC, S_LOOK, S_AMO, S_CBO, S_DONE} state_t;
+  // (bit 3: not idle. Port 1's address hangs on it)
+  typedef enum logic [3:0] {S_IDLE = 4'd0, S_FLUSH = 4'd9, S_DRAIN, S_UNC, S_LOOK, S_AMO, S_CBO, S_DONE} state_t;
   (* fsm_encoding = "none" *) state_t state;
   logic [WAYS-1:0] amo_way;
   logic [63:0]     amo_dw;
@@ -178,15 +181,17 @@ module rv64_dcache #(
   // Port 0: loads. Port 1: stores, atomics and the flush scan.
   logic [IW-1:0] p0_idx, p1_idx;
   logic [26:0]   p0_line, p1_line;
-  logic          p1_req, p0_wbh, p1_wbh;          // (wbh: in the write-back queue)
+  logic          p1_req, p1_wbh;                  // (wbh: in the write-back queue)
   assign p0_line = ld_addr[31:5];
   logic          pf_turn;                         // port 1 looks up `pf`, not the store
   logic          pf_hw;                           // ... no, `hp`
   logic [26:0]   alt_line;                        // the line of either, chosen the cycle before
-  assign p1_line = (state != S_IDLE) ? sp_addr[31:5] : pf_turn ? alt_line : st_addr[31:5];
+  logic          idle;
+  assign idle    = !state[3];
+  assign p1_line = !idle ? sp_addr[31:5] : pf_turn ? alt_line : st_addr[31:5];
   assign p0_idx  = p0_line[IW-1:0];
   assign p1_idx  = (state == S_FLUSH) ? f_set : p1_line[IW-1:0];
-  assign p1_req  = ((pf_turn || st_req) && state == S_IDLE) || (state == S_LOOK);
+  assign p1_req  = ((pf_turn || st_req) && idle) || (state == S_LOOK && sp_req);
 
   // Per way: tag, valid and dirty bit at each port's set
   logic [WAYS-1:0][TW-1:0] p0_t, p1_t;
@@ -246,9 +251,8 @@ module rv64_dcache #(
   always_comb begin
     p0_mm = 1'b0;  p1_mm = 1'b0;  p0_mid = '0;
     p0_pw = '0;    p1_pw = '0;    p0_mway = '0;
-    p0_wbh = 1'b0; p1_wbh = 1'b0;
+    p1_wbh = 1'b0;
     for (int i = 0; i < WBS; i++) begin
-      if (wb_v[i] && wb_line[i] == p0_line) p0_wbh = 1'b1;
       if (wb_v[i] && wb_line[i] == p1_line) p1_wbh = 1'b1;
     end
     free_v = 1'b0; free_id = '0;
@@ -274,18 +278,17 @@ module rv64_dcache #(
   assign p1_vw = (p1_e != '0) ? lowest(p1_e) : p1_lru;
   assign p0_vd = (p0_vw & p0_d) != '0;
   assign p1_vd = (p1_vw & p1_d) != '0;
-  // A miss can start: free MSHR and way, room for a dirty victim, and the
-  // line itself is not still on its way to memory
-  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full) &&
-                 !p0_wbh;
+  // A miss can start: free MSHR and way, room for a dirty victim. And for a store's: the line itself is not still
+  // on its way to memory. (A load's starts all the same, but isn't sent before: `m_wb`)
+  assign p0_ok = free_v && !p0_mm && (p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full);
   assign p1_ok = (free_v || p1_new) && !p1_mm && (p1_vw & p1_pw) == '0 && (!p1_vd || !wb_full) &&
-                 !p1_wbh && !(st_soon && state == S_IDLE && !pf_turn);
-  assign p1_new = st_full && state == S_IDLE && !pf_turn;
+                 !p1_wbh && !(st_soon && idle && !pf_turn);
+  assign p1_new = st_full && idle && !pf_turn;
 
   // Used: by a load (also one of a line on its way), by a store or atomic, and
   // a new line as its refill starts
   logic look_hit;
-  assign look_hit = (state == S_LOOK) && p1_h != '0;
+  assign look_hit = (state == S_LOOK) && sp_req && p1_h != '0;
   rv64_plru #(.SETS(SETS), .WAYS(WAYS), .R(2), .T(3)) u_lru (
     .clk (clk), .rst_n (rst_n),
     .r_idx ({p1_idx, p0_idx}), .r_way ({p1_lru, p0_lru}),
@@ -381,7 +384,7 @@ module rv64_dcache #(
   assign ld_data  = ld_byp ? fill_data : rd_way;
   // The result: each way's aligned before the way is known
   logic [WAYS-1:0][63:0] fw;
-  logic [63:0]           f_way_v, f_byp;
+  logic [63:0]           f_byp;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [WAYS:0][7:0]    f_m;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -393,24 +396,28 @@ module rv64_dcache #(
   end
   rv64_ldfmt u_fmt_byp (.funct3 (ld_f3), .lo (ld_addr[2:0]), .box (ld_box), .data (fill_data), .mask (8'hFF),
                         .fdata (f_byp), .fmask (f_m[WAYS]));
+  // (one-hot over all sources, byte by byte, 0 without a load: so the choice is made in one go)
   always_comb begin
-    f_way_v = 64'b0;
-    for (int w = 0; w < WAYS; w++) if (ld_way[w]) f_way_v = f_way_v | fw[w];
+    ld_val = ld_fw;
+    for (int b = 0; b < 8; b++) begin
+      for (int w = 0; w < WAYS; w++)
+        if (ld_req && ld_way[w] && !ld_byp && !ld_fwm[b]) ld_val[8*b +: 8] = ld_val[8*b +: 8] | fw[w][8*b +: 8];
+      if (ld_req && ld_byp && !ld_fwm[b])                 ld_val[8*b +: 8] = ld_val[8*b +: 8] | f_byp[8*b +: 8];
+    end
   end
-  assign ld_val   = ld_byp ? f_byp : f_way_v;
   assign ld_wait  = ld_req && ld_miss_ok && !ld_hit && (p0_mm || go0);
   assign ld_mshr  = p0_mm ? p0_mid : free_id;
 
   // =============================================================== stores
   logic st_hit, st_clash;
-  assign st_hit   = st_req && !pf_turn && (state == S_IDLE) && p1_h != '0;
+  assign st_hit   = st_req && !pf_turn && idle && p1_h != '0;
   // the bank is taking a refill beat, or a load that misses would evict this line
   // (whether its refill starts now isn't waited for: that is known late)
   assign st_clash = (fill_valid && fill_beat == st_addr[4:3]) ||
                     (ld_req && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);
   assign st_ack   = st_hit && !st_clash;
   assign hp_done  = pf_hw;
-  assign pf_done  = pf_turn && !pf_hw && (state == S_IDLE) && (p1_h != '0 || p1_mm || go1);
+  assign pf_done  = pf_turn && !pf_hw && idle && (p1_h != '0 || p1_mm || go1);
 
   // An atomic of a line that is there needn't wait for refills, only for the bank if a beat takes it
   logic amo_clash;
@@ -467,7 +474,13 @@ module rv64_dcache #(
   assign fill_data  = rd_data;
   assign fill_last  = fill_valid && (fill_beat == 2'd3);      // beats come in order
 
-  assign rd_req = m_v & ~m_sent;
+  // The line may still be on its way to memory: its read has to wait until that write is confirmed
+  logic [MSHRS-1:0] m_wb;
+  always_comb begin
+    m_wb = '0;
+    for (int i = 0; i < MSHRS; i++) for (int j = 0; j < WBS; j++) if (wb_v[j] && wb_line[j] == m_line[i]) m_wb[i] = 1'b1;
+  end
+  assign rd_req = m_v & ~m_sent & ~m_wb;
   for (genvar g = 0; g < MSHRS; g++) begin : g_rd
     assign rd_addr[g] = {m_line[g], 5'b0};
   end
@@ -508,7 +521,7 @@ module rv64_dcache #(
     two_free = 1'b0;
     for (int i = 0; i < MSHRS; i++) for (int j = 0; j < i; j++) if (!m_v[i] && !m_v[j]) two_free = 1'b1;
   end
-  assign hp_go = hp_req && !pf_hw && !sp_req && state == S_IDLE && !pf_turn && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
+  assign hp_go = hp_req && !pf_hw && !sp_req && idle && !pf_turn && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
 
   // ================================================================= state
   always_ff @(posedge clk or negedge rst_n) begin
@@ -540,7 +553,7 @@ module rv64_dcache #(
       sp_new     <= 64'b0;
     end else begin
       // The store's line is on its way, no beat of it yet: time for a later store
-      pf_turn <= ((state == S_IDLE) && !pf_turn && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
+      pf_turn <= (idle && !pf_turn && st_req && p1_mm && !fill_valid && pf_req) || hp_go;
       pf_hw   <= hp_go;
       alt_line <= hp_go ? hp_line : pf_addr[31:5];     // (pf_req and pf_addr stay as they are for the next cycle)
       hp_late <= (!hp_req || pf_hw) ? 3'd0 : (hp_late == 3'd7) ? 3'd7 : hp_late + 3'd1;
@@ -603,7 +616,9 @@ module rv64_dcache #(
           if (ur_valid || (sp_we && wr_ack)) state <= S_DONE;
         end
 
-        S_LOOK: if (look_hit) begin                 // (a miss refills first, via port 1)
+        S_LOOK: if (!sp_req) begin                  // announced, but it didn't come
+          if (!sp_soon) state <= S_IDLE;
+        end else if (look_hit) begin                 // (a miss refills first, via port 1)
           amo_way <= p1_h;
           amo_dw  <= rd_way;
           state   <= S_AMO;

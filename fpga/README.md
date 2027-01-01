@@ -293,8 +293,25 @@ Logic: 86,400 -> 91,000 LUTs, 22,200 -> 23,400 flip-flops.
 | class of a queue entry -> select | one-hot | the same |
 | write beat -> device registers -> read answer -> D$ | a read waits for the whole write | not visible |
 
-What is left at the top is the execute loop itself (load data or result -> ALU -> bypass -> operand), decode, and the fetch PC
--> predictor RAMs. Below that a stage between select and register read would come next, with a bubble per mispredict.
+**Second set** (commit 1c99e32, not measured in Vivado yet), against the rest of that report:
+
+| Paths | Cut | Cycles |
+|---|---|---|
+| load data or result -> ALU -> register file's read ports -> all operands | results stop in the write register, EX takes them from there; the ALU as four groups that are ORed | the same |
+| store queue, D$ ways, refill beat -> load data | one choice over all of them, byte by byte | the same |
+| flush -> dispatch -> contents of queue entries | free entries take anything, only the valid bits wait | the same |
+| flush -> issue -> wakeup -> ready bits | wakeups don't look at the squash | the same |
+| flush -> dispatch -> slot after slot of the rename maps | all maps worked out, chosen at the end | the same |
+| store's address -> all loads that have read | a cycle later, from registers | the same |
+| address -> translation -> the D$ starts an atomic | it starts before that is known, and drops it | the same |
+| write-back queue -> may a load miss start | it starts; its read waits for the write-back | the same |
+| head of the parcel buffer -> second, third instruction | a register for each parcel's place; immediates made after the decode register | the same |
+| fetch PC -> bimodal counters | block RAM | the same |
+
+Ubuntu's user part (512 KiB L2): 35.50 million cycles, as with the register copies alone. Yosys' longest path: 11.03 -> 10.27 (the same rule as above). Logic 91,977 -> 94,162 LUTs, 23,686 -> 24,581 flip-flops, with the register
+copies of rename (`docs/ooo.md`), which are worth 3.7% on CoreMark; without them it was 89,943 LUTs. At the top now: store
+queue -> D$ tags -> dirty bits, LRU and MSHRs; flush -> store queue; the prediction loop. Below that a stage between select and
+register read would come next, with a bubble per mispredict.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide

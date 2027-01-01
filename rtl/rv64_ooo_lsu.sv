@@ -102,7 +102,9 @@ module rv64_ooo_lsu
   input  logic [63:0]   i_op1,
   input  logic [63:0]   i_op2,
   input  logic [IXW-1:0] i_ix,                   // issue-queue entry
-  input  logic          i_op1_ld,                // operand comes from the align stage
+  input  logic [W+3:0]  i_o1,                    // which operand it is, one-hot: {write registers, align stage, i_op1}
+  input  logic [W+3:0]  i_o2,
+  input  logic [W+1:0][63:0] wr,                 // the register file's write registers
   input  logic [63:0]   i_imm,
   input  logic [2:0]    i_funct3,
   input  logic          i_box,                   // FLW: NaN-box the word
@@ -118,7 +120,7 @@ module rv64_ooo_lsu
   input  logic          b_valid,
   input  logic [RW-1:0] b_i_rob,
   input  logic [63:0]   b_i_op1,
-  input  logic          b_i_op1_ld,
+  input  logic [W+3:0]  b_i_o1,
   input  logic [IXW-1:0] b_i_ix,
   input  logic [63:0]   b_i_imm,
   input  logic [1:0]    b_i_size,
@@ -126,8 +128,8 @@ module rv64_ooo_lsu
   output logic          iq_b_done,
   output logic          iq_b_retry,              // not an ordinary one: to the first port
   output logic [IXW-1:0] iq_b_ix,
-  output logic          bs_done,                 // finished: the data was there already
-  output logic [RW-1:0] bs_rob,
+  output logic [1:0]    vs_done,                 // stores finished: address (a cycle ago) and data are there
+  output logic [1:0][RW-1:0] vs_rob,
 
   // Answers to the issue queue
   input  logic          old_v,
@@ -146,7 +148,7 @@ module rv64_ooo_lsu
   input  logic [SW-1:0] s_sq,
   input  logic [1:0]    s_size,
   input  logic [63:0]   s_op,
-  input  logic          s_op_ld,                 // comes from the align stage
+  input  logic [W+3:0]  s_o,
 
   // The load in the lookup stage, for early wakeup
   output logic [PW-1:0]    lk_tag,
@@ -233,22 +235,19 @@ module rv64_ooo_lsu
   assign kill_age = kill_rob - rob_head;
 
   // ================================================================== AGU
-  logic          a_v, a_op1_ld, a_we, a_amo, a_rl, a_old, a_retry, a_box, a_fence;
+  logic          a_v, a_we, a_amo, a_rl, a_old, a_retry, a_box, a_fence;
   logic [1:0]    a_cbo;
   logic [IXW-1:0] a_ix;
   logic [RW-1:0] a_rob;
   logic [4:0]    a_amo_op;
   logic [PW-1:0]    a_d;
-  logic [63:0]   a_op1, a_imm;
+  logic [63:0]   a_imm;
   logic [2:0]    a_f3;
   logic [SW:0]   a_sq;
   logic          a_kill, a_leave;
   logic [63:0]   op1, op2, va;
-  logic [RW-1:0]    a_age;
-  assign a_age  = a_rob - rob_head;
   assign a_old  = old_v && (old_rob == a_rob);
   assign a_kill = a_sq_k[rp];
-  assign op1    = a_op1_ld ? ld_val : a_op1;
   assign va     = op1 + a_imm;
 
   // ---- translation
@@ -330,7 +329,7 @@ module rv64_ooo_lsu
   assign iq_ag_done  = exc_v || a_go_st || (sp_busy && sp_done) || a_go_fn;
   assign iq_ag_retry = a_retry;
   assign iq_ag_ix    = a_ix;
-  assign ag_done = exc_v || (a_go_st && sq_dv[ax]) || a_go_fn ||
+  assign ag_done = exc_v || a_go_fn ||
                    (sp_busy && sp_done && a_we && !a_amo);
   assign ag_rob  = a_rob;
 
@@ -342,8 +341,8 @@ module rv64_ooo_lsu
   logic [1:0]         as_v, a_sq_k;              // valid; squashed now
   logic [1:0][AC-1:0] as_c;
   logic [1:0][63:0]   as_1, as_2;
-  logic [1:0]         as_1l;                     // operand: from the align stage, in this cycle only. (The
-                                                 // second is an atomic's data: that waits for older loads anyway)
+  logic [1:0][W+3:0]  as_o1, as_o2;              // where the operands come from in this cycle: in the first one only
+  logic [1:0][63:0]   as_v1, as_v2;              // the operands
   assign i_ready = !as_v[wp];
   assign a_gone  = a_v && (a_leave || a_kill);
   assign ot_kill = as_v[!rp] && a_sq_k[!rp];
@@ -353,20 +352,31 @@ module rv64_ooo_lsu
     assign as_c[g]   = {rob, c};
     assign age       = rob - rob_head;
     assign a_sq_k[g] = flush || (kill && age > kill_age);
+    always_comb begin
+      as_v1[g] = (as_1[g] & {64{as_o1[g][0]}}) | (ld_val & {64{as_o1[g][1]}});
+      as_v2[g] = (as_2[g] & {64{as_o2[g][0]}}) | (ld_val & {64{as_o2[g][1]}});
+      for (int w = 0; w < W + 2; w++) begin
+        as_v1[g] = as_v1[g] | (wr[w] & {64{as_o1[g][2+w]}});
+        as_v2[g] = as_v2[g] | (wr[w] & {64{as_o2[g][2+w]}});
+      end
+    end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
-        as_v[g] <= 1'b0;  rob <= '0;  c <= '0;  as_1[g] <= 64'b0;  as_2[g] <= 64'b0;  as_1l[g] <= 1'b0;
+        as_v[g] <= 1'b0;  rob <= '0;  c <= '0;  as_1[g] <= 64'b0;  as_2[g] <= 64'b0;  as_o1[g] <= '0;  as_o2[g] <= '0;
       end else if (!as_v[g] && wp == 1'(g)) begin        // (free: may take anything)
         as_v[g]  <= i_valid;                     // (the issue queue has applied the squash)
         rob      <= i_rob;
         c        <= {i_d, i_ix, i_imm, i_funct3, i_box, i_we, i_amo, i_rl, i_amo_op, i_cbo, i_fence, i_sq};
         as_1[g]  <= i_op1;
         as_2[g]  <= i_op2;
-        as_1l[g] <= i_op1_ld;
+        as_o1[g] <= i_o1;
+        as_o2[g] <= i_o2;
       end else begin
         if ((rp == 1'(g)) ? a_gone : a_sq_k[g]) as_v[g] <= 1'b0;
-        if (as_1l[g]) as_1[g] <= ld_val;         // the bypass is there for one cycle
-        as_1l[g] <= 1'b0;
+        as_1[g]  <= as_v1[g];                    // the bypass is there for one cycle
+        as_2[g]  <= as_v2[g];
+        as_o1[g] <= (W+4)'(1);
+        as_o2[g] <= (W+4)'(1);
       end
     end
   end
@@ -381,9 +391,8 @@ module rv64_ooo_lsu
   end
   assign a_v = as_v[rp];
   assign {a_rob, a_d, a_ix, a_imm, a_f3, a_box, a_we, a_amo, a_rl, a_amo_op, a_cbo, a_fence, a_sq} = as_c[rp];
-  assign a_op1    = as_1[rp];
-  assign op2      = as_2[rp];
-  assign a_op1_ld = as_1l[rp];
+  assign op1      = as_v1[rp];
+  assign op2      = as_v2[rp];
 
   // ---- store formatting
   logic [63:0] st_wdata;
@@ -398,9 +407,10 @@ module rv64_ooo_lsu
   // It takes ordinary stores: aligned, cached, page in the D-TLB, allowed. All others go back to the issue
   // queue after a cycle and then through the first AGU: faults, walks and devices start in one place only.
   // Its TLB is a copy: the contents depend on fills and flushes alone.
-  logic           b_v, b_op1_ld, b_ok, b_go, b_mis, b_canon;
-  logic [RW-1:0]  b_rob, b_age;
-  logic [63:0]    b_op1, b_imm, b_va;
+  logic           b_v, b_ok, b_go, b_mis, b_canon;
+  logic [RW-1:0]  b_rob;
+  logic [63:0]    b_op1, b_imm, b_va, b_base;
+  logic [W+3:0]   b_o1;
   logic [IXW-1:0] b_ix;
   logic [1:0]     b_size;
   logic [SW-1:0]  bx;
@@ -410,8 +420,11 @@ module rv64_ooo_lsu
   logic [7:0]     b_be;
   logic           bt_hit, bt_r, bt_w, bt_x, bt_u, bt_d, bt_nc, b_perm;
   logic [19:0]    bt_ppn;
-  assign b_age  = b_rob - rob_head;
-  assign b_va   = (b_op1_ld ? ld_val : b_op1) + b_imm;
+  always_comb begin
+    b_base = (b_op1 & {64{b_o1[0]}}) | (ld_val & {64{b_o1[1]}});
+    for (int w = 0; w < W + 2; w++) b_base = b_base | (wr[w] & {64{b_o1[2+w]}});
+  end
+  assign b_va   = b_base + b_imm;
   rv64_tlb #(.ENTRIES(8)) u_btlb (
     .clk        (clk),
     .rst_n      (rst_n),
@@ -452,17 +465,15 @@ module rv64_ooo_lsu
   assign iq_b_done  = b_go;
   assign iq_b_retry = b_v && !b_ok;
   assign iq_b_ix    = b_ix;
-  assign bs_done    = b_go && sq_dv[bx];
-  assign bs_rob     = b_rob;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      b_v <= 1'b0;  b_rob <= '0;  b_op1 <= 64'b0;  b_op1_ld <= 1'b0;  b_ix <= '0;  b_imm <= 64'b0;
+      b_v <= 1'b0;  b_rob <= '0;  b_op1 <= 64'b0;  b_o1 <= '0;  b_ix <= '0;  b_imm <= 64'b0;
       b_size <= 2'd0;  bx <= '0;
     end else begin
       b_v      <= b_valid;                       // (the issue queue has applied the squash)
       b_rob    <= b_i_rob;
       b_op1    <= b_i_op1;
-      b_op1_ld <= b_i_op1_ld;
+      b_o1     <= b_i_o1;
       b_ix     <= b_i_ix;
       b_imm    <= b_i_imm;
       b_size   <= b_i_size;
@@ -545,7 +556,7 @@ module rv64_ooo_lsu
   end
 
   // =============================================================== lookup
-  logic          m1_v, m1_ptw, m1_kill, m1_acc, m1_retry, m1_box;
+  logic          m1_v, m1_ptw, m1_kill, m1_acc, m1_retry, m1_back, m1_gone, m1_box;
   logic [IXW-1:0] m1_ix;
   logic [RW-1:0]    m1_rob, m1_age;
   logic [PW-1:0]    m1_d;
@@ -561,9 +572,11 @@ module rv64_ooo_lsu
   assign m1_age  = m1_rob - rob_head;
   assign m1_kill = !m1_ptw && (flush || (kill && m1_age > kill_age));
   assign m1_acc  = m1_v && (dc_hit || covered || dc_wait);
-  assign m1_retry = m1_v && !m1_ptw && !m1_kill && fw_block && !(old_v && old_rob == m1_rob);
-  assign m1_free = (!m1_v || m1_acc || m1_kill || m1_retry) && !pt_req;
-  assign pt_ack  = pt_req && (!m1_v || m1_acc || m1_kill || m1_retry);
+  assign m1_back  = m1_v && !m1_ptw && fw_block && !(old_v && old_rob == m1_rob);
+  assign m1_retry = m1_back && !m1_kill;
+  assign m1_gone = !m1_v || m1_acc || m1_back;           // (squashed: it is free in the next cycle)
+  assign m1_free = m1_gone && !pt_req;
+  assign pt_ack  = pt_req && m1_gone;
   assign iq_lk_done  = m1_acc && !m1_ptw && !m1_kill;
   assign iq_lk_retry = m1_retry;
   assign iq_lk_ix    = m1_ix;
@@ -656,6 +669,7 @@ module rv64_ooo_lsu
   assign st_soon = st_line && !st_full && st_late != 3'd7;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)                 st_late <= 3'd0;
+    else if (drained)           st_late <= 3'd0; // (the first hasn't committed either)
     else if (!st_soon || sq_pop) st_late <= (st_line && !st_full && !sq_pop) ? st_late : 3'd0;
     else                        st_late <= st_late + 3'd1;
   end
@@ -695,13 +709,13 @@ module rv64_ooo_lsu
         if (sq_wr[i]) begin
           sq_addr[i] <= pa[31:3];
           sq_be[i]   <= a_be;
-          sq_nop[i]  <= !a_go_st;
-          sq_av[i]   <= 1'b1;
+          sq_nop[i]  <= sp_busy;                 // (then it goes when that is done)
+          sq_av[i]   <= a_go_st || (sp_busy && sp_done);
         end else if (sq_wb[i]) begin
           sq_addr[i] <= b_pa[31:3];
           sq_be[i]   <= b_be;
           sq_nop[i]  <= 1'b0;
-          sq_av[i]   <= 1'b1;
+          sq_av[i]   <= b_go;
         end
       if (sd_v) begin
         sq_data[sd_ix] <= sd_data;
@@ -717,13 +731,17 @@ module rv64_ooo_lsu
   end
 
   // ---- store data: registered with the operand, written the next cycle
-  logic          sd_v, sd_ld;
+  logic          sd_v;
+  logic [W+3:0]  sd_o;
   logic [SW-1:0] sd_ix;
   logic [1:0]    sd_size;
   logic [63:0]   sd_val, sd_op, sd_data;
-  assign sd_op   = sd_ld ? ld_val : sd_val;
+  always_comb begin
+    sd_op = (sd_val & {64{sd_o[0]}}) | (ld_val & {64{sd_o[1]}});
+    for (int w = 0; w < W + 2; w++) sd_op = sd_op | (wr[w] & {64{sd_o[2+w]}});
+  end
   assign iq_st_data = sd_v;
-  assign sd_done = sd_v && (sq_av[sd_ix] || (a_go_st && ax == sd_ix) || (b_go && bx == sd_ix));
+  assign sd_done = sd_v && sq_av[sd_ix];         // (one whose address comes now is finished in the next cycle: vs_done)
   always_comb begin                              // aligned, so copies in every lane will do
     case (sd_size)
       2'd0:    sd_data = {8{sd_op[7:0]}};
@@ -734,10 +752,10 @@ module rv64_ooo_lsu
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      sd_v <= 1'b0;  sd_ld <= 1'b0;  sd_ix <= '0;  sd_size <= 2'd0;  sd_val <= 64'b0;  sd_rob <= '0;
+      sd_v <= 1'b0;  sd_o <= '0;  sd_ix <= '0;  sd_size <= 2'd0;  sd_val <= 64'b0;  sd_rob <= '0;
     end else begin
       sd_v    <= s_valid;                        // (a squashed one does no harm: its entry is
-      sd_ld   <= s_op_ld;                        //  not handed out again this soon)
+      sd_o    <= s_o;                            //  not handed out again this soon)
       sd_ix   <= s_sq;
       sd_size <= s_size;
       sd_val  <= s_op;
@@ -768,7 +786,7 @@ module rv64_ooo_lsu
     if (!rst_n) begin
       sq_old <= '0;  sq_yng <= '0;
     end else begin
-      sq_old <= nx_in ? (pt_req ? old_c : old_a) : m1_ptw ? old_c : old_m;
+      sq_old <= nx_sel ? (pt_req ? old_c : old_a) : m1_ptw ? old_c : old_m;
       for (int i = 0; i < SQ; i++)
         for (int j = 0; j < SQ; j++)
           sq_yng[i][j] <= (sq_past[i] == sq_past[j]) ? (j > i) : sq_past[i];
@@ -776,25 +794,25 @@ module rv64_ooo_lsu
   end
   // sq_same: the entry has the load's doubleword (sq_addr == m1_addr). Found a cycle
   // ahead, as either address arrives
-  logic [SQ-1:0]    sq_same, sq_wr, sq_wb;       // sq_wr, sq_wb: gets its address now, first / second AGU
-  logic             nx_in, wr_same, wb_same;
+  logic [SQ-1:0]    sq_same, sq_wr, sq_wb;       // sq_wr, sq_wb: may get its address now, first / second AGU (it counts with sq_av)
+  logic             nx_sel, wr_same, wb_same;    // for what may enter now, not for what is in lookup
   logic [28:0]      nx_dw;                       // what is looked up next
-  assign nx_in   = pt_ack || a_go_ld;
+  assign nx_sel  = m1_gone;            // (without a load in lookup the answer doesn't matter)
   assign nx_dw   = pt_req ? pt_addr[31:3] : pa[31:3];
-  assign wr_same = !nx_in ? (pa[31:3] == m1_addr[31:3]) : (!pt_req || pa[31:3] == pt_addr[31:3]);
-  assign wb_same = (b_pa[31:3] == (nx_in ? nx_dw : m1_addr[31:3]));
+  assign wr_same = !nx_sel ? (pa[31:3] == m1_addr[31:3]) : (!pt_req || pa[31:3] == pt_addr[31:3]);
+  assign wb_same = (b_pa[31:3] == (nx_sel ? nx_dw : m1_addr[31:3]));
   for (genvar g = 0; g < SQ; g++) begin : g_same
-    assign sq_wb[g] = b_go && (bx == SW'(g));
-    assign sq_wr[g] = (a_go_st || (sp_busy && sp_done && a_we && !a_amo)) && (ax == SW'(g));
+    assign sq_wb[g] = b_v && (bx == SW'(g));
+    assign sq_wr[g] = a_v && a_we && !a_amo && !a_fence && (ax == SW'(g));
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n)        sq_same[g] <= 1'b1;     // (both addresses are 0)
       else if (sq_wr[g]) sq_same[g] <= wr_same;
       else if (sq_wb[g]) sq_same[g] <= wb_same;
-      else if (nx_in)    sq_same[g] <= (sq_addr[g] == nx_dw);
+      else if (nx_sel)   sq_same[g] <= (sq_addr[g] == nx_dw);
     end
   end
   for (genvar g = 0; g < SQ; g++) begin : g_fw
-    assign sq_hit[g] = sq_old[g] && sq_av[g] && sq_same[g] && !sq_nop[g];
+    assign sq_hit[g] = m1_v && sq_old[g] && sq_av[g] && sq_same[g] && !sq_nop[g];
     assign sq_nd[g]  = sq_hit[g] && !sq_dv[g] && ((sq_be[g] & m1_be) != 8'b0);
     rv64_ldfmt u_fmt (.funct3 (m1_f3), .lo (m1_addr[2:0]), .box (m1_box), .data (sq_data[g]), .mask (sq_be[g]),
                       .fdata (sf_data[g]), .fmask (sf_mask[g]));
@@ -842,27 +860,46 @@ module rv64_ooo_lsu
   assign lk_hit = dc_hit || covered;
   assign ln_go   = a_go_ld && (a_d != '0);
   assign ln_tag  = a_d;
-  assign ln_hold = lk_v && !(m1_acc || m1_kill || m1_retry);
+  assign ln_hold = lk_v && !(m1_acc || m1_back);     // (whether it is squashed doesn't matter: its readers are, too)
 
   // =========================================================== load table
-  // What each load in flight read, and which of them the store in the AGU
-  // proves wrong. The load being looked up in this very cycle counts too: it
-  // hasn't seen this store's address yet. (A load that took all its bytes from
-  // a store in between is run again for nothing; that is rare.)
+  // What each load in flight has read. A store that has got its address looks there in the next cycle, from
+  // registers (vq_*): then the load that was in the lookup stage beside it is in the table as well, and one that
+  // is there now has seen the store. Only with that look the store is finished, so no load behind it commits
+  // before. (A load that took all its bytes from a store in between is run again for nothing; that is rare.)
+  logic [1:0]           vq_v;                    // first and second AGU
+  logic [1:0][RW-1:0]   vq_rob;
+  logic [1:0][28:0]     vq_addr;
+  logic [1:0][7:0]      vq_be;
+  logic [1:0][SW-1:0]   vq_ix;
+  logic [1:0][RW-1:0]   vq_age;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      vq_v <= '0;  vq_rob <= '0;  vq_addr <= '0;  vq_be <= '0;  vq_ix <= '0;
+    end else begin
+      vq_v    <= {b_go, a_go_st};                // (a squashed one does no harm: what it marks is squashed, too)
+      vq_rob  <= {b_rob, a_rob};
+      vq_addr <= {b_pa[31:3], pa[31:3]};
+      vq_be   <= {b_be, a_be};
+      vq_ix   <= {bx, ax};
+    end
+  end
+  for (genvar p = 0; p < 2; p++) begin : g_vq
+    assign vq_age[p]  = vq_rob[p] - rob_head;
+    assign vs_done[p] = vq_v[p] && sq_dv[vq_ix[p]];
+    assign vs_rob[p]  = vq_rob[p];
+  end
   logic [ROB-1:0]       lt_v;
   logic [ROB-1:0][28:0] lt_addr;
   logic [ROB-1:0][7:0]  lt_be;
   for (genvar g = 0; g < ROB; g++) begin : g_viol
     logic [RW-1:0] age;
-    logic          now;
+    logic [1:0]    vh;
     assign age     = RW'(g) - rob_head;
-    assign now     = iq_lk_done && (m1_rob == RW'(g));
-    assign viol[g] = (a_go_st && (age > a_age) &&
-                      ((lt_v[g] && lt_addr[g] == pa[31:3] && (lt_be[g] & a_be) != 8'b0) ||
-                       (now && m1_addr[31:3] == pa[31:3] && (m1_be & a_be) != 8'b0))) ||
-                     (b_go && (age > b_age) &&
-                      ((lt_v[g] && lt_addr[g] == b_pa[31:3] && (lt_be[g] & b_be) != 8'b0) ||
-                       (now && m1_addr[31:3] == b_pa[31:3] && (m1_be & b_be) != 8'b0)));
+    for (genvar p = 0; p < 2; p++) begin : g_p
+      assign vh[p] = vq_v[p] && (age > vq_age[p]) && lt_addr[g] == vq_addr[p] && (lt_be[g] & vq_be[p]) != 8'b0;
+    end
+    assign viol[g] = lt_v[g] && vh != '0;
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -939,8 +976,8 @@ module rv64_ooo_lsu
       end
       if (late_v && late_ok) q_v[late] <= 1'b0;
       for (int i = 0; i < LMQ; i++)
-        if (m1_v && !m1_kill && dc_wait && q_free == LW'(i)) begin
-          q_v[i]    <= 1'b1;
+        if (!q_v[i] && q_free == LW'(i)) begin   // (a free entry may take anything: whether it counts is known late)
+          q_v[i]    <= m1_v && !m1_kill && dc_wait;
           q_got[i]  <= 1'b0;
           q_ptw[i]  <= m1_ptw;
           q_mshr[i] <= dc_mshr;
@@ -973,20 +1010,20 @@ module rv64_ooo_lsu
   assign sp_ld = sp_busy && sp_done && (a_amo || !a_we);
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      m2_v <= 1'b0;  m2_ptw <= 1'b0;  m2_rob <= '0;  m2_d <= '0;  m2_dw <= 64'b0;
+      m2_v <= 1'b0;  m2_ptw <= 1'b0;  m2_rob <= '0;  m2_d <= '0;
     end else if (sp_ld) begin                    // (the lookup stage is empty)
       m2_v  <= 1'b1;   m2_ptw <= 1'b0;   m2_rob <= a_rob;  m2_d <= a_d;
-      m2_dw <= sp_val;
     end else begin
       m2_v   <= m1_v && !m1_kill && lk_hit;
       m2_ptw <= m1_ptw;
       m2_rob <= m1_rob;
       m2_d   <= m1_d;
-      m2_dw  <= merge(dc_val, fw_data, fw_mask);
     end
   end
 
   assign ld_val   = m2_dw;
+  // (one of the two is 0)
+  always_ff @(posedge clk) m2_dw <= dc_val | (sp_val & {64{sp_ld}});
   assign late_val = q_data[late];
 
   // Write-back: a hit, else a late load. PTE reads go to the walker instead.
@@ -1053,9 +1090,12 @@ module rv64_ooo_lsu
   // beside it: an atomic would read the PTE, the align stage has one place for both results, and a
   // PTE's miss during a flush would lose the dirty line it evicts. Nor in the cycle in which a walk ends:
   // its translation may evict the special access's own one, which then would walk beside itself
-  assign a_go_sp = a_ready && a_sp && !a_fence && !sp_busy && head_valid && (a_rob == rob_head) &&
-                   (drained || am_pass) && !m1_v && !m2_v && !pt_busy && !pt_done &&
-                   (a_amo || !a_we || sq_dv[ax]);
+  logic sp_turn, sp_soon;
+  assign sp_turn = !sp_busy && head_valid && (a_rob == rob_head) && (drained || am_pass) && !m1_v && !m2_v && !pt_busy && !pt_done;
+  assign a_go_sp = a_ready && a_sp && !a_fence && sp_turn && (a_amo || !a_we || sq_dv[ax]);
+  // The D$ hears of an atomic before its address is translated and checked: nearly always it starts now. If
+  // not, the D$ has looked for nothing
+  assign sp_soon = a_v && a_amo && !a_fence && a_cbo == '0 && sp_turn;
   assign fl_done = fl_busy && sp_done;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -1151,6 +1191,8 @@ module rv64_ooo_lsu
     /* verilator lint_on PINCONNECTEMPTY */
     .ld_f3      (m1_f3),
     .ld_box     (m1_box),
+    .ld_fw      (fw_data),
+    .ld_fwm     (fw_mask),
     .ld_val     (dc_val),
     .ld_wait    (dc_wait0),
     .ld_mshr    (dc_mshr),
@@ -1172,7 +1214,7 @@ module rv64_ooo_lsu
     .fill_beat  (fl_beat),
     .fill_data  (fl_data),
     .sp_req     ((sp_busy || fl_busy) && !sp_done),
-    .sp_soon    (a_go_sp && a_amo && a_cbo == '0),
+    .sp_soon    (sp_soon),
     .sp_flush   (fl_busy),
     .sp_amo     (sp_amo),
     .sp_cbo     (sp_cbo),                        // (sp_flush goes first)

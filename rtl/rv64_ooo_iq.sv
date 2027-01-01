@@ -20,8 +20,9 @@
 // Whether a new load enters the lookup stage (`ln_go`) is known last of all. So what depends on it is kept twice, for
 // both answers, and the answer in a register of its own (`lg`).
 //
-// Every source also carries where the register file has it (b1 .. b3): the bank, and whether it is being written
-// in this very cycle. Its wakeup says so.
+// Every source also carries where its value is (b1 .. b3): the register file's bank and whether it isn't there yet. A
+// result is worked out in one cycle, stands in the write register of its bank in the next, and then is in the bank.
+// Its wakeup says when that is.
 //
 // Ages: `older` holds, for every entry, which others were there before it.
 //
@@ -79,9 +80,9 @@ module rv64_ooo_iq #(
   input  logic [W-1:0]      d_r1,                  // ready already (wakeups of this
   input  logic [W-1:0]      d_r2,                  // cycle included)
   input  logic [W-1:0]      d_r3,
-  input  logic [W-1:0][3:0] d_b1,                  // where its value is, if ready: {written next cycle, bank}
-  input  logic [W-1:0][3:0] d_b2,
-  input  logic [W-1:0][3:0] d_b3,
+  input  logic [W-1:0][4:0] d_b1,                  // where its value will be next cycle, if ready (as b1 below)
+  input  logic [W-1:0][4:0] d_b2,
+  input  logic [W-1:0][4:0] d_b3,
   input  logic [W-1:0][PW-1:0] d_d,                   // destination (p0: none)
   output logic [1:0]      space,                 // free entries: 0, 1, 2, 3 or more (up to W)
 
@@ -103,9 +104,9 @@ module rv64_ooo_iq #(
   output logic [NP-1:0][PW-1:0] i_s2,
   output logic [NP-1:0]      i_s1_ld,
   output logic [NP-1:0]      i_s2_ld,
-  output logic [NP-1:0][3:0] i_b1,               // where to read it: {being written now, bank}
-  output logic [NP-1:0][3:0] i_b2,
-  output logic [3:0]      i_b3,
+  output logic [NP-1:0][4:0] i_b1,               // where to read it (as b1 below)
+  output logic [NP-1:0][4:0] i_b2,
+  output logic [4:0]      i_b3,
   output logic [PW-1:0]   i_s3,                  // port 0 only
   output logic            i_s3_ld,
   output logic [NP-1:0][PW-1:0] i_d,
@@ -117,7 +118,7 @@ module rv64_ooo_iq #(
   output logic [RW-1:0]   sa_rob,
   output logic [PW-1:0]   sa_s1,
   output logic            sa_s1_ld,
-  output logic [3:0]      sa_b1,
+  output logic [4:0]      sa_b1,
   output logic [EW-1:0]   sa_ix,
 
   // Answers of the load/store unit: from the AGU and from the lookup stage
@@ -153,18 +154,17 @@ module rv64_ooo_iq #(
   logic [ENTRIES-1:0]      ad, dd;               // store: address known, data sent
   logic [ENTRIES-1:0]      ho, hd;               // held until oldest / until some store data
   logic [ENTRIES-1:0]      ga;                   // store: takes port 2, the other one couldn't do it
-  logic [ENTRIES-1:0][3:0] b1, b2, b3;           // where the value is: {being written now, bank}
+  logic [ENTRIES-1:0][4:0] b1, b2, b3;           // where the value is: {being worked out now, in the write register, bank}
   logic [ENTRIES-1:0]      rq, rq2;              // operands ready, if valid; the second one (store data)
   logic                    lg;                   // a new load is in the lookup stage: _g holds, else _n
   logic [ENTRIES-1:0]      rq_g, rq_n, rq2_g, rq2_n, l1_g, l1_n, l2_g, l2_n, l3_g, l3_n;
   logic [ENTRIES-1:0]      clr;                  // memory: nothing older in the way
   logic [ENTRIES-1:0]      l1, l2, l3;           // source is the load in the lookup stage
   logic [ENTRIES-1:0][ENTRIES-1:0] older;        // [g][h]: h was there before g
-  logic [W-1:0][ENTRIES-1:0] take;               // entries for the dispatch slots
 
   // ------------------------------------------------------ per-entry status
   logic [ENTRIES-1:0]      ready;                // counts the load in lookup
-  logic [ENTRIES-1:0][3:0] b1_n, b2_n, b3_n;
+  logic [ENTRIES-1:0][4:0] b1_n, b2_n, b3_n;
   logic [ENTRIES-1:0]      w1, w2, w3, young, todo;
   logic [ENTRIES-1:0]      t1, t2, t3, h1, h2, h3;         // is the load that may enter; the one that stays
   assign l1  = lg ? l1_g  : l1_n;
@@ -196,17 +196,17 @@ module rv64_ooo_iq #(
     // it issues a cycle after the hit)
     assign ready[g] = v[g] && rq[g];
     always_comb begin
-      b1_n[g] = {1'b0, b1[g][2:0]};
-      b2_n[g] = {1'b0, b2[g][2:0]};
-      b3_n[g] = {1'b0, b3[g][2:0]};
+      b1_n[g] = {1'b0, b1[g][4], b1[g][2:0]};
+      b2_n[g] = {1'b0, b2[g][4], b2[g][2:0]};
+      b3_n[g] = {1'b0, b3[g][4], b3[g][2:0]};
       for (int w = 0; w < NWK; w++) begin
-        if (m1[w]) b1_n[g] = {WF[w], WB[3*w +: 3]};
-        if (m2[w]) b2_n[g] = {WF[w], WB[3*w +: 3]};
-        if (m3[w]) b3_n[g] = {WF[w], WB[3*w +: 3]};
+        if (m1[w]) b1_n[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (m2[w]) b2_n[g] = {WF[w], !WF[w], WB[3*w +: 3]};
+        if (m3[w]) b3_n[g] = {WF[w], !WF[w], WB[3*w +: 3]};
       end
-      if (l1[g] && ld_hit) b1_n[g] = {1'b1, LB};
-      if (l2[g] && ld_hit) b2_n[g] = {1'b1, LB};
-      if (l3[g] && ld_hit) b3_n[g] = {1'b1, LB};
+      if (l1[g] && ld_hit) b1_n[g] = {2'b10, LB};
+      if (l2[g] && ld_hit) b2_n[g] = {2'b10, LB};
+      if (l3[g] && ld_hit) b3_n[g] = {2'b10, LB};
     end
     assign age[g]   = rob[g] - rob_head;
     assign young[g] = age[g] > kill_age;
@@ -286,7 +286,7 @@ module rv64_ooo_iq #(
     logic [ENTRIES-1:0] ix;
     logic [RW-1:0]      q_rob;
     logic [PW-1:0]      q_s1, q_s2, q_d;
-    logic [3:0]         q_b1, q_b2;
+    logic [4:0]         q_b1, q_b2;
     logic               q_r1, q_r2, q_r3, q_st, q_young;
     assign ix = pk[p];
     always_comb begin
@@ -296,8 +296,8 @@ module rv64_ooo_iq #(
         q_s1  = q_s1  | (s1[i]  & {PW{ix[i]}});
         q_s2  = q_s2  | (s2[i]  & {PW{ix[i]}});
         q_d   = q_d   | (d[i]   & {PW{ix[i]}});
-        q_b1  = q_b1  | (b1[i]  & {4{ix[i]}});
-        q_b2  = q_b2  | (b2[i]  & {4{ix[i]}});
+        q_b1  = q_b1  | (b1[i]  & {5{ix[i]}});
+        q_b2  = q_b2  | (b2[i]  & {5{ix[i]}});
       end
     end
     assign q_r1       = ((ix & r1) != '0);
@@ -324,7 +324,7 @@ module rv64_ooo_iq #(
     for (int i = 0; i < ENTRIES; i++) begin
       sa_rob = sa_rob | (rob[i] & {RW{ao[i]}});
       sa_s1  = sa_s1  | (s1[i]  & {PW{ao[i]}});
-      sa_b1  = sa_b1  | (b1[i]  & {4{ao[i]}});
+      sa_b1  = sa_b1  | (b1[i]  & {5{ao[i]}});
       if (ao[i]) sa_ix = sa_ix | EW'(i);
     end
   end
@@ -338,14 +338,16 @@ module rv64_ooo_iq #(
     i_ix = '0;
     for (int i = 0; i < ENTRIES; i++) begin
       i_s3 = i_s3 | (s3[i] & {PW{pk[0][i]}});
-      i_b3 = i_b3 | (b3[i] & {4{pk[0][i]}});
+      i_b3 = i_b3 | (b3[i] & {5{pk[0][i]}});
       if (mo[i]) i_ix = i_ix | EW'(i);
     end
   end
   assign i_s3_ld = ((pk[0] & r3) == '0);
-  assign i_wk[1:0] = {i_valid[1] && (pk[1] & fast) != '0, i_valid[0] && (pk[0] & fast) != '0};
+  // (even if it is squashed in this cycle: who waits for it is younger and is squashed, too, and nothing dispatches
+  // in the cycle after. So no wakeup hangs on the late kill and flush)
+  assign i_wk[1:0] = {pk_v[1] && pk_ok[1] && (pk[1] & fast) != '0, pk_v[0] && pk_ok[0] && (pk[0] & fast) != '0};
   if (W == 3) begin : g_wk4
-    assign i_wk[2] = i_valid[4] && (pk[4] & fast) != '0;
+    assign i_wk[2] = pk_v[4] && pk_ok[4] && (pk[4] & fast) != '0;
   end
 
   // ---------------------------------------------------------------- leave
@@ -406,13 +408,13 @@ module rv64_ooo_iq #(
     assign dh3[k] = ln_hold && ld_tag == d_s3[k];
   end
 
-  // Slot k takes the k-th free entry (none is valid without those before it). A new entry comes
-  // after all that are there and after those of the slots before its own
+  // Slot k gets the k-th free entry (none is valid without those before it). Whether it really dispatches is known
+  // late (flush), and only the valid bit waits for that: a free entry may take anything, it is written again until
+  // it is used. A new entry comes after all that are there and after those of the slots before its own
   logic [W-1:0][ENTRIES-1:0] there;              // ... all those, for each slot
   for (genvar k = 0; k < W; k++) begin : g_take
-    assign take[k] = fr[k] & {ENTRIES{d_valid[k]}};
     if (k == 0) begin : g_f assign there[k] = v; end
-    else        begin : g_l assign there[k] = there[k-1] | take[k-1]; end
+    else        begin : g_l assign there[k] = there[k-1] | fr[k-1]; end
   end
   // May a new memory instruction go at once? As above, from what is there now and the slots before its own
   logic [W-1:0] d_clr;
@@ -424,7 +426,7 @@ module rv64_ooo_iq #(
     d_clr = '0;
     for (int k = 0; k < W; k++) begin
       d_clr[k] = !any || (!d_amo[k] && (d_st[k] || (!at && (!d_wait[k] || !sta))));
-      if (d_valid[k] && d_cls[k] == CLS_MEM) begin
+      if (d_cls[k] == CLS_MEM) begin           // (it counts only if this one goes; then the slots before went, too)
         any = 1'b1;
         at  = at  || d_amo[k];
         sta = sta || d_st[k];
@@ -432,11 +434,16 @@ module rv64_ooo_iq #(
     end
   end
   logic [W*ENTRIES-1:0] take_f;                  // (flat, for Icarus)
-  assign take_f = take;
+  logic [ENTRIES-1:0]   v_new;
+  assign take_f = fr;
+  always_comb begin
+    v_new = '0;
+    for (int k = 0; k < W; k++) v_new = v_new | (fr[k] & {ENTRIES{d_valid[k]}});
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) older <= '0;
     else for (int g = 0; g < ENTRIES; g++) begin
-      older[g] <= older[g] & ~(there[W-1] & ~v) & ~take[W-1];
+      older[g] <= older[g] & ~(there[W-1] & ~v) & ~fr[W-1];
       for (int k = 0; k < W; k++) if (take_f[ENTRIES*k+g]) older[g] <= there[k];
     end
   end
@@ -464,7 +471,7 @@ module rv64_ooo_iq #(
       r1 <= r1 | w1;
       r2 <= r2 | w2;
       r3 <= r3 | w3;
-      v  <= v & ~gone & ~(young & {ENTRIES{kill}}) & {ENTRIES{!flush}};
+      v  <= (v & ~gone & ~(young & {ENTRIES{kill}}) & {ENTRIES{!flush}}) | v_new;
       ad <= ad_n;
       dd <= dd_n;
       if (st_data)       hd        <= '0;
@@ -475,7 +482,7 @@ module rv64_ooo_iq #(
       for (int k = 0; k < W; k++) begin
         for (int i = 0; i < ENTRIES; i++) begin    // (no index into 5- or 7-bit elements: a multiplication)
           if (take_f[ENTRIES*k+i]) begin
-            v[i]   <= 1'b1;     rob[i] <= d_rob[k];
+            rob[i] <= d_rob[k];
             c_alu[i] <= (d_cls[k] == CLS_ALU);  c_p0[i] <= (d_cls[k] == CLS_P0);  c_mem[i] <= (d_cls[k] == CLS_MEM);
             s1[i]  <= d_s1[k];  s2[i]  <= d_s2[k];  d[i]   <= d_d[k];
             r1[i]  <= d_r1[k];  r2[i]  <= d_r2[k];

@@ -353,6 +353,8 @@ module rv64_dmem #(
     .ld_miss_ok (lmq_free_v && !covered),
     .ld_f3      (3'd3),                          // (aligned a stage later here)
     .ld_box     (1'b0),
+    .ld_fw      (64'b0),
+    .ld_fwm     (8'b0),
     /* verilator lint_off PINCONNECTEMPTY */
     .ld_val     (),
     /* verilator lint_on PINCONNECTEMPTY */

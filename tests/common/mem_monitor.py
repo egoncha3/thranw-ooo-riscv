@@ -38,7 +38,7 @@ async def monitor(dut, seen: Counter) -> None:
         seen["store starts a miss"] += i(c.go1) and i(c.state) == 0
         seen["atomic starts a miss"] += i(c.go1) and i(c.state) != 0
         seen["dirty victim"] += i(c.go) and i(c.go_dirty)
-        seen["miss waits for write-back"] += i(c.ld_req) and i(c.p0_wbh)
+        seen["miss waits for write-back"] += (i(c.m_v) & ~i(c.m_sent) & i(c.m_wb)) != 0
         seen["write-back queue full"] += i(c.ld_req) and i(c.p0_vd) and i(c.wb_full) and not i(c.ld_hit)
         seen["several write-backs in flight"] += bin(i(c.wb_v)).count("1") > i(c.wb_todo) + 1
         if hasattr(m, "g_dpf"):

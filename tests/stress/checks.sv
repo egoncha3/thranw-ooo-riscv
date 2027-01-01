@@ -65,7 +65,7 @@ module chk_ooo_lsu #(parameter int LMQ = 8, MSHRS = 4, SQ = 16, MW = 2, SW = 4) 
   `WAITS(w_st, "a committed store", st_req && !sq_pop)
 endmodule
 
-module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
+module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2, WBS = 2) (
   input logic clk, rst_n, ld_req, st_ack, amo_write, fill_valid, go, go0, go_new, p1_mm, st_req, pf_turn, wb_push, wb_full, sp_req,
   input logic [2:0] state,
   input logic [MW-1:0] fill_mshr, free_id,
@@ -75,11 +75,19 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   input logic [4*MSHRS-1:0] m_got,
   input logic [MSHRS-1:0][26:0] m_line,
   input logic [MSHRS-1:0][WAYS-1:0] m_way,
+  input logic [MSHRS-1:0] rd_sent,
+  input logic [WBS-1:0] wb_v,
+  input logic [WBS-1:0][26:0] wb_line,
+  input logic [26:0] wb_new,
   input logic [7:0] SETBITS
 );
-  logic twice, way2;
+  logic twice, way2, early, back;
   always_comb begin
-    twice = 1'b0;  way2 = 1'b0;
+    twice = 1'b0;  way2 = 1'b0;  early = 1'b0;  back = 1'b0;
+    for (int i = 0; i < MSHRS; i++) begin
+      for (int j = 0; j < WBS; j++) early |= rd_sent[i] && m_v[i] && wb_v[j] && wb_line[j] == m_line[i];
+      back |= wb_push && m_v[i] && wb_new == m_line[i];
+    end
     for (int i = 0; i < MSHRS; i++)
       for (int j = 0; j < i; j++) begin
         twice |= m_v[i] && m_v[j] && m_line[i] == m_line[j];
@@ -94,6 +102,10 @@ module chk_dcache #(parameter int MSHRS = 4, WAYS = 4, MW = 2) (
   `NEVER("a new line that is there or on its way", go && go_new && (p1_h != '0 || p1_mm))
   `NEVER("a new line for something other than a store", go && go_new && !(st_req && state == 3'd0 && !pf_turn))
   `NEVER("the write-back queue runs over", wb_push && wb_full)
+  `NEVER("a refill for an atomic that didn't come", go && !go0 && state == 3'd4 && !sp_req)
+  // Together: no read, whoever wants the line, overtakes the write of the same line
+  `NEVER("a line is read while it is being written back", early)
+  `NEVER("a line is written back while it is being fetched", back)
   `NEVER("a refill during a flush, a CBO or an uncached access", go && state != 3'd0 && state != 3'd4)
   `NEVER("an atomic and a store write in one cycle", amo_write && st_ack)
   `NEVER("a load beside a special operation", ld_req && state != 3'd0)
@@ -185,24 +197,27 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   `NEVER("more in flight than the ROB holds", (rob_tail - rob_head) > (RW+1)'(ROB))
 endmodule
 
-// A reader of the register file knows where its value is: the answer is the one the table and the write ports give
+// A reader of the register file knows where its value is: the answer is the one the table and the write ports give.
+// fr: it is only being worked out (then EX takes it from the write register, and `src` says of which bank)
 module chk_prf #(parameter int NR = 8, L0 = 0, NL = 1, NW = 4, PW = 7, BW = 2, N = 96) (
   input logic clk, rst_n,
   input logic [NR-1:0][PW-1:0] ra,
   input logic [NR-1:0][BW:0] src,
   input logic [N-1:0][BW-1:0] lvt,
-  input logic [NW-1:0] we,
-  input logic [NW-1:0][PW-1:0] wa,
-  input logic [NR-1:0] rv                                 // reads that count
+  input logic [NW-1:0] we, we_q,
+  input logic [NW-1:0][PW-1:0] wa, wa_q,
+  input logic [NR-1:0] rv, fr                             // reads that count
 );
   logic wrong;
   always_comb begin
+    logic now;
     logic [BW:0] want;
-    wrong = 1'b0;  want = '0;
+    wrong = 1'b0;  want = '0;  now = 1'b0;
     for (int r = 0; r < NR; r++) begin
-      want = {1'b0, lvt[ra[r]]};
-      for (int w = 0; w < NW; w++) if (we[w] && wa[w] == ra[r]) want = {1'b1, BW'(w)};
-      if (rv[r] && ra[r] != '0 && !(r >= L0 && r < L0 + NL) && src[r] != want) wrong = 1'b1;
+      want = {1'b0, lvt[ra[r]]};  now = 1'b0;
+      for (int w = 0; w < NW; w++) if (we_q[w] && wa_q[w] == ra[r]) want = {1'b1, BW'(w)};
+      for (int w = 0; w < NW; w++) if (we[w] && wa[w] == ra[r]) begin want = {1'b0, BW'(w)}; now = 1'b1; end
+      if (rv[r] && ra[r] != '0 && !(r >= L0 && r < L0 + NL) && {fr[r], src[r]} != {now, want}) wrong = 1'b1;
     end
   end
   `NEVER("an operand is read from the wrong bank", wrong)
@@ -222,7 +237,9 @@ endmodule
 bind rv64_ooo_lsu chk_ooo_lsu #(.LMQ(LMQ), .MSHRS(MSHRS), .SQ(SQ), .MW(MW), .SW(SW)) u_chk (
   .m_v (u_dcache.m_v), .m_got (u_dcache.m_got), .sp_we_amo (1'b0), .pt_tlb (u_ptw.state == 2'd3), .*);
 bind rv64_ooo_core chk_prf #(.NR(NRD), .L0(NRC), .NL(W), .NW(NWR), .PW(PW), .BW(BKW), .N(NA+ROB)) u_chk_prf (
-  .ra (pr_ra), .src (pr_src), .lvt (lvt), .we (pr_we), .wa (pr_wa), .*,
+  .ra (pr_ra), .src (pr_src), .lvt (lvt), .we (pr_we), .wa (pr_wa), .we_q (u_prf.we_q), .wa_q (u_prf.wa_q),
+  .fr ((W == 3) ? NRD'({i_b3[4], sa_b1[4], 3'b000, i_b2[NIP-1][4], i_b1[NIP-1][4], i_b2[3][4], i_b2[2][4], i_b1[2][4], i_b2[1][4], i_b1[1][4], i_b2[0][4], i_b1[0][4]})
+                : NRD'({i_b3[4], sa_b1[4], 2'b00, i_b2[3][4], i_b2[2][4], i_b1[2][4], i_b2[1][4], i_b1[1][4], i_b2[0][4], i_b1[0][4]})), .*,
   .rv ((W == 3) ? NRD'({i_v[0] && !i_s3_ld, sa_v && !sa_s1_ld, 3'b000, i_v[NIP-1] && !i_s2_ld[NIP-1], i_v[NIP-1] && !i_s1_ld[NIP-1],
                         i_v[3] && !i_s2_ld[3], i_v[2] && !i_s2_ld[2], i_v[2] && !i_s1_ld[2], i_v[1] && !i_s2_ld[1], i_v[1] && !i_s1_ld[1],
                         i_v[0] && !i_s2_ld[0], i_v[0] && !i_s1_ld[0]})
@@ -233,7 +250,7 @@ bind rv64_ooo_core chk_ooo_core #(.ROB(ROB), .W(W), .RW(RW), .PW(PW), .NWR(NWR))
 `else
 bind rv64_core chk_core u_chk (.*);
 `endif
-bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
+bind rv64_dcache chk_dcache #(.MSHRS(MSHRS), .WAYS(WAYS), .MW(MW), .WBS(WBS)) u_chk (.state (3'(state)), .SETBITS (8'(IW)), .*);
 bind rv64_fetch chk_fetch u_chk (.*);
 bind rv64_csr chk_csr u_chk (.*);
 bind rv64_icache chk_icache #(.MSHRS(MSHRS), .WAYS(WAYS), .FB(FB), .PAGES(PAGES)) u_chk (.*);
