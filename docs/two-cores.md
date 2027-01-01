@@ -185,7 +185,8 @@ hub should stay off the slowest paths, as the L2 does; two cores on half the chi
 
 ## 6. The D$'s side
 
-**Built and tested alone:** everything in `rv64_dcache` (parameter `COH`, default 0). **Only on paper:** load queue and FENCE, below. No core uses `COH = 1` yet.
+**Built:** everything in `rv64_dcache`, and load queue and FENCE in the out-of-order core (parameter `COH`, default 0). Tested with two D$s, and with one real core beside a second D$. **Missing:** the same FENCE in
+`rv64_dmem` (in-order core); two whole cores.
 
 **State.** One more bit per line, `excl`; `dirty` implies it. A refill sets it from the hub's `rexcl`. New per miss register: kind, `own` (no data comes), and which write-back it waits for.
 
@@ -220,11 +221,24 @@ Stores have committed and atomics can't be squashed, so nobody keeps a line for 
 
 **Reservation:** ends with `take`, and with every miss that replaces or refetches its line, besides SC.
 
-**Load queue (OOO).** The load table has address and bytes of every load in flight. New: a bit `lost` per entry, set when `lost_line` matches (32 comparisons of 27 bits), also for loads that got their value from the
-store queue, and for the one in the lookup stage in that very cycle. When a load has looked up, it is compared with the younger entries as a store is today, but only those with `lost`; they
-go into `viol`. A cycle later is early enough, as nothing younger commits before it. A load that misses is compared at its lookup, too: from then on the line is on its way, and younger loads get the same data.
+**Load queue (OOO).** The load table has address and bytes of every load in flight. New: a bit `lt_lost` per entry, set when the D$ reports the line in `lost` (probe, replacement, fetched again), also for loads that got
+their value from the store queue. A load that has looked up, whether it hit or not, is compared in the next cycle with the younger entries that have the bit; those go into `viol`, as if a store had found them, and the existing
+replay does the rest. Nothing younger commits before that. A load that waits for a refill is compared at its lookup, too: from then on the line is on its way, and younger loads get the same data.
+- Loads whose line was taken are *not* run again for that alone: only if an older load of the same bytes reads later. Loads of other addresses may swap (RVWMO).
+- Both comparisons use 11 and 9 address bits (16 KiB, 4 KiB), not 27 and 29: a load run again for nothing does no harm.
+- The bit comes two cycles after the line has left. In the cycle in which a line leaves, no load reads the D$ (the one whose miss replaces it gets nothing either), and a refill takes longer than two cycles.
 
-**FENCE:** `a_go_fn` also waits for `drained` if the fence orders writes before reads; in `rv64_dmem` for the empty store buffer.
+**FENCE:** one that orders writes before reads waits until the store queue is empty (`a_go_fn`; FENCE.TSO doesn't). To do in `rv64_dmem` for its store buffer.
+
+**Loads and whole lines:** a load never waits for an `OWN` request, which brings no data: the four stores have committed, so they are older than any load in flight, and it gets all its bytes from the store queue.
+
+**Tested with the real core** (`tests/core/test_coherent.py`, `tests/unit/hdl/rv64_coh_tb.sv`): the out-of-order core and a second D$ played by `tests/common/peer.py`, with hub and the real L2.
+- *Lines taken:* the existing random memory programs run while the other D$ takes or shares the lines that they use just now, without changing a value. The commit checker compares every instruction as ever.
+- *Shared words:* both write words in a few lines, each value once. The ISS takes the program's loads there from the RTL; afterwards they must fit the order in which the D$s took the writes: accesses to a word never go back,
+  atomics and LR/SC have nothing in between, and behind a FENCE no load reads what was overwritten before something that the FENCE puts in front of it.
+- `ooo_monitor.py` keeps lost lines by itself and checks in every cycle which loads are run again.
+- **Found:** a deadlock in the D$. A load waited for a line that was protected because it was half written, and the store that would complete it waited for that load (so as not to write into a line about to be replaced).
+- Not checked: that a load sees a write *soon* (only that nothing waits for ever), order between different words other than by FENCE (dependencies, `.aq`, `.rl`), programs that change page tables or code from the other side.
 
 **With one core** (`COH = 0`): `excl` constant 1, no probe, no waiting for write addresses, whole lines valid at once. Yosys proves that the logic is the same as in 4872a82
 (all outputs and registers; at 2 sets, 2 ways, 2 miss registers, 2 write-backs, as the full size takes too long). Cycles against 4872a82: identical in all kernels
@@ -233,14 +247,12 @@ of `make bench` (memory kernels included) on both cores, without L2 and with 512
 **Tested** (`tests/unit/tb_dcache2.py`): two real D$s with the bus unit, crossbar, hub port and hub, and a model that knows each value a doubleword ever had. It plays two load/store units: store queue with
 refills for later stores and whole lines, loads, prefetches, all atomics (also past older stores), LR/SC loops, CBOs, uncached accesses, and I$ misses, in 17 mixtures. Behind the hub a memory with random order, or the
 real L2 (two configurations). Checked besides the data: one writer or many readers, the hub knows each line, `lost` tells of each line that leaves, lines are protected only for who waits for them, nothing waits
-longer than 4,000 cycles. All 51 injected bugs (`coh_*`) are caught. Not in it: store-to-load forwarding, sizes of loads, and the load/store units themselves.
-- **Bugs found in the D$:** a probe's turn changed the line number of a load's write-back in the same cycle (data lost); a write-back beside an uncached store took that store's confirmation; an
+longer than 4,000 cycles. All 52 injected bugs (`coh_*`) are caught. Not in it: store-to-load forwarding, sizes of loads, and the load/store units themselves.
+- **Bugs found in the D$** (and one more with the real core, above): a probe's turn changed the line number of a load's write-back in the same cycle (data lost); a write-back beside an uncached store took that store's confirmation; an
   atomic that wasn't announced started beside a half-written line.
 - An LR/SC loop with up to 30 cycles between the two always gets through. One with more than 127 may fail for ever while the other core keeps writing the line; the ISA allows that.
 
 **Size and path** (`rv64_dcache` alone, 2 miss registers, `fpga/paths.py`): 19.6 ns with `COH = 1`, 17.0 to 18.0 without; 31,300 LUTs against 26,400 to 28,000 (two netlists with the same function: the mapper's noise), 2,560 flip-flops
 against 1,880. So rather 3,000 to 5,000 LUTs than the 700 estimated. The longest path goes from `pb_turn` through the tags of port 1 and the miss logic. Not worked on yet; the cores' paths are at 23 to 28 ns.
 
-**Order of work from here:** (1) load queue; (2) the kinds and the wait with the hub and *one* core in the SoC: cycles must match but for the measured 0.2 to 0.4% and the whole-line stores; (3) two in-order cores.
-
-**Estimates** *(e)*: load/store unit 1,000 LUTs. Risk for the clock: the comparison of loads with the load table.
+**Order of work from here:** (1) cycles of one core with `COH = 1` behind the hub; (2) FENCE in `rv64_dmem`; (3) two cores, litmus tests.

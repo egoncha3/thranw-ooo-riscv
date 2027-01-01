@@ -88,7 +88,7 @@ Verilator comes first on `PATH`.
 - The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
   memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),
   no failed unit, disk contents read back right, ping. Not run on our core: ssh, apt, gcc, python3, reboot, swap; the in-order core.
-- 1164 injected bugs, all with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
+- 1179 injected bugs, all with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 
