@@ -9,9 +9,10 @@ hart is enough, on our in-order core. The design of the two cores themselves: `d
 | 2 | Litmus tests: bare-metal programs for two harts | `tests/smp/litmus.py`, `litmus_tests.py`, `harness.S` |
 | 3 | Commit check for harts that share memory | `tests/smp/smp_check.py` |
 | 4 | Two harts with a weak memory in software, to try 2 and 3 on | `tests/smp/model2.py` |
+| | Random programs for two harts that fight for a few lines, for 3 | `tests/smp/stress2.py` |
 | 5 | Linux for two processors, with a stress program | `HARTS=2 linux/build.sh`, `linux/smptest.c`, `linux/qemu_smp.py` |
 
-`python3 -m pytest tests/smp` runs 1 to 4 (about 4 minutes on 3 processes).
+`python3 -m pytest tests/smp` runs 1 to 4 (about 5 minutes on 2 processes).
 
 ## 1. The model
 
@@ -76,6 +77,7 @@ before Sv39 programs run on two harts); DMA writes need an entry of their own in
 
 **Tried on** `model2.py`: each hart is the ISS with a store queue that empties out of order and loads that wait until their value is needed, which gives all four reorderings. 14 injected bugs (a fence that
 doesn't wait, two loads of one address swapped, SC succeeds wrongly, a lost invalidation, a torn doubleword ...): the commit check finds all 14, the litmus outcomes alone most of them.
+`stress2.py` makes programs for it alone: all sizes, LR/SC, fences, dependencies, FENCE.I, whole lines, on 2 to 6 lines. 3,000 programs (11 million instructions) passed, and each bug shows within 60.
 Speed: 80,000 instructions per second, half of it the ISS itself.
 
 ## 5. Linux for two processors
@@ -85,6 +87,6 @@ Speed: 80,000 instructions per second, half of it the ISS itself.
 ## When two cores are connected
 
 1. `litmus.py --on "<simulator>"` with `--set named`, then everything: minutes. Same program with the commit check, once the test bench records `order`.
-2. Random programs for two harts: not written yet. `programs.random_stress` uses one hart's memory only.
+2. `stress2.py`'s programs with the commit check. Still one hart only: `programs.random_stress` (traps, interrupts, Sv39).
 3. `build/linux/image_smp2.hex` with `+type='smptest\npoweroff -f\n'`; compare with `linux/smptest.expected`.
 4. `linux/ubuntu/image_smp2.hex`, and the board's files in `build/linux/board_smp2`.

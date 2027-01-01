@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import litmus  # noqa: E402
 import model2  # noqa: E402
 import smp_check  # noqa: E402
+import stress2  # noqa: E402
 from iss import Divergence  # noqa: E402
 
 ITERATIONS = 40
@@ -55,6 +56,17 @@ def test_finds(bug, tmp_path):
         if wrong:
             return
     pytest.fail(f"not noticed: {model2.BUGS[bug]}")
+
+
+def test_stress():
+    for seed in range(100):
+        _, wrong, _ = stress2.one(seed)
+        assert not wrong, f"seed {seed}: {wrong}"
+
+
+@pytest.mark.parametrize("bug", list(model2.BUGS))
+def test_stress_finds(bug):
+    assert any(stress2.one(seed, (bug,))[1] for seed in range(60)), model2.BUGS[bug]
 
 
 def test_qemu():

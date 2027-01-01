@@ -81,12 +81,12 @@ class Hart(RV64):
             can = [k for k, e in enumerate(self.queue) if first in (None, e[3]) and
                    (self.m.bug("stores_swap") or not any(f[0] < e[0] + e[1] and e[0] < f[0] + f[1] for f in self.queue[:k]))]
             i = self.m.rng.choice(can)
-        addr, size, value, _ = self.queue.pop(i)
+        addr, size, value, epoch = self.queue.pop(i)
         if self.m.bug("lost_store") and self.m.rng.random() < 0.01:
             return
         if self.m.bug("torn") and size == 8:
             self.visible(addr, 4, value & 0xFFFF_FFFF)
-            self.queue.insert(0, [addr + 4, 4, value >> 32, self.epoch])
+            self.queue.insert(0, [addr + 4, 4, value >> 32, epoch])
             return
         self.visible(addr, size, value)
 
