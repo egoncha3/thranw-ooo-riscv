@@ -22,10 +22,28 @@ NEW, WAITS, GIVES_UP = "line that isn't read", "store waits for the rest of its 
 
 
 # ------------------------------------------------ lines that are overwritten completely
+# The rest of the line comes later than the store buffer waits
+LATE = "".join(f"""
+        li   x20, {64 * (k * 13 % 64) + 2048 * (k % 5) + 32}
+        add  x20, x20, x19
+        li   x7, -1
+        li   x6, 3
+        fence                        # (nothing else in the store buffer)
+        sd   x1, 0(x20)
+        sd   x2, 8(x20)
+        sd   x3, 16(x20)
+        divu x4, x7, x6
+        divu x5, x4, x6
+        divu x4, x7, x5
+        sd   x4, 24(x20)
+        ld   x5, 24(x20)
+        add  x3, x3, x5""" for k in range(8))
+
+
 @pytest.mark.parametrize("kind", list(WHOLE_LINES))
 def test_whole_lines(kind):
     """Lines that four stores overwrite completely aren't read first."""
-    seen = check_vs_iss(f"io_whole_lines_{kind}", programs.wrap(_ALIGNED + WHOLE_LINES[kind]), mem_check=True, mem_minlat=20, mem_maxlat=3)["mem_seen"]
+    seen = check_vs_iss(f"io_whole_lines_{kind}", programs.wrap(_ALIGNED + WHOLE_LINES[kind] + (LATE if kind == "almost" else "")), mem_check=True, mem_minlat=20, mem_maxlat=3)["mem_seen"]
     want = {"copy": [WAITS], "busy": [], "one_set": ["line that isn't read replaces a dirty one"], "order": [], "between": [], "almost": [WAITS, GIVES_UP]}[kind]
     for what in want + [NEW] * (kind != "between"):
         assert seen[what] >= (1 if kind == "order" else 3), (what, {k: v for k, v in seen.items() if "line" in k})
