@@ -132,7 +132,7 @@ In simulation (Verilator), with the real top (`rv64_board_top`), a memory with r
 - **Yosys** accepts the top with both cores, with and without F and D.
 - **The ARM's program outside simulation:** compiles for the ARM; copies and terminal tested on a PC with a file as memory. The real network interface
   (`net_open`, `net.sh`) and `load.py` have not run.
-- **Interrupt and DMA:** the interrupt with the real RTL in simulation, working, missing and dead; on a PC with a socket in place of UIO. The DMA engine only
+- **Interrupt and DMA:** the interrupt with the real RTL in simulation, working and dead (out-of-order; Linux with disk, ping, power-off; `dd` from the disk 66 MB/s both ways); on a PC with a socket in place of UIO. The DMA engine only
   as a stand-in (`tests/unit/zdma_standin.c`), with five kinds of faults: the data was always right. **Only the board can show:** whether the engine works as the manual
   says and reaches the window, whether PYNQ's Linux has the driver, the 2 MiB page and the UIO entry, whether cleaning the caches by hand is enough, and every speed.
 - **The Vivado scripts** only with stand-ins (`tests/unit/test_vivado_scripts.py`): names, connections, addresses. Not whether AMD's blocks
