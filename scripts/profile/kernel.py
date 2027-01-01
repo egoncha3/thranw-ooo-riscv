@@ -2,9 +2,22 @@
 
 Profiles come from linux/sim_main.cpp built with itrace.h of this directory. Two of them (say, the kernel for one processor and the SMP kernel): differences.
 """
+import re
 import sys
 from bisect import bisect_right
 from collections import Counter
+
+GROUPS = [            # by name of the function: rough, the first that fits
+    ("locks (spin, mutex, rwsem, rcu lock)", r"_raw_|mutex|rwsem|down_|up_read|up_write|queued_|osq|lockref"),
+    ("load tracking / balancing", r"load_avg|util|pelt|balance|newidle|select_task|select_idle|sched_group|cpu_capacity|migrat|attach_|nohz|_rq_clock|decay"),
+    ("rest of the scheduler", r"entity|fair|sched|curr|ttwu|wake|__switch|vruntime|eevdf|rq|resched|finish_task|cid"),
+    ("RCU", r"rcu|srcu"),
+    ("per-CPU counters, allocator", r"percpu|page_state|lruvec|free_unref|rmqueue|alloc|slab|kmem|kfree|kmalloc|zone|freelist|partial|folio|vm_stat|counter"),
+    ("IPI, TLB and I$ flush", r"ipi|smp_|flush|on_each|sbi|cpumask"),
+    ("random numbers (boot noise)", r"blake2|chacha|entropy|random|crng"),
+    ("timers, interrupts", r"tick|timer|irq|clock|hrtimer|time"),
+    ("faults, mm", r"fault|vma|mm|pte|mas_|mt_|map"),
+]
 
 
 def kind(i):
@@ -51,6 +64,14 @@ for p in ("user", "kernel", "firmware"):
 for k in sorted(a[1].keys() | b[1].keys(), key=lambda k: -abs(b[1][k] - a[1][k])):
     if max(a[1][k], b[1][k]) > 20000 and k[1] != "other":
         row(f"  {k[0]}: {k[1]}", a[1][k], a[3][k], b[1][k], b[3][k])
+print("kernel, groups of functions:")
+group = lambda f: next((g for g, r in GROUPS if re.search(r, f.split(".")[0])), "the rest")                                                            # noqa: E731
+by = [Counter() for _ in range(4)]
+for c, src in zip(by, (a[2], a[4], b[2], b[4])):
+    for f, v in src.items():
+        c[group(f)] += v
+for g in sorted(by[0].keys() | by[2].keys(), key=lambda g: by[0][g] - by[2][g]):
+    row("  " + g[:32], *(c[g] for c in by))
 print("kernel functions, largest differences:")
 for f in sorted(a[2].keys() | b[2].keys(), key=lambda f: -abs(b[2][f] - a[2][f]))[:int(sys.argv[5]) if len(sys.argv) > 5 else 40]:
     row("  " + f[:32], a[2][f], a[4][f], b[2][f], b[4][f])
