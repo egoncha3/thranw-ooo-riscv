@@ -1909,11 +1909,12 @@ MUTATIONS = {
         'ex0_div && ex_adv),'),
     "clint_msip_stuck": (
         "rv64_clint.sv",
-        "16'h0000: if (be[0]) msip_r <= wdata[0];", "16'h0000: if (be[0]) msip_r <= msip_r | wdata[0];"),
+        '&& be[h % 2 * 4]) msip_r[h] <= wdata[h % 2 * 32];',
+        "&& be[h % 2 * 4] && wdata[h % 2 * 32]) msip_r[h] <= 1'b1;"),
     "clint_mtimecmp_hi_bytes_ignored": (
-        'rv64_clint.sv',
-        "16'h4000: mtimecmp <= merge(mtimecmp, wdata, be);",
-        "16'h4000: mtimecmp <= merge(mtimecmp, wdata, {4'b0, be[3:0]});"),
+        "rv64_clint.sv",
+        'mtimecmp[h] <= merge(mtimecmp[h], wdata, be);',
+        "mtimecmp[h] <= merge(mtimecmp[h], wdata, be & 8'h0F);"),
     # ---------------------------------------------------- branch prediction
     "ras_ignored": (
         'rv64_bpu.sv',
@@ -2466,8 +2467,8 @@ MUTATIONS = {
         "assign tx_valid = !tx_empty;"),
     "plic_threshold_inclusive": (
         "rv64_plic.sv",
-        "irq_s <= best_prio[1] > threshold[1];",
-        "irq_s <= best_prio[1] >= threshold[1];"),
+        'irq_s[h] <= best_prio[2*h+1] > threshold[2*h+1];',
+        'irq_s[h] <= best_prio[2*h+1] >= threshold[2*h+1];'),
     "plic_ties_to_highest": (
         "rv64_plic.sv",
         "&& prio[i] > best_prio[c]) begin",
@@ -3408,7 +3409,7 @@ MUTATIONS = {
         'wr_v;'),
     "l2_read_ignores_write_queue": (
         'rv64_l2.sv',
-        'assign take     = dec && !(op_kind == READ && in_wq);',
+        'assign take     = dec && !op_dead && !(op_kind == READ && in_wq);',
         'assign take     = dec;'),
     "l2_hits_line_on_its_way": (
         'rv64_l2.sv',
@@ -4355,6 +4356,263 @@ MUTATIONS = {
         'rv64_dmem.sv',
         '(pf_v && !pf_skip && !pf_hold)',
         '(pf_v && !pf_skip)'),
+    # ---- rv64_hub: two coherent D$s (docs/two-cores.md)
+    "hub_line_free_before_refill": (
+        "rv64_hub.sv",
+        'assign same[g] = e_act[g] &&',
+        'assign same[g] = e_act[g] && !e_fill[g] &&'),
+    "hub_writes_wait_for_probes": (
+        "rv64_hub.sv",
+        'assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a];',
+        "assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a] && e_probe == '0;"),
+    "hub_write_probes_only_exclusive": (
+        "rv64_hub.sv",
+        '(sl_kind == SHARE) ? oth_x : oth_any;',
+        '(sl_kind == SHARE || !sl_kind[2]) ? oth_x : oth_any;'),
+    "hub_own_without_probe": (
+        "rv64_hub.sv",
+        '(sl_kind == SHARE) ? oth_x : oth_any;',
+        '(sl_kind == SHARE) ? oth_x : oth_any && sl_kind != OWN;'),
+    "hub_share_without_probe": (
+        "rv64_hub.sv",
+        '(sl_kind == SHARE) ? oth_x : oth_any;',
+        "(sl_kind == SHARE) ? 1'b0 : oth_any;"),
+    "hub_code_ignores_own_dcache": (
+        "rv64_hub.sv",
+        '(sl_kind == CODE) ? (own_x || oth_x)',
+        '(sl_kind == CODE) ? oth_x'),
+    "hub_code_ignores_other_dcache": (
+        "rv64_hub.sv",
+        '(sl_kind == CODE) ? (own_x || oth_x)',
+        '(sl_kind == CODE) ? own_x'),
+    "hub_copy_stays_after_probe": (
+        "rv64_hub.sv",
+        'assign probed = commit && sl_ans &&',
+        "assign probed = 1'b0 && sl_ans &&"),
+    "hub_copy_stays_exclusive": (
+        "rv64_hub.sv",
+        'assign x      = put && excl;',
+        'assign x      = put && excl || probed && q[TW];'),
+    "hub_copy_not_exclusive": (
+        "rv64_hub.sv",
+        'assign x      = put && excl;',
+        "assign x      = 1'b0;"),
+    "hub_wrong_way": (
+        "rv64_hub.sv",
+        "assign put    = commit && listed && sl_c == 1'(c) && sl_way == 2'(w);",
+        "assign put    = commit && listed && sl_c == 1'(c) && sl_way[0] == 1'(w) && w < 2;"),
+    "hub_share_takes": (
+        "rv64_hub.sv",
+        'e_take[i] <= sl_kind != SHARE && sl_kind != CODE;',
+        'e_take[i] <= sl_kind != CODE;'),
+    "hub_write_shares": (
+        "rv64_hub.sv",
+        'e_take[i] <= sl_kind != SHARE && sl_kind != CODE;',
+        'e_take[i] <= sl_kind[2];'),
+    "hub_probe_sent_twice": (
+        "rv64_hub.sv",
+        "p_pick[c] == 4'(i)) e_psent[i] <= 1'b1;",
+        "p_pick[c] == 4'(i)) e_psent[i] <= 1'b0;"),
+    "hub_probe_dropped": (
+        "rv64_hub.sv",
+        'end else if (!p_valid[c] || p_ready[c]) begin',
+        'end else begin'),
+    "hub_refill_flag_of_other": (
+        "rv64_hub.sv",
+        'assign s_rexcl  = e_excl[{m_rid[4:3], m_rid[1:0]}];',
+        "assign s_rexcl  = e_excl[{m_rid[4:3], 2'b00}];"),
+    "hub_end_wakes_nobody": (
+        "rv64_hub.sv",
+        'dep[i]  <= dep[i]  & ~freed;',
+        'dep[i]  <= dep[i];'),
+    "hub_data_of_other_core": (
+        "rv64_hub.sv",
+        'assign w_sel     = w_open ? wf_who[wf_w] : aw_sel;',
+        'assign w_sel     = aw_sel;'),
+    "hub_confirmation_to_other": (
+        "rv64_hub.sv",
+        'assign s_bvalid  = {wf_who[wf_b], !wf_who[wf_b]}',
+        'assign s_bvalid  = {wf_who[wf_a], !wf_who[wf_a]}'),
+    "hub_write_ring_overflows": (
+        "rv64_hub.sv",
+        'assign m_awvalid = s_awvalid[aw_sel] && !wf_v[wf_a];',
+        'assign m_awvalid = s_awvalid[aw_sel];'),
+    "hub_write_address_changes": (
+        "rv64_hub.sv",
+        'aw_held  <= m_awvalid && !m_awready;',
+        "aw_held  <= 1'b0;"),
+    "smp_clint_msip_of_other": (
+        "rv64_clint.sv",
+        'msip_r[h] <= wdata[h % 2 * 32];',
+        'msip_r[h] <= wdata[0];'),
+    "smp_clint_one_limit": (
+        "rv64_clint.sv",
+        'assign mtip[h] = (mtime >= mtimecmp[h]);',
+        'assign mtip[h] = (mtime >= mtimecmp[0]);'),
+    "smp_clint_reads_first_limit": (
+        "rv64_clint.sv",
+        'rdata = mtimecmp[h];',
+        'rdata = mtimecmp[0];'),
+    "smp_plic_context_of_first_hart": (
+        "rv64_plic.sv",
+        'addr[12 +: CW] : addr[7 +: CW];',
+        "CW'(addr[12]) : CW'(addr[7]);"),
+    "smp_plic_interrupts_first_hart": (
+        "rv64_plic.sv",
+        'irq_m[h] <= best_prio[2*h] > threshold[2*h];',
+        'irq_m[h] <= best_prio[0] > threshold[0];'),
+    "smp_hart_id_zero": (
+        "rv64_csr.sv",
+        "12'hF14: rdata = 64'(HARTID);",
+        "12'hF14: rdata = 64'b0;"),
+    "hubport_kind_of_first_miss": (
+        "rv64_hub_port.sv",
+        'kind = d_kind[i];',
+        'kind = d_kind[0];'),
+    "hubport_way_of_first_miss": (
+        "rv64_hub_port.sv",
+        'if (d_way[i][w])',
+        'if (d_way[0][w])'),
+    "hubport_code_is_plain": (
+        "rv64_hub_port.sv",
+        "arid[3] ? 3'd1 :",
+        "arid[3] ? 3'd0 :"),
+    "hubport_uncached_is_code": (
+        "rv64_hub_port.sv",
+        "(arid == 4'd15) ? 3'd0 :",
+        "1'b0 ? 3'd0 :"),
+    "hubport_write_as_share": (
+        "rv64_hub_port.sv",
+        "3'd2 + {1'b0, kind};",
+        "3'd2 + {1'b0, kind[1], 1'b0};"),
+    "hubport_own_with_data": (
+        "rv64_hub_port.sv",
+        "3'd2 + {1'b0, kind};",
+        "(kind == 2'd2 ? 3'd3 : 3'd2 + {1'b0, kind});"),
+    "hubport_l2_miss_loses_core": (
+        "rv64_l2.sv",
+        'ms_id[ms_free]   <= op_id;',
+        "ms_id[ms_free]   <= IDW'(op_id[3:0]);"),
+    "hubport_l2_queue_loses_core": (
+        "rv64_l2.sv",
+        'rq_id[rq_at[1:0]]   <= s_arid;',
+        "rq_id[rq_at[1:0]]   <= IDW'(s_arid[3:0]);"),
+    "hub_read_ignores_writes": (
+        "rv64_hub.sv",
+        "assign good   = sl_new && commit && wf_same == '0;",
+        'assign good   = sl_new && commit;'),
+    "hub_read_beside_confirmation": (
+        "rv64_hub.sv",
+        '(wf_v[g] || b_q[g]) &&',
+        'wf_v[g] &&'),
+    "hub_writes_not_remembered": (
+        "rv64_hub.sv",
+        'e_wm[i]   <= wf_same & wf_v & ~b_now;',
+        "e_wm[i]   <= '0;"),
+    "hub_writes_mask_never_clears": (
+        "rv64_hub.sv",
+        'e_wm[i]   <= wf_same & wf_v & ~b_now;',
+        'e_wm[i]   <= wf_same & wf_v;'),
+    "hub_waits_for_one_only": (
+        "rv64_hub.sv",
+        'if (sl_new) dep[i] <= same;',
+        "if (sl_new) dep[i] <= same & ~(same - 1'b1);"),
+    "hub_always_exclusive": (
+        "rv64_hub.sv",
+        '(sl_ans ? !sl_kept : !oth_any)',
+        "(sl_ans ? !sl_kept : 1'b1)"),
+    "hub_exclusive_beside_kept_copy": (
+        "rv64_hub.sv",
+        '(sl_ans ? !sl_kept : !oth_any)',
+        "(sl_ans ? 1'b1 : !oth_any)"),
+    "hub_never_exclusive": (
+        "rv64_hub.sv",
+        'assign excl   = sl_kind != SHARE || (',
+        "assign excl   = sl_kind != SHARE || 1'b0 && ("),
+    "hub_code_asks_the_other": (
+        "rv64_hub.sv",
+        'assign tgt    = (sl_kind == CODE && own_x) ? sl_c : other;',
+        'assign tgt    = other;'),
+    "hub_kept_copy_forgotten": (
+        "rv64_hub.sv",
+        'assign v      = put || (probed && sl_kept);',
+        'assign v      = put;'),
+    "hub_address_changes_on_offer": (
+        "rv64_hub.sv",
+        'ar_kind != OWN && !m_arready;',
+        "1'b0 && !m_arready;"),
+    "hub_slot_end_wakes_nobody": (
+        "rv64_hub.sv",
+        "if (ends) dep[i][sl_e] <= 1'b0;",
+        ';'),
+    "hub_sent_code_wakes_nobody": (
+        "rv64_hub.sv",
+        "if (rd_v && !held && m_arready && rd_end) dep[i][rd_e] <= 1'b0;",
+        ';'),
+    "hub_starts_before_cleared": (
+        "rv64_hub.sv",
+        'assign ar_ok   = !init && ',
+        'assign ar_ok   = '),
+    "hub_core0_reads_first": (
+        "rv64_hub.sv",
+        'assign ar_c    = s_arvalid[1] && (!s_arvalid[0] || !ar_last);',
+        'assign ar_c    = s_arvalid[1] && !s_arvalid[0];'),
+    "hub_new_one_overtakes": (
+        "rv64_hub.sv",
+        "assign blocked = sl_new && same != '0;",
+        "assign blocked = sl_new && (same & ~e_wait) != '0;"),
+    "hub_entry_chosen_twice": (
+        "rv64_hub.sv",
+        "assign not_now[g]  = !(sl_v && sl_e == 4'(g));",
+        "assign not_now[g]  = 1'b1;"),
+    "hub_read_sent_twice": (
+        "rv64_hub.sv",
+        "assign not_sent[g] = !(rd_v && rd_e == 4'(g));",
+        "assign not_sent[g] = 1'b1;"),
+    "hub_nothing_called_back": (
+        "rv64_hub.sv",
+        'assign m_arkill = (bad && taken_q) || kill_q;',
+        "assign m_arkill = 1'b0;"),
+    "hub_late_one_not_called_back": (
+        "rv64_hub.sv",
+        'assign m_arkill = (bad && taken_q) || kill_q;',
+        'assign m_arkill = bad && taken_q;'),
+    "hub_calls_back_too_soon": (
+        "rv64_hub.sv",
+        'assign m_arkill = (bad && taken_q) || kill_q;',
+        'assign m_arkill = bad || kill_q;'),
+    "hub_held_verdict_forgotten": (
+        "rv64_hub.sv",
+        'bad_q   <= held && !m_arready && (bad_q || bad);',
+        'bad_q   <= held && !m_arready && bad;'),
+    "hub_own_is_filling": (
+        "rv64_hub.sv",
+        'e_fill[i] <= good && listed && !own;',
+        'e_fill[i] <= good && listed;'),
+    "hub_own_asks_l2": (
+        "rv64_hub.sv",
+        '(ar_ok && s_arvalid[ar_c] && ar_kind != OWN);',
+        '(ar_ok && s_arvalid[ar_c]);'),
+    "hub_waits_for_itself": (
+        "rv64_hub.sv",
+        "e_line[g] == sl_line && sl_e != 4'(g);",
+        'e_line[g] == sl_line;'),
+    "hubport_l2_call_back_ignored": (
+        "rv64_l2.sv",
+        's_arkill && new_v &&',
+        "1'b0 && new_v &&"),
+    "hubport_l2_call_back_wrong_place": (
+        "rv64_l2.sv",
+        'new_at <= rq_at[1:0];',
+        "new_at <= 2'd0;"),
+    "hubport_l2_call_back_lost_in_shift": (
+        "rv64_l2.sv",
+        '(i < RQ - 1) && dead_now[(i + 1) % RQ];',
+        '(i < RQ - 1) && rq_dead[(i + 1) % RQ];'),
+    "hub_core0_writes_first": (
+        "rv64_hub.sv",
+        '(!s_awvalid[0] || !aw_last));',
+        '!s_awvalid[0]);'),
 }
 
 

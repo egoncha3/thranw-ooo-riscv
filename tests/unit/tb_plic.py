@@ -1,5 +1,6 @@
 """PLIC registers, claims and interrupt outputs vs a Python model."""
 
+import os
 import random
 from collections import Counter
 
@@ -8,14 +9,19 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 N = 8
+HARTS = int(os.environ.get("HARTS", "1"))
+C = 2 * HARTS                                           # contexts
 MASK = (1 << N) - 2                                     # source 0 doesn't exist
+
+
+EN, CTX = [0x2000 + 0x80 * c for c in range(C)], [0x20_0000 + 0x1000 * c for c in range(C)]
 
 
 class Model:
     def __init__(self):
-        self.prio, self.enable, self.threshold = [0] * N, [0, 0], [0, 0]
+        self.prio, self.enable, self.threshold = [0] * N, [0] * C, [0] * C
         self.pending = self.serving = 0
-        self.irq = [False, False]
+        self.irq = [False] * C
 
     def best(self, c):
         ready = [i for i in range(1, N) if self.pending & self.enable[c] & 1 << i and self.prio[i]]
@@ -27,15 +33,16 @@ class Model:
             return self.prio[a // 4]
         if a == 0x1000:
             return self.pending
-        if a in (0x2000, 0x2080):
-            return self.enable[a >> 7 & 1]
-        if a & ~0x1004 == 0x20_0000:
-            return self.best(a >> 12 & 1) if a & 4 else self.threshold[a >> 12 & 1]
+        if a in EN:
+            return self.enable[EN.index(a)]
+        if a & ~4 in CTX:
+            return self.best(CTX.index(a & ~4)) if a & 4 else self.threshold[CTX.index(a)]
         return 0
 
     def step(self, a, op, value, src, seen):
-        irq = [self.prio[self.best(c)] > self.threshold[c] if self.best(c) else False for c in (0, 1)]
-        c, is_claim = a >> 12 & 1, a & ~0x1000 == 0x20_0004
+        irq = [self.prio[self.best(c)] > self.threshold[c] if self.best(c) else False for c in range(C)]
+        is_claim = a - 4 in CTX
+        c = CTX.index(a & ~4) if a & ~4 in CTX else 0
         done = got = 0
         if op == "read" and is_claim:
             got = self.best(c)
@@ -48,9 +55,9 @@ class Model:
                 seen["complete" if done and self.serving >> value & 1 else "complete ignored"] += 1
             elif a < 4 * N:
                 self.prio[a // 4] = value & 7 if a else 0
-            elif a in (0x2000, 0x2080):
-                self.enable[a >> 7 & 1] = value & MASK
-            elif a & ~0x1000 == 0x20_0000:
+            elif a in EN:
+                self.enable[EN.index(a)] = value & MASK
+            elif a in CTX:
                 self.threshold[c] = value & 7
         seen["source waits while served"] += bool(src & self.serving)
         self.pending |= src & MASK & ~self.serving
@@ -59,7 +66,7 @@ class Model:
             self.serving |= 1 << got
         if done:
             self.serving &= ~(1 << done)
-        for k in (0, 1):
+        for k in range(C):
             seen[f"interrupt to context {k}"] += irq[k] and not self.irq[k]
         self.irq = irq
 
@@ -80,13 +87,13 @@ async def random_registers(dut):
             if rng.random() < (0.1 if src >> i & 1 else 0.02):
                 src ^= 1 << i
         op = rng.choices(["none", "read", "write"], (2, 4, 2))[0]
-        a = rng.choices([4 * rng.randrange(N), 0x1000, 0x2000, 0x2080, 0x20_0000, 0x20_1000, 0x20_0004, 0x20_1004,
-                         rng.choice([0x80, 0x1004, 0x2004, 0x2100, 0x20_0008, 0x20_2000, 0x20_2004, 0x1_0000])],
-                        (2, 1, .3, .3, .3, .3, 3, 3, .5))[0]
+        a = rng.choices([4 * rng.randrange(N), 0x1000, rng.choice(EN), rng.choice(CTX), rng.choice(CTX) + 4,
+                         rng.choice([0x80, 0x1004, 0x2004, 0x2100, 0x20_0008, 0x20_0000 + 0x1000 * C, 0x20_0004 + 0x1000 * C, 0x2000 + 0x80 * C, 0x1_0000])],
+                        (2, 1, .6, .6, 6, .5))[0]
         value = rng.randrange(1 << 32)
-        if a & ~0x1004 == 0x20_0000 or a < 0x1000:
-            value = rng.randrange(N + 1) if a & ~0x1000 == 0x20_0004 else value & 0xFFFF_FFF8 | rng.choice([0, 1, 2, 3, 7])
-        elif a in (0x2000, 0x2080):
+        if a & ~4 in CTX or a < 0x1000:
+            value = rng.randrange(N + 1) if a - 4 in CTX else value & 0xFFFF_FFF8 | rng.choice([0, 1, 2, 3, 7])
+        elif a in EN:
             value |= rng.choice([0, 0xFF])
         half = a >> 2 & 1
         dut.src.value, dut.addr.value = src, a >> 3
@@ -96,12 +103,12 @@ async def random_registers(dut):
         await ReadOnly()
         got = int(dut.rdata.value) >> 32 * half & 0xFFFF_FFFF
         assert got == m.read(a), f"cycle {cycle}: {a:#x} reads {got:#x}, expected {m.read(a):#x}"
-        irq = [bool(int(dut.irq_m.value)), bool(int(dut.irq_s.value))]
+        irq = [bool((int(dut.irq_s.value) if c & 1 else int(dut.irq_m.value)) >> c // 2 & 1) for c in range(C)]
         assert irq == m.irq, f"cycle {cycle}: interrupts {irq}, expected {m.irq}"
         m.step(a, op, value, src, seen)
         await RisingEdge(dut.clk)
         await FallingEdge(dut.clk)
     dut._log.info(f"seen: {dict(seen)}")
     for what in ("claim", "nothing to claim", "claim below the threshold", "complete", "complete ignored",
-                 "source waits while served", "interrupt to context 0", "interrupt to context 1"):
+                 "source waits while served", *[f"interrupt to context {c}" for c in range(C)]):
         assert seen[what] >= 30, (what, dict(seen))

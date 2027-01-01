@@ -17,11 +17,12 @@ using namespace std;
 typedef uint8_t u8;
 
 const int LMAX = 3;
-int LINES = 2, WORDS = 1, SLOTS0 = 1, SLOTS1 = 1, WBS = 1, WAYS = 1, OPS1 = 7;   // SLOTSc: memory instructions of core c at a time (the second only loads);
+int LINES = 2, WORDS = 1, SLOTS0 = 1, SLOTS1 = 1, WBS = 1, WAYS = 1, OPS1 = 7;
+bool SQ = false;                                 // instead: a store queue in each core. Slot 0 is its head, slot 1 the store behind, whose line is fetched ahead   // SLOTSc: memory instructions of core c at a time (the second only loads);
                                                    // OPS1: what core 1 does: 0 nothing, 1 loads, 2 stores too, 7 everything
 size_t LIMIT = 60000000;
 
-enum Rule { ANSWER_AFTER_WB, REQ_AFTER_AW, READ_AFTER_WRITES, WAIT_DONE, ANSWER_BESIDE_REQUEST, FIRST_USE, USE_BY_OWNER, FAIR_HUB, MISS_AFTER_OWN_WB,
+enum Rule { ANSWER_AFTER_WB, REQ_AFTER_AW, READ_AFTER_WRITES, WAIT_DONE, ANSWER_BESIDE_REQUEST, FIRST_USE, USE_BY_OWNER, NOT_FOR_LATER, FOR_THE_HEAD, PROBES_IN_ORDER, FAIR_HUB, MISS_AFTER_OWN_WB,
             WRITES_ALWAYS, EXCLUSIVE_ALONE, PROBE_BEFORE_WRITE, RESV_PROBE, RESV_EVICT, LR_WINDOW, LR_PINNED, WINDOW_ENDS, WINDOW_ONCE,
             SPECIAL_LETS_PROBES, PROBE_BEFORE_CBO, STORE_BY_GRANT, LR_EXCLUSIVE, NRULES };
 const char* RULE[NRULES][2] = {
@@ -32,6 +33,9 @@ const char* RULE[NRULES][2] = {
   {"answer-beside-request", "a D$ answers a probe even while its own request for that line waits"},
   {"first-use", "a line that arrives is used once by the instruction that wanted it, before a probe or a miss takes it away"},
   {"use-by-owner", "... and only by the very instruction that missed: if that is gone (squashed, SC failed), nobody is waited for"},
+  {"not-for-later", "... and not by a store that waits for an older one: its line, fetched ahead, may be taken away at any time"},
+  {"for-the-head", "... but by the store at the head of the queue also if a later one had asked for the line"},
+  {"probes-in-order", "a D$ serves its probes one after the other: else one line's can take the write-back place from another's again and again"},
   {"fair-hub", "the hub serves the cores in turn, per line"},
   {"miss-after-own-wb", "a miss on a line in the own write-back queue waits for the confirmation (the D$ does that today)"},
   {"writes-always", "the hub accepts write-backs whatever else waits"},
@@ -65,7 +69,7 @@ struct Core {
   struct { u8 ph : 2, line : 2, ok : 2; } wb[2];
   u8 rv : 1, rline : 2, win : 1, ghost : 1, past : 2;   // reservation; window; "nobody wrote since";
                                                    // past, bit i: slot i has started something since the other slot's instruction waits
-  u8 probe[LMAX];                                  // 0, 1 share, 2 take away
+  u8 probe[LMAX], turn[LMAX];                      // 0, 1 share, 2 take away; how many came before it
   struct { u8 v : 1, l : 2, x : 1; } t[2];         // the hub's copy of the tags
 };
 struct State { Core c[2]; struct { u8 ph : 2, core : 1, x : 1, last : 1, mem : 2; } h[LMAX]; };
@@ -141,6 +145,14 @@ void next(const State& s) {
       int l = p.line, w = p.word;
       if (!p.op) {                                 // ---- a new instruction, any
         if (i && special(d)) continue;             // (nothing starts beside an atomic or CBO)
+        if (SQ) {
+          if (i && !d.s[0].op) continue;
+          for (int k = 0; k < LINES; k++) {
+            State n = s; n.c[c].s[i].op = ST; n.c[c].s[i].line = k;
+            emit(ENV, n, "core %d: store line %d%s", c, k, i ? ", behind another" : "");
+          }
+          continue;
+        }
         if (d.s[1 - i].op && d.past >> i & 1) continue;                      // (the reorder buffer is finite)
         for (int op = LD; op <= (i ? LD : c ? OPS1 : CLEAN); op++)
           for (int k = 0; k < LINES; k++) for (int j = 0; j < (op == CLEAN ? 1 : WORDS); j++) {
@@ -164,6 +176,11 @@ void next(const State& s) {
         for (auto& a : e.y) if (a.hold == i + 1) a.hold = 0;
         e.past &= 1 << i;
         if (R[USE_BY_OWNER]) e.m[i].own = 0;
+        if (SQ) {                                  // the store behind it is the head now, with its miss and its line
+          e.s[0] = d.s[1]; memset(&e.s[1], 0, sizeof e.s[1]);
+          if (e.m[1].ph && !e.m[0].ph) { e.m[0] = e.m[1]; memset(&e.m[1], 0, sizeof e.m[1]); }
+          for (auto& a : e.y) if (a.hold == 2) a.hold = 1;
+        }
         emit(PERF + 2 * c + i, n, "core %d: %s line %d %s", c, OPN[p.op], l, t); out.back().done = true;
       };
       auto store = [&] {
@@ -178,7 +195,7 @@ void next(const State& s) {
         for (auto& q : d.m) if (q.ph == DATA && q.line == l && q.got > w) m = &q;
         if (src || m) { if (!((src ? a.ok : m->ok) >> w & 1)) wrong("a load reads an old value"); fin("done"); }
       } else if (p.op == ST || (p.op == AMO && p.ph)) {
-        if (x) { if (p.op == AMO && !(a.ok >> w & 1)) wrong("an atomic reads an old value"); store(); fin("done"); }
+        if (x && !(SQ && i)) { if (p.op == AMO && !(a.ok >> w & 1)) wrong("an atomic reads an old value"); store(); fin("done"); }
       } else if (p.op >= LR && p.op <= AMO && p.op != SC && !p.ph) {
         if (quiet(d)) { e.s[i].ph = 1; emit(PERF + 2 * c + i, n, "core %d: %s starts", c, OPN[p.op]); }
       } else if (p.op == LRSC && p.ph == 2) {
@@ -219,6 +236,8 @@ void next(const State& s) {
         auto& a = e.y[m.way];
         a.line = l; a.st = m.x ? E : S; a.ok = m.ok;
         a.hold = d.m[i].own && d.s[i].op && d.s[i].line == l ? i + 1 : 0;
+        if (SQ && i && R[NOT_FOR_LATER]) a.hold = 0;
+        if (SQ && R[FOR_THE_HEAD] && d.s[0].op && d.s[0].line == l) a.hold = 1;
         memset(&m, 0, sizeof m);
         if (n.h[l].ph == FILLING && n.h[l].core == c) { n.h[l].ph = IDLE; n.h[l].x = 0; n.h[l].core = 0; }
       }
@@ -242,6 +261,7 @@ void next(const State& s) {
     for (int l = 0; l < LINES; l++) if (int k = d.probe[l]) {
       const auto& a = at(d, l);
       bool here = a.st;
+      if (R[PROBES_IN_ORDER] && d.turn[l]) continue;
       if (here && R[FIRST_USE] && a.hold) continue;
       if (here && R[LR_WINDOW] && d.rv && d.win && d.rline == l) continue;
       if (!R[ANSWER_BESIDE_REQUEST] && ((d.m[0].ph && d.m[0].line == l) || (d.m[1].ph && d.m[1].line == l))) continue;
@@ -255,6 +275,8 @@ void next(const State& s) {
         emit(APPLY + 3 * c + l, n, "core %d: probe %s line %d%s", c, k == 2 ? "takes" : "shares", l, a.st == M ? ", write-back" : "");
       } else if (!R[ANSWER_AFTER_WB] || !wb_of(d, l)) {
         State n = s; n.c[c].probe[l] = 0; n.h[l].ph = READY;
+        for (int j = 0; j < LINES; j++) if (d.probe[j] && d.turn[j] > d.turn[l]) n.c[c].turn[j]--;
+        n.c[c].turn[l] = 0;
         Core& e = n.c[c];
         for (auto& t : e.t) if (t.v && t.l == l) { if (here) t.x = 0; else t.v = t.l = t.x = 0; }
         emit(ANSWER + 3 * c + l, n, "core %d: answers the probe of line %d", c, l);
@@ -271,7 +293,7 @@ void next(const State& s) {
       for (auto& t : o.t) if (t.v && t.l == l) { held = true; dirty |= t.x; }
       for (auto& t : e.t) if (t.l == l) t.v = t.l = t.x = 0;
       auto& t = e.t[d.m[i].way]; t.v = 1; t.l = l; // (forgets what this way held before)
-      if (held && R[PROBE_BEFORE_WRITE] && (h.x || dirty)) { h.ph = PROBING; o.probe[l] = h.x ? 2 : 1; }
+      if (held && R[PROBE_BEFORE_WRITE] && (h.x || dirty)) { h.ph = PROBING; o.probe[l] = h.x ? 2 : 1; for (int j = 0; j < LINES; j++) o.turn[l] += j != l && o.probe[j]; }
       else h.ph = READY;
       t.x = h.x || !held || !R[EXCLUSIVE_ALONE];
       emit(PICK + 3 * c + l, n, "hub: takes the request of core %d for line %d", c, l);
@@ -362,7 +384,7 @@ bool starves(int c, int i, uint32_t& where, vector<uint32_t>& loop) {
   auto open = [&](uint32_t v) {
     num[v] = low[v] = ++cnt; stack.push_back(v); on[v] = true;
     F f; f.v = v; f.k = 0; next(st[v]);
-    for (auto& e : out) if (e.s.c[c].s[i].op) f.to.push_back(find(e.s, false) - 1);
+    for (auto& e : out) if (e.s.c[c].s[i].op && !(e.done && e.cls == PERF + 2 * c + i)) f.to.push_back(find(e.s, false) - 1);
     call.push_back(move(f));
   };
   vector<uint32_t> comp(n, 0); uint32_t nc = 0;
@@ -386,7 +408,7 @@ bool starves(int c, int i, uint32_t& where, vector<uint32_t>& loop) {
         uint64_t en = 0; next(st[w]);
         for (auto& e : out) if (e.cls < NCLS) {
           en |= 1ull << e.cls;
-          if (e.s.c[c].s[i].op && comp[find(e.s, false) - 1] == nc) taken |= 1ull << e.cls;
+          if (e.s.c[c].s[i].op && !(e.done && e.cls == PERF + 2 * c + i) && comp[find(e.s, false) - 1] == nc) taken |= 1ull << e.cls;
         }
         off |= ~en;
         if (((taken | off) & ALL) == ALL) break;
@@ -404,7 +426,7 @@ int main(int ac, char** av) {
     string a = av[i]; auto val = [&] { return atoi(av[++i]); };
     if (a == "--lines") LINES = val(); else if (a == "--words") WORDS = val(); else if (a == "--slots0") SLOTS0 = val();
     else if (a == "--slots1") SLOTS1 = val(); else if (a == "--wbs") WBS = val(); else if (a == "--ways") WAYS = val(); else if (a == "--ops1") OPS1 = val(); else if (a == "--limit") LIMIT = val();
-    else if (a == "-v") verbose = true; else if (a == "--safety") live = false;
+    else if (a == "--sq") SQ = true, SLOTS0 = SLOTS1 = 2; else if (a == "-v") verbose = true; else if (a == "--safety") live = false;
     else if (a == "--rules") { for (auto& r : RULE) printf("%s\t%s\n", r[0], r[1]); return 0; }
     else if (a == "--without") { string w = av[++i]; bool f = false; for (int k = 0; k < NRULES; k++) if (w == RULE[k][0]) R[k] = false, f = true; if (!f) return 2; }
     else return 2;
