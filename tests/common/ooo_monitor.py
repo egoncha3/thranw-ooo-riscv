@@ -44,7 +44,7 @@ EVENTS = [
     "store waits until the whole line has committed", "store has waited long enough for the rest of the line",
     "load in a new line that isn't all written",
     "copy", "copy of x0", "copy of a copy", "copy back into its source", "copy, its source written behind it in the group",
-    "read by way of a copy", "copy read in its group", "copy's source written in the same group",
+    "read by way of a copy", "copy decoded together with its reader", "copy read in its group", "copy's source written in the same group",
     "squash brings back a copy", "squash takes back a copy", "flush forgets copies",
     "atomic waits for the stores before a FENCE", "atomic's line asked for ahead", "atomic reads beside a refill", "atomic waits for the bank that a refill writes",
     "special access", "special access waits for a page walk", "flush waits for a page walk", "load-miss queue full", "TLB flush during a squashed walk",
@@ -86,6 +86,26 @@ def fields(v: int, w: int, n: int) -> list[int]:
     return [v >> (w * i) & ((1 << w) - 1) for i in range(n)]
 
 
+def copy_sources(inst: list[int]) -> list[tuple[int, int]]:
+    """What the second and third instruction of a group read, {rs1, rs2}: a copy's source in place of the copy, if
+    nothing between writes either of them. (Every rd field counts as written.)"""
+    def source(w: int) -> int | None:                  # of a copy: addi rd, rs1, 0 or add rd, x0, rs2
+        if w >> 7 & 31 and not w >> 12 & 7:
+            if w & 0x7F == 0x13 and not w >> 20:
+                return w >> 15 & 31
+            if w & 0x7F == 0x33 and not w >> 25 and not w >> 15 & 31:
+                return w >> 20 & 31
+        return None
+
+    def read(r: int, before: list[int]) -> int:
+        for n, w in enumerate(reversed(before)):       # (the nearest copy counts, and isn't followed further)
+            if source(w) is not None and w >> 7 & 31 == r:
+                between = [x >> 7 & 31 for x in before[len(before) - n:]]
+                return r if {r, source(w)} & set(between) else source(w)
+        return r
+    return [(read(w >> 15 & 31, inst[:s]), read(w >> 20 & 31, inst[:s])) for s, w in enumerate(inst) if s]
+
+
 async def monitor(dut, seen: Counter) -> None:
     c = dut.g_ooo.u_core
     rn, iq, lsu, bpu = c.u_rename, c.u_iq, c.u_lsu, c.u_fetch.u_bpu
@@ -111,6 +131,7 @@ async def monitor(dut, seen: Counter) -> None:
     expect_bp = None
     new_line = None
     after_kill, was = False, []
+    last_group = None
     idle = 0                           # cycles that an atomic waits without a reason
     fenced = 0                         # committed stores in the queue from before the last FENCE
     early: set = set()                 # loads that the stores of the last cycle prove wrong
@@ -478,6 +499,17 @@ async def monitor(dut, seen: Counter) -> None:
             s1, s2 = (fields(i(h), 6 if n_arch == 64 else 5, n_w) for h in (c.d_rs1, c.d_rs2))
             k1, k2 = (sum(i(rn.g_src[s].k1 if k == 1 else rn.g_src[s].k2) << s for s in range(n_w)) for k in (1, 2))
             p1, p2 = fields(i(c.d_s1), pw, n_w), fields(i(c.d_s2), pw, n_w)
+            # Decoded together with a copy: fetch hands over the copy's source. (Without that the results stay right)
+            nv = i(c.n_valid)
+            if nv >> 1 & 1 and (ni := i(c.n_inst)) != last_group:
+                last_group = ni
+                insts = fields(ni, 32, n_w)
+                x1, x2 = fields(i(c.x_rs1), 5, n_w), fields(i(c.x_rs2), 5, n_w)
+                for s, want in enumerate(copy_sources(insts), 1):
+                    if nv >> s & 1:
+                        assert (x1[s], x2[s]) == want, f"slot {s} of {[hex(x) for x in insts]} reads {x1[s], x2[s]}, not {want}"
+                        for got, r in zip(want, (insts[s] >> 15 & 31, insts[s] >> 20 & 31)):
+                            seen["copy decoded together with its reader"] += got != r
             wrote = {}                     # registers that slots before write: do they copy?
             for s in range(n_w):
                 if fire >> s & 1:

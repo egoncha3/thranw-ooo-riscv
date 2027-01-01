@@ -373,7 +373,10 @@ async def checkpoints_vs_model(dut):
         if start(nx) not in blocks:
             nx = blocks[nx // size % len(blocks)]
         moves = redirect or (fetch and what != "fault")
-        dut.alloc.value, dut.spec_valid.value = fetch, fetch and follows
+        # fetch doesn't know of a redirect in the same cycle: what it predicts then must not count
+        beside = redirect and not full and rng.random() < 0.7
+        seen["call beside a redirect"] += bool(beside and pred and pred[4] == CALL)
+        dut.alloc.value, dut.spec_valid.value = fetch or beside, fetch and follows or beside
         dut.nx_valid.value, dut.nx_pc.value, dut.nx_group.value = 7 * bool(moves), nx, what != "2nd half"
         dut.spec_link.value = link
         await ReadOnly()
@@ -452,5 +455,6 @@ async def checkpoints_vs_model(dut):
                         "train new way 0": 20, "train new way 1": 20, "indirect right": 100, "indirect kept": 50,
                         "indirect new": 50, "direct jalr": 100, "group taken": 200, "group nothing": 200,
                         "tagged entry decides": 200, "useful": 100, "not useful": 50, "allocate": 200,
-                        "allocate, first skipped": 50, "nothing free": 10 if small else 0, "kill beside training": 20}.items():
+                        "allocate, first skipped": 50, "nothing free": 10 if small else 0, "kill beside training": 20,
+                        "call beside a redirect": 20}.items():
         assert seen[what] >= least, f"{what} hardly exercised: {seen}"

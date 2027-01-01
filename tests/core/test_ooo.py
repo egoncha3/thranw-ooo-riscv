@@ -551,7 +551,7 @@ def test_ooo_copies(seed):
     seen = check_vs_iss(f"copies_{seed}", programs.wrap(_copies(seed, 900)), bp_check=True,
                         mem_minlat=(0, 6, 25)[seed % 3], mem_maxlat=3)["ooo_seen"]
     missing = [e for e in COPY_EVENTS if not seen[e]]
-    assert not missing and len(COPY_EVENTS) == 11, missing
+    assert not missing and len(COPY_EVENTS) == 12, missing
 
 
 @pytest.mark.skipif(not sim.COPIES, reason="a core without register copies")
