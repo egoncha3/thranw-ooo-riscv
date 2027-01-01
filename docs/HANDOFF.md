@@ -38,7 +38,8 @@ make && CORE=ooo make                 # the baseline
 | Out-of-order, `ROB=64`, `tests/core` | 507 | 37 |
 | Out-of-order, `WIDTH=2`, `tests/core` | 505 | 39 |
 
-(Measured at commit 1c99e32, plus one out-of-order test added since: `test_ooo_whole_lines[again]`.)
+(Measured at commit 1c99e32, plus `test_ooo_whole_lines[again]`. Tests have been added since, and the merges brought more: out of order `tests/core` +
+`tests/unit` was 614 passed, 115 skipped at commit 22e8738.)
 
 Skipped: the other core's own tests, 4 riscv-tests (README) and 38 comparisons that need Berkeley
 TestFloat's generator. The 316 F and D tests of riscv-arch-test take half of the time.
@@ -88,7 +89,7 @@ Verilator comes first on `PATH`.
 - The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
   memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),
   no failed unit, disk contents read back right, ping. Not run on our core: ssh, apt, gcc, python3, reboot, swap; the in-order core.
-- 1130 injected bugs, all with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
+- 1125 injected bugs, all but one (`ooo_mul_dispatched_for_load_that_stays`) with a catching test on record (`scripts/mutation_kills.json`). Those of every file changed since the last release were run
   again. A stress generator (`tests/stress/run.py`) runs random kernel-like programs with invariants checked in every cycle.
 - The RFSoC 4x2 design boots Linux and Ubuntu from its virtio disk in simulation (`docs/board.md`); not on the board yet.
 

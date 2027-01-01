@@ -5,7 +5,7 @@
  "ooo_decode_marker_in_slot1_ignored": "tests/core/test_core.py::test_random_order[2]",
  "ooo_decode_fault_address_lost": "tests/core/test_core.py::test_random_order[5]",
  "ooo_iq_answer_about_new_load_lost": "tests/core/test_ooo.py::test_ooo_groups_of_three",
- "ooo_iq_dispatch_ready_for_new_load_wrong": "tests/core/test_ooo.py::test_ooo_wrong_path[mret]",
+ "ooo_iq_dispatch_ready_for_new_load_wrong": "tests/core/test_ooo.py::test_ooo_groups_of_three",
  "ooo_dispatched_load_passes_atomic": "tests/core/test_ooo.py::test_ooo_memory_order[atomic]",
  "ooo_dispatched_load_ignores_wait": "tests/core/test_ooo.py::test_ooo_violation_is_repaired_and_learnt",
  "ooo_dispatched_atomic_of_same_group_missed": "tests/core/test_ooo.py::test_ooo_memory_order[atomic]",
@@ -1111,5 +1111,16 @@
  "hubport_l2_call_back_ignored": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
  "hubport_l2_call_back_wrong_place": "tests/unit/test_units.py::test_hub_with_ports[1-0-0]",
  "hubport_l2_call_back_lost_in_shift": "tests/unit/test_units.py::test_hub_with_ports[4-6-20]",
- "hub_core0_writes_first": "tests/unit/test_units.py::test_hub_more[2]"
+ "hub_core0_writes_first": "tests/unit/test_units.py::test_hub_more[2]",
+ "ooo_mul_goes_while_load_stays": "tests/core/test_ooo.py::test_ooo_late_answers[stays_then_hits]",
+ "ooo_iq_retry_forgotten": "tests/core/test_ooo.py::test_ooo_memory_order[late_data]",
+ "ooo_iq_store_address_never_known": "tests/core/test_ooo.py::test_ooo_first_port_store_meets_load_in_lookup",
+ "ooo_lmq_full_overwrites_first": "tests/core/test_ooo.py::test_ooo_late_answers[queue_full]",
+ "ooo_tables_written_when_full": "tests/core/test_ooo.py::test_ooo_memory_order[younger_fault]",
+ "ooo_ready_bit_of_full_rob_cleared": "tests/core/test_ooo.py::test_ooo_late_answers[stays_then_hits]",
+ "ooo_iq_woken_for_a_miss": "tests/core/test_ooo.py::test_ooo_memory_order[younger_fault]",
+ "ooo_iq_woken_with_hit_lost": "tests/core/test_ooo.py::test_ooo_behind_a_load[chain]",
+ "ooo_iq_ready_table_told_of_a_miss": "tests/core/test_ooo.py::test_ooo_late_answers[line_at_once]",
+ "ooo_dispatch_misses_wakeup_with_hit": "tests/core/test_ooo.py::test_ooo_behind_a_load[chain]",
+ "ooo_dispatch_wakeup_with_hit_ignores_own_group": "tests/core/test_ooo.py::test_ooo_copies[0]"
 }

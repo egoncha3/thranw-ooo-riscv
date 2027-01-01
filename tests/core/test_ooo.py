@@ -874,6 +874,161 @@ def test_ooo_load_covered_as_its_line_comes():
     assert seen["load covered just as it could wait for its line"] >= 2, seen
 
 
+# What waits for a load, and what waits for that: everything that issues in expectation of a hit, and wakes its own readers so.
+# At every distance from the load, as either operand, and beside a second load. {f}: instructions between
+_BEHIND_LOAD = {
+    "chain": """
+        ld   x5, 0(x20)
+{f}        addi x6, x5, 1
+        add  x7, x8, x6
+        add  x9, x6, x7
+        sub  x10, x9, x6
+        sd   x7, 64(x20)
+        xor  x8, x10, x5
+""", "pair": """
+        ld   x5, 0(x20)
+        ld   x11, 8(x20)
+{f}        add  x6, x11, x5
+        add  x7, x5, x11
+        add  x9, x8, x6
+        addi x10, x7, 3
+        add  x8, x9, x10
+        sd   x8, 64(x20)
+""", "multiply": """
+        ld   x5, 0(x20)
+{f}        mul  x6, x5, x8
+        mul  x7, x8, x5
+        addi x9, x5, 5
+        mul  x10, x9, x8
+        mul  x11, x8, x9
+        ld   x12, 8(x20)
+        mul  x13, x12, x9
+        add  x8, x10, x11
+        add  x8, x8, x13
+        xor  x8, x8, x6
+        xor  x8, x8, x7
+""", "address": """
+        ld   x5, 128(x20)
+{f}        addi x6, x5, 8
+        add  x7, x20, x6
+        ld   x9, 0(x7)
+        addi x10, x9, 1
+        sd   x10, 64(x7)
+        ld   x11, 64(x7)
+        add  x8, x8, x11
+""",
+    # four misses take all MSHRs: the fifth load stays in lookup, and its readers wait beside it
+    "stays": """
+        ld   x12, 0(x21)
+        ld   x12, 160(x21)
+        ld   x12, 320(x21)
+        ld   x12, 480(x21)
+        ld   x5, 640(x21)
+{f}        mul  x6, x5, x8
+        mul  x7, x8, x5
+        addi x9, x5, 1
+        add  x10, x8, x9
+        sd   x5, 64(x20)
+        sd   x10, 72(x20)
+        add  x8, x6, x7
+        add  x8, x8, x10
+        addi x21, x21, 800
+"""}
+
+
+@pytest.mark.parametrize("kind", list(_BEHIND_LOAD))
+def test_ooo_behind_a_load(kind):
+    """No interrupt would get a forgotten instruction going again here."""
+    start = _ALIGNED + "        li   x8, 7\n        sd   x0, 128(x20)\n        li   x9, 12345\n        sd   x9, 0(x20)\n        sd   x9, 8(x20)\n" \
+        "        li   x21, 4096\n        add  x21, x20, x21\n"
+    fill = "".join("".join(_BEHIND_LOAD[kind].replace("{f}", "        addi x14, x14, 1\n" * n) for n in range(14)) for _ in range(3))
+    check_vs_iss(f"behind_load_{kind}", programs.wrap(start + fill), bp_check=True, mem_minlat=30 if kind == "stays" else 0)
+
+
+# A load that stays in lookup and hits then: half of its bytes come from a store, the other half from one that gets its address
+# {n} cycles later. MUL may not go in expectation of it, and is dispatched {m} instructions behind it
+_STAYS_THEN_HITS = "".join(f"""
+        csrr x5, satp                # goes alone: dispatch isn't ahead of the load
+        ld   x10, 16(x20)
+        sw   x8, 0(x20)
+        addi x7, x20, 0
+        addi x11, x20, 0
+""" + "        addi x7, x7, 0\n" * n + "        addi x11, x11, 0\n" * 4 + """
+        sw   x9, 4(x7)
+        ld   x12, 0(x11)
+""" + "        addi x14, x0, 1\n" * m + """        mul  x15, x12, x9
+        mul  x16, x12, x9
+        mul  x17, x12, x8
+        mul  x6, x9, x12
+        mul  x5, x9, x12
+        add  x9, x15, x16
+        xor  x9, x9, x17
+        add  x9, x9, x6
+        xor  x9, x9, x5
+        ori  x9, x9, 1
+        addi x8, x8, 3
+        and  x13, x10, x0
+        addi x20, x20, 224
+        add  x20, x20, x13
+""" for m in range(8, 22) for n in range(0, 10))
+
+# A load that waits for its line with a byte from a store, and then so many more that the load-miss queue is full: what the
+# stores have for the next one in lookup may not go into the first one's place. (Two lines only: with more the MSHRs run out first)
+_QUEUE_FULL_WITH_BYTES = "".join(f"""
+        addi x14, x14, 3
+        addi x5, x20, 0
+        fence
+        sb   x14, {k % 8}(x20)
+        sb   x8, {168 + k % 5}(x20)
+        sb   x8, {176 + k % 7}(x20)
+        ld   x10, 0(x20)
+""" + "        addi x5, x5, 0\n" * 8 + "".join(f"        ld   x{11 + j % 2}, {16 + 8 * (j % 4 // 2) + 160 * (j % 2)}(x5)\n" for j in range(7)) + f"""        ld   x13, 168(x5)
+        ld   x15, 176(x5)
+        xor  x9, x9, x10
+        xor  x9, x9, x13
+        add  x9, x9, x15
+        addi x8, x8, 3
+        addi x20, x20, 640
+""" for k in range(24))
+
+# ... and one whose line comes just as it enters the queue (at most distances it doesn't)
+_LINE_COMES_AT_ONCE = "".join(f"""
+        sb   x9, {k % 8}(x20)
+        ld   x10, 24(x20)
+""" + "        addi x14, x14, 1\n" * n + """        ld   x11, 0(x20)
+        xor  x9, x9, x11
+        addi x9, x9, 5
+        and  x13, x10, x0
+        addi x20, x20, 160
+        add  x20, x20, x13
+""" for k, n in enumerate([*range(90)] * 3))
+
+# The ROB is full while its oldest instructions haven't been issued: nothing new may get into their places in the tables
+_ROB_FULL = "".join(f"""
+        divu x10, x8, x9
+        addi x11, x10, {37 * k % 2000 + 1}
+        lui  x12, {k + 1}
+        addi x12, x12, {13 * k + 5}
+        xori x13, x10, {29 * k % 1900 + 3}
+""" + "".join(f"        addi x14, x14, {j + 1}\n" for j in range(72 if sim.ROB == 64 else 40)) + """
+        add  x8, x8, x11
+        xor  x8, x8, x13
+        add  x8, x8, x12
+        ori  x8, x8, 1024
+""" for k in range(12))
+
+
+@pytest.mark.parametrize("kind", ["stays_then_hits", "queue_full", "line_at_once", "rob_full"])
+def test_ooo_late_answers(kind):
+    body, lat = {"stays_then_hits": (_order(_STAYS_THEN_HITS), 60), "queue_full": (_order(_QUEUE_FULL_WITH_BYTES), 60),
+                 "line_at_once": (_order(_LINE_COMES_AT_ONCE), 12), "rob_full": ("        li   x8, 123456789\n        li   x9, 3\n" + _ROB_FULL, 0)}[kind]
+    seen = check_vs_iss(f"late_answers_{kind}", programs.wrap(body), bp_check=True, mem_minlat=lat, mem_maxlat=0)["ooo_seen"]
+    if kind == "queue_full":
+        assert seen["load-miss queue full, its first entry has bytes from a store, and so has the load in lookup"] >= 3, seen
+    if kind == "line_at_once":
+        assert seen["... and its line comes in the next cycle"] >= 3, seen
+
+
 def test_ooo_first_port_store_meets_load_in_lookup():
     res = check_vs_iss("order_first_port", programs.wrap(_order(_FIRST_PORT), paged={"mode": "S", "pages": "4k"}), bp_check=True)
     assert res["ooo_seen"]["early read in lookup found by the first port"] >= 4, res["ooo_seen"]

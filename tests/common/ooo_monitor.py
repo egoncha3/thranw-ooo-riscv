@@ -367,6 +367,14 @@ async def monitor(dut, seen: Counter) -> None:
             src = [s for h in (c.d_s1, c.d_s2) for k, s in enumerate(fields(i(h), pw, n_w)) if fire >> k & 1]
             seen["dispatch needs the last cycle's wakeup"] += any(s in last and not i(c.prdy) >> s & 1 for s in src)
         seen["load-miss queue full"] += not i(lsu.lq_room)
+        # What the stores have goes into a missed load's entry a cycle behind the load itself
+        fq, q_mask = i(lsu.fwq_ix), i(lsu.q_mask)
+        if i(lsu.fwq_v) and i(lsu.q_v) >> fq & 1 and not i(lsu.q_got) >> fq & 1 and q_mask >> 8 * fq & 255:
+            seen["missed load with bytes from a store"] += 1
+            seen["... and its line comes in the next cycle"] += bool(i(lsu.fl_v)) and i(lsu.fl_mshr) == i(lsu.q_mshr) >> 2 * fq & 3 \
+                and i(lsu.fl_beat) == i(lsu.q_beat) >> 2 * fq & 3
+        seen["load-miss queue full, its first entry has bytes from a store, and so has the load in lookup"] += (
+            not i(lsu.lq_room) and bool(i(lsu.m1_v)) and q_mask & 255 != 0 and not i(lsu.q_got) & 1 and i(lsu.fw_mask) != 0)
         seen["TLB flush during a squashed walk"] += i(c.tlb_flush) and i(lsu.pt_busy)
 
         if fp is not None:

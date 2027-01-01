@@ -547,6 +547,9 @@ the cache itself.
   stores, refills and special operations, `MSHRS` misses in flight (4) and a
   **write-back queue** of four lines: a modified line that gets replaced waits there until
   memory has confirmed it, and a miss to that line waits as long.
+- **What was used counts for the replacement a cycle later** (both caches): a miss right behind a use may replace the line just used. In the
+  tightest loops that gives more misses or fewer, in programs nothing that can be measured. Only the I$'s unit test checks this rule cycle
+  by cycle; for the D$ `test_cache_dcache_conflicts` checks the replacement with uses a few cycles apart.
 - **Stores** leave the pipe into an 8-entry **store buffer** and enter the D$
   from there, in order. A load compares with every entry and takes each byte
   from the youngest store that has it, the rest from the cache.
@@ -963,7 +966,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 1130 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 1125 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any

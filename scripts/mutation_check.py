@@ -4633,30 +4633,20 @@ MUTATIONS = {
         "rv64_ooo_iq.sv",
         "rq_s   <= (r1e | w1 | (l1 & ~kmul)) ",
         "rq_s   <= (r1e | w1 | l1) "),
+    # (Not bugs, though they look like it. A load in lookup that one of the versions rq_* leaves out: its reader is ready a
+    # cycle later, by r1 .. r3, never wrongly. A load that always waits for store data although that has just come (hd): goes
+    # as the oldest or with the next store data. And q_data instead of q_dat where a line comes: a load with bytes from a store
+    # joins a refill only after a cycle in lookup (miss_ok), so they have been in its entry for a cycle already)
+    # Not caught so far: MUL has to be dispatched in the very cycle before the load that stays hits. For one that waits
+    # already the next bug but one is the same, and that is caught
     "ooo_mul_dispatched_for_load_that_stays": (
         "rv64_ooo_iq.sv",
         "rq_s[i]   <= (d_r1[k] || dl1[k] && !d_kind[k][1]) ",
         "rq_s[i]   <= (d_r1[k] || dl1[k]) "),
-    "ooo_iq_staying_load_not_counted": (
-        "rv64_ooo_iq.sv",
-        "rq_s   <= (r1e | w1 | (l1 & ~kmul)) ",
-        "rq_s   <= (r1e | w1) "),
-    "ooo_iq_ready_with_both_loads_wrong": (
-        "rv64_ooo_iq.sv",
-        "rq2_gh <= r2e | w2 | l2 | u2 | t2;",
-        "rq2_gh <= r2e | w2 | u2 | t2;"),
-    "ooo_iq_dispatch_ready_with_hit_wrong": (
-        "rv64_ooo_iq.sv",
-        "rq_h[i]   <= (d_r1[k] || dl1[k] || d_e1[k])",
-        "rq_h[i]   <= (d_r1[k] || dl1[k])"),
     "ooo_iq_retry_forgotten": (
         "rv64_ooo_iq.sv",
         "      if (lkr_q)         begin fl[lkq_ix] <= 1'b0;",
         "      if (1'b0)          begin fl[lkq_ix] <= 1'b0;"),
-    "ooo_iq_store_data_before_retry_missed": (
-        "rv64_ooo_iq.sv",
-        "hd[lkq_ix] <= !(st_data || std_q);",
-        "hd[lkq_ix] <= 1'b1;"),
     "ooo_iq_store_address_never_known": (
         "rv64_ooo_iq.sv",
         "    if (agl_q && st[agl_ix])  ad_n[agl_ix] = 1'b1;\n",
@@ -4665,14 +4655,10 @@ MUTATIONS = {
         "rv64_ooo_lsu.sv",
         "fwq_v <= lq_room;",
         "fwq_v <= 1'b1;"),
-    "ooo_lmq_forwarded_bytes_late": (
-        "rv64_ooo_lsu.sv",
-        "q_data[i] <= merge(q_fill[i], q_dat[i], q_mask[i]);",
-        "q_data[i] <= merge(q_fill[i], q_data[i], q_mask[i]);"),
     "ooo_tables_written_when_full": (
         "rv64_ooo_core.sv",
-        "rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(1)) u_t_ptgt (\n    .clk (clk), .we (rob_ok)",
-        "rv64_ooo_table #(.ROB(ROB), .W(W), .DW(64), .NR(1)) u_t_ptgt (\n    .clk (clk), .we ('1)"),
+        "u_t_imm (                   // sign-extended on use\n    .clk (clk), .we (rob_ok)",
+        "u_t_imm (                   // sign-extended on use\n    .clk (clk), .we ('1)"),
     "ooo_ready_bit_of_full_rob_cleared": (
         "rv64_ooo_core.sv",
         "if (rob_ok[s] && d_rdwe[s]) prdy",
