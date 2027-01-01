@@ -155,6 +155,7 @@ endmodule
 module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   input logic clk, rst_n, flush, kill, wbm_v, mu_v, dv_fin, fp_v, fd_fin, head_valid, irq_take, sy_v, sy_bg, sy_commit, sy_csr, csr_wr, sy_trap, sy_again, sy_chk, sy_chg, sy_rd, sa_v, trap, rp_take, fa_pend,
   input logic [RW-1:0] sy_rob, input logic [W-1:0] commit, d_sys,
+  input logic ln_go, ln_hold, lk_hit,
   input logic [W-1:0] fire,
   input logic [RW:0] rob_head, rob_tail,
   input logic [W+1:0] i_v, i_s2_ld,
@@ -176,6 +177,8 @@ module chk_ooo_core #(parameter int ROB = 32, W = 3, RW = 5, PW = 7, NWR = 5) (
   logic changed;
   always @(posedge clk) changed <= rst_n && ((sy_commit && !(sy_csr && !csr_wr)) || flush);     // (a CSR that is only read changes nothing)
   `NEVER("an interrupt right after something that may forbid it", irq_take && changed)
+  // (the issue queue chooses its ready bits by these three)
+  `NEVER("a load stays in lookup, and hits or another one enters", ln_hold && (ln_go || lk_hit))
   `NEVER("whether the ROB is empty", head_valid != (rob_head != rob_tail))
   `NEVER("an atomic's data still on its way", i_v[2] && m_ctl[23] && !m_ctl[29] && m_ctl[31:30] == 2'b00 && i_s2_ld[2])
   `NEVER("two results for one register", two)

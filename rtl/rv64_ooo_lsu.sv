@@ -89,7 +89,7 @@ module rv64_ooo_lsu
 
   // Dispatch: stores entering this cycle
   input  logic [1:0]    sq_alloc,
-  input  logic [W-1:0]  d_fire,                  // anything entering, and where
+  input  logic [W-1:0]  d_free,                  // free places in the ROB from the tail on: what enters gets them
   input  logic [W-1:0][RW-1:0] d_rob,
   output logic [SW:0]   sq_tail,
   output logic [SW:0]   sq_free,
@@ -135,6 +135,7 @@ module rv64_ooo_lsu
   input  logic          old_v,
   input  logic [RW-1:0] old_rob,
   output logic          iq_ag_done,
+  output logic          iq_ag_late,              // the same, for the next cycle
   output logic          iq_ag_retry,
   output logic [IXW-1:0] iq_ag_ix,
   output logic          iq_lk_done,
@@ -326,7 +327,8 @@ module rv64_ooo_lsu
   assign exc_v   = a_live && a_exc;
   assign a_retry = a_live && !a_exc && !a_old && (need_walk || a_sp);
   assign a_leave = exc_v || a_go_ld || a_go_st || a_retry || (sp_busy && sp_done) || a_go_fn;
-  assign iq_ag_done  = exc_v || a_go_st || (sp_busy && sp_done) || a_go_fn;
+  assign iq_ag_done  = (sp_busy && sp_done) || a_go_fn;
+  assign iq_ag_late  = exc_v || a_go_st;
   assign iq_ag_retry = a_retry;
   assign iq_ag_ix    = a_ix;
   assign ag_done = exc_v || a_go_fn ||
@@ -693,11 +695,11 @@ module rv64_ooo_lsu
     else if (sq_pop && !(pf_done || pf_skip) && pf_n != (SW+1)'(1))      pf_n <= pf_n - 1'b1;
   end
 
-  logic [SQ-1:0] sq_new;                         // entries being allocated: less than sq_alloc behind the tail
+  logic [SQ-1:0] sq_new;                         // free entries: stay without address and data until they are given away
   for (genvar g = 0; g < SQ; g++) begin : g_new
     logic [SW-1:0] behind;
     assign behind    = SW'(g) - sq_tail[SW-1:0];
-    assign sq_new[g] = {1'b0, behind} < (SW+1)'(sq_alloc);
+    assign sq_new[g] = {1'b0, behind} < sq_free;
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -911,7 +913,7 @@ module rv64_ooo_lsu
           lt_addr[i] <= m1_addr[31:3];
           lt_be[i]   <= m1_be;
         end
-      for (int k = 0; k < W; k++) if (d_fire[k]) lt_v[d_rob[k]] <= 1'b0;
+      for (int k = 0; k < W; k++) if (d_free[k]) lt_v[d_rob[k]] <= 1'b0;
     end
   end
 
@@ -961,6 +963,22 @@ module rv64_ooo_lsu
       end
   end
 
+  // The bytes that older stores have for a new entry stand in a register first and go into it a cycle later
+  logic [63:0]          fwq;
+  logic                 fwq_v;                   // (no free one: nothing)
+  logic [LW-1:0]        fwq_ix;
+  logic [LMQ-1:0][63:0] q_dat;                   // the entry's data now
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      fwq <= 64'b0;  fwq_ix <= '0;  fwq_v <= 1'b0;
+    end else begin
+      fwq <= fw_data;  fwq_ix <= q_free;  fwq_v <= lq_room;
+    end
+  end
+  for (genvar g = 0; g < LMQ; g++) begin : g_dat
+    assign q_dat[g] = (fwq_v && fwq_ix == LW'(g)) ? fwq : q_data[g];
+  end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       q_v <= '0;  q_got <= '0;  q_ptw <= '0;  q_mshr <= '0;  q_beat <= '0;  q_mask <= '0;
@@ -968,9 +986,10 @@ module rv64_ooo_lsu
       q_box <= '0;
     end else begin
       for (int i = 0; i < LMQ; i++) begin
+        q_data[i] <= q_dat[i];
         if (q_v[i] && !q_got[i] && fl_v && fl_mshr == q_mshr[i] && fl_beat == q_beat[i]) begin
           q_got[i]  <= 1'b1;
-          q_data[i] <= merge(q_fill[i], q_data[i], q_mask[i]);
+          q_data[i] <= merge(q_fill[i], q_dat[i], q_mask[i]);
         end
         if (q_young[i]) q_v[i] <= 1'b0;
       end
@@ -983,7 +1002,6 @@ module rv64_ooo_lsu
           q_mshr[i] <= dc_mshr;
           q_beat[i] <= m1_addr[4:3];
           q_mask[i] <= fw_mask;
-          q_data[i] <= fw_data;
           q_rob[i]  <= m1_rob;
           q_d[i]    <= m1_d;
           q_f3[i]   <= m1_f3;

@@ -46,6 +46,7 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | Out-of-order, three wide (commit c50cd8d) | 127.8 MHz | 130 | 90,441 | 19,907 | load data alignment -> issue queue valid bits, 24 levels |
 | **Out-of-order, now: I$ of 32 KiB** (commit 2fae15d, the next line plus the I$) | **143.4 MHz** | 150 | 108,864 | 25,900 | load address in lookup -> bank of a queue entry's operand, 17 levels |
 | Out-of-order, second set of cuts, register copies (commit 1c99e32) | 138.2 MHz | 150 | 100,855 | 24,753 | byte masks of the store queue -> load-miss queue data, 13 levels, 7.2 ns: mostly wires |
+| Out-of-order, before the second set of cuts and the register copies (commit 75f5d7b) | **146.3 MHz** | 150 | 99,941 | 23,909 | ready bits of the issue queue -> ready bits, 16 levels |
 | Out-of-order, cut for the clock (commit 7285c09) | 137.0 MHz | 150 | 101,626 | 23,615 | load data -> address -> ready bits of the issue queue, 28 levels |
 | Out-of-order, three wide, second memory port (commit 19a19ac) | 131.8 MHz | 130 | 97,112 | 22,070 | issue queue valid bits -> address operand of the load/store unit, 16 levels |
 | the same without the second port (commit 89e2430) | 129.9 MHz | 130 | 96,088 | 21,505 | load/store unit M2 data -> issue queue valid bits, 28 levels |
@@ -333,8 +334,41 @@ register read would come next, with a bubble per mispredict.
 from 28 to 13 levels of logic. It still takes 7.2 ns, so most of it is wires now, and about 3,000 paths of 9 to 15 levels are
 nearly as long. Cutting more logic alone won't help much; what is left is fewer readers per register and shorter distances.
 
-**With an I$ of 32 KiB (commit 2fae15d): 143.4 MHz**, 108,864 LUTs. The bigger cache can't make the core faster: single runs with `effort=fast` differ
-by about 4%, and most of these 5 MHz are luck in placement. It does show that the cache costs no clock that can be seen.
+**With an I$ of 32 KiB (commit 2fae15d): 143.4 MHz**, 108,864 LUTs. The bigger cache can't make the core faster, so most of these 5 MHz are
+luck in placement. It does show that the cache costs no clock that can be seen.
+
+**The second set's gain is unproven.** The commit before it (75f5d7b), measured later with the same settings, got **146.3 MHz**: more than
+1c99e32 (138.2) and 2fae15d (143.4), which both contain that set. Either single runs differ by 6% or more, or the set gained nothing or
+even cost clock. For luck speaks that one path, store queue -> load-miss queue, has 13 levels in both versions and hardly changed, but
+misses 150 MHz by 0.11 ns in the one and 0.57 ns in the other; and that 2fae15d is 1c99e32 plus 8,000 LUTs, and faster. What could
+really have cost clock: the register copies (3,800 LUTs more in rename, a new path from their map to the ready bits) and the write
+registers with 57 readers a bit, a new starting point of slow paths. `timing.tcl ... place=<directive>` is for finding out: several runs of each version.
+
+**The whole board design of 1c99e32** (512 KiB L2, 140 MHz asked for): **127.0 MHz**, 105,530 LUTs, 27,018 flip-flops, 159 block RAMs (119.7 MHz at
+commit cda1c2b). Of its 5,000 slowest paths 62 touch anything outside the core, and the L2 is small (2,000 LUTs). So the
+11 MHz against the core alone come from the same paths, placed worse. That gap was 3 and 12 MHz in earlier versions.
+
+**Third set, for the wires** (commit de69f9f, not through Vivado yet). Longest way from the one to the other by Yosys' path model:
+
+| From, to | Change | Before | After |
+|---|---|---:|---:|
+| load address in lookup -> ready bits and banks of all queue entries (the board's top group) | "it hits", "it stays" and "a new load starts" end in one register each. The queue keeps its ready bits for every case, and "woken, if it hits" for what issues in expectation of the hit | 9.10 | 6.55 |
+| address -> translation -> AGU -> queue entry leaves | counts a cycle later, from a register | 9.29, 65 registers | 8.48, 3 registers |
+| decode register -> rename -> ready bits | looked up before this group's own results are | 9.33 | 9.20 |
+| D$ tags -> pseudo-LRU bits | written a cycle later | 10.05 | 7.47 |
+| flush -> dispatch -> write enables of the dispatch tables, ROB bits, load table, store queue | free places are written anyway | 9.9 to 10.1 | gone |
+| store queue -> load-miss queue (top group of the core alone) | through a register, a cycle later | 5.5, 512 registers | 5.1, 64 registers |
+| write registers of the register file: 57 readers a bit | a second set for EX | | |
+| select -> multiplier's operands | nothing found yet | 8.60 | 8.96 |
+| select -> ready bits: the queue's own loop | (one more choice in front) | 9.59 | 9.61 |
+
+Longest path of all 10.32 -> 10.01 (flush -> dispatch -> queue entry valid). Cycles out of order: CoreMark +0.1%, the other kernels 0.0% to -0.03%.
+LUTs 98,148 -> 99,799, flip-flops 25,621 -> 25,895. Tried and dropped: the multiplier waits for a fresh operand (CoreMark +1.4%); its
+operands chosen behind their registers (the multiplication itself got longer, 8.4 -> 9.1).
+
+Single runs of Vivado differ by several percent, so nothing above is proven until both versions have had a few runs (`place=`). A
+floorplan (pblocks) only after that: queue, register file and load/store unit are 60% of the core and belong together anyway, so a fixed
+region can just as well make it slower.
 
 **Three instructions per cycle.** Whole core with F and D, Yosys for the ECP5 without placement. Both versions with ABC9's quick
 script (`scratchpad -copy abc9.script.default.fast abc9.script` in front of `synth_ecp5`; the usual one didn't finish the wide

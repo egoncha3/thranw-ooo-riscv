@@ -21,15 +21,28 @@ module rv64_plru #(
   input  logic [T-1:0][WAYS-1:0] t_way           // one-hot: this one was used
 );
 
+  // What was used counts a cycle later: known late (a tag compare), and wanted by every set's bits
+  logic [T-1:0]           q_en;
+  logic [T-1:0][IW-1:0]   q_idx;
+  logic [T-1:0][WAYS-1:0] q_way;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) q_en <= '0;
+    else        q_en <= t_en;
+  end
+  always_ff @(posedge clk) begin
+    q_idx <= t_idx;
+    q_way <= t_way;
+  end
+
   logic [SETS-1:0] top;                          // 1: replace in the upper half
   logic [T-1:0]    t_low;                        // a way of the lower half was used
   for (genvar g = 0; g < T; g++) begin : g_low
-    assign t_low[g] = |t_way[g][WAYS/2-1:0];
+    assign t_low[g] = |q_way[g][WAYS/2-1:0];
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) top <= '0;
-    else for (int t = 0; t < T; t++) if (t_en[t]) top[t_idx[t]] <= t_low[t];
+    else for (int t = 0; t < T; t++) if (q_en[t]) top[q_idx[t]] <= t_low[t];
   end
 
   if (WAYS == 2) begin : g_2
@@ -40,16 +53,16 @@ module rv64_plru #(
     logic [SETS-1:0] lo, hi;                     // 1: replace the upper way of the half
     logic [T-1:0]    t_w0, t_w2;
     for (genvar g = 0; g < T; g++) begin : g_t
-      assign t_w0[g] = t_way[g][0];
-      assign t_w2[g] = t_way[g][2];
+      assign t_w0[g] = q_way[g][0];
+      assign t_w2[g] = q_way[g][2];
     end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
         lo <= '0;
         hi <= '0;
-      end else for (int t = 0; t < T; t++) if (t_en[t]) begin
-        if (t_low[t]) lo[t_idx[t]] <= t_w0[t];
-        else          hi[t_idx[t]] <= t_w2[t];
+      end else for (int t = 0; t < T; t++) if (q_en[t]) begin
+        if (t_low[t]) lo[q_idx[t]] <= t_w0[t];
+        else          hi[q_idx[t]] <= t_w2[t];
       end
     end
     for (genvar g = 0; g < R; g++) begin : g_r
@@ -67,20 +80,20 @@ module rv64_plru #(
     logic [T-1:0]      t_lo, t_hi, t_even;
     logic [2*T-1:0]    t_q;                      // the quarter used
     for (genvar g = 0; g < T; g++) begin : g_t
-      assign t_lo[g]        = |t_way[g][1:0];
-      assign t_hi[g]        = |t_way[g][5:4];
-      assign t_even[g]      = t_way[g][0] || t_way[g][2] || t_way[g][4] || t_way[g][6];
-      assign t_q[2*g +: 2]  = {!t_low[g], |t_way[g][7:6] || |t_way[g][3:2]};
+      assign t_lo[g]        = |q_way[g][1:0];
+      assign t_hi[g]        = |q_way[g][5:4];
+      assign t_even[g]      = q_way[g][0] || q_way[g][2] || q_way[g][4] || q_way[g][6];
+      assign t_q[2*g +: 2]  = {!t_low[g], |q_way[g][7:6] || |q_way[g][3:2]};
     end
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
         lo <= '0;
         hi <= '0;
         q  <= '0;
-      end else for (int t = 0; t < T; t++) if (t_en[t]) begin
-        if (t_low[t]) lo[t_idx[t]] <= t_lo[t];
-        else          hi[t_idx[t]] <= t_hi[t];
-        q[{t_q[2*t +: 2], t_idx[t]}] <= t_even[t];
+      end else for (int t = 0; t < T; t++) if (q_en[t]) begin
+        if (t_low[t]) lo[q_idx[t]] <= t_lo[t];
+        else          hi[q_idx[t]] <= t_hi[t];
+        q[{t_q[2*t +: 2], q_idx[t]}] <= t_even[t];
       end
     end
     for (genvar g = 0; g < R; g++) begin : g_r

@@ -147,7 +147,8 @@ proc synth_design {args} {
     set h [open $f]; set t [read $h]; close $h
     foreach x $g { if {![regexp "parameter +(int +|bit +)?[lindex [split $x =] 0] " $t]} { fail "$top has no parameter $x" } }
 }
-foreach c {opt_design place_design phys_opt_design write_checkpoint} { proc $c {args} {} }
+proc place_design {args} { puts "place_design [flag $args -directive]" }
+foreach c {opt_design phys_opt_design write_checkpoint} { proc $c {args} {} }
 proc route_design {args} { set ::routed 1 }
 proc get_clocks {args} { return clk_out1_rv64sys_clk_0 }
 proc get_timing_paths {args} { if {!$::routed} { fail "no routed design" }; return [expr {[flag $args -max_paths] > 1 ? {p1 p2 p3} : "p1"}] }

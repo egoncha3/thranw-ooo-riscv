@@ -47,7 +47,7 @@ BP_CKPTS=4 make        # only 4 predictor checkpoints (default 16, out-of-order 
 BP_SMALL=1 make core   # tiny predictor tables: everything collides (the predictor's timing checks then fail)
 IC_KB=4 DC_KB=4 make   # 4 KiB, 2-way caches (or 8; the I$ also 32): many more evictions. IC_PF=0: no prefetch
 DPF=0 L2_KB=256 L2_PF=2 make   # no stride prefetcher; with an L2 that fetches 2 lines ahead
-make mutation          # inject 1131 realistic bugs, check every one is caught
+make mutation          # inject 1148 realistic bugs, check every one is caught
 make synth             # FPGA resources / clock estimate for both cores (see fpga/README.md)
 ```
 
@@ -963,7 +963,7 @@ check:
   so only the `C` tests contain compressed code. The misaligned-target
   privilege tests now match their (C-enabled) references directly.
 
-**Mutation check** (`make mutation`) injects 1113 bugs into a copy of `rtl/`
+**Mutation check** (`make mutation`) injects 1130 bugs into a copy of `rtl/`
 and confirms the suite catches each one. It remembers which test caught which
 bug (`scripts/mutation_kills.json`) and tries that one first, so a repeat run
 takes about 10 seconds per bug on two CPUs. At the end it runs the catching tests without any
