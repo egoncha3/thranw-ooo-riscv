@@ -27,7 +27,9 @@
 //   prefetch      a read that misses also fetches the next PREFETCH lines, and the first read
 //                 of a prefetched line the one PREFETCH further on, within 4 KiB. (A tag bit
 //                 says "prefetched, not read yet".) A read that finds its line on its way as a
-//                 prefetch takes it over. What can't start at once is forgotten
+//                 prefetch takes it over. What can't start at once is forgotten.
+//                 Programs that jump around use hardly any of these lines, and wait for them: while
+//                 fewer than one in PF_GOOD gets read (`pf_score`), a miss fetches one line, not PREFETCH
 // Can't be done now: the line is on its way in or out, no free MSHR, write-back queue full,
 // the way to replace is itself being filled, or (reads) the line is in the write queue.
 //
@@ -37,7 +39,9 @@ module rv64_l2 #(
   parameter int KB       = 256,
   parameter int WAYS     = 4,                    // 4 or 8
   parameter int MSHRS    = 8,                    // misses in flight (up to 16)
-  parameter int PREFETCH = 2                     // lines ahead (0..3; 0: none)
+  parameter int PREFETCH = 4,                    // lines ahead (0..7; 0: none)
+  parameter int PF_GOOD  = 4,                    // it pays if one line in so many gets read
+  parameter int IDW      = 4                     // width of the slave port's read IDs
 )(
   input  logic        clk,
   input  logic        rst_n,
@@ -57,14 +61,15 @@ module rv64_l2 #(
   output logic [1:0]  s_bresp,
   output logic        s_bvalid,
   input  logic        s_bready,
-  input  logic [3:0]  s_arid,
+  input  logic [IDW-1:0] s_arid,
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [31:0] s_araddr,
   input  logic [7:0]  s_arlen,                   // 0..3
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic        s_arvalid,
   output logic        s_arready,
-  output logic [3:0]  s_rid,
+  input  logic        s_arkill,                  // the read accepted in the cycle before is void: no answer (rv64_hub; else 0)
+  output logic [IDW-1:0] s_rid,
   output logic [63:0] s_rdata,
   output logic [1:0]  s_rresp,
   output logic        s_rlast,
@@ -152,7 +157,7 @@ module rv64_l2 #(
   // ============================================================ read queue
   // [0] is the oldest. `rq_w`: tried in vain, waits for `rel`
   logic [2:0]  rq_n;
-  logic [3:0]  rq_id   [RQ];
+  logic [IDW-1:0] rq_id [RQ];
   logic [26:0] rq_line [RQ];
   logic [1:0]  rq_off  [RQ];
   logic [1:0]  rq_len  [RQ];
@@ -162,6 +167,13 @@ module rv64_l2 #(
   logic [1:0]  rq_sel, op_src;                   // chosen now; of the operation under way
   logic [2:0]  rq_at;                            // where a new one goes
   assign s_arready = !rq_n[2] && !init;
+  // Called back: taken out by an operation that does nothing. It can't have begun to do anything yet
+  logic [RQ-1:0] rq_dead, dead_now;
+  logic          op_dead, new_v;
+  logic [1:0]    new_at;                         // where the last one went
+  for (genvar g = 0; g < RQ; g++) begin : g_dead
+    assign dead_now[g] = rq_dead[g] || (s_arkill && new_v && new_at == 2'(g));
+  end
   assign rq_push   = s_arvalid && s_arready;
   assign rq_at     = rq_n - 3'(rq_pop);
 
@@ -193,7 +205,7 @@ module rv64_l2 #(
   logic [MSHRS-1:0] ms_v, ms_sent, ms_dem;       // in use; address sent; somebody waits for it
   logic [26:0]      ms_line [MSHRS];
   logic [WW-1:0]    ms_way  [MSHRS];
-  logic [3:0]       ms_id   [MSHRS];
+  logic [IDW-1:0]   ms_id   [MSHRS];
   logic [1:0]       ms_off  [MSHRS];
   logic [1:0]       ms_len  [MSHRS];
   logic [1:0]       ms_cnt  [MSHRS];             // beats written
@@ -220,17 +232,17 @@ module rv64_l2 #(
   logic [1:0]  op_kind;
   logic [26:0] op_line;
   logic [1:0]  op_off, op_len;
-  logic [3:0]  op_id;
+  logic [IDW-1:0] op_id;
   logic        can_rd, can_wr, wr_urgent, w_first;
   logic        start, behind;
   logic [1:0]  st_kind;
   logic [26:0] st_line;
   logic [1:0]  st_off;
   // Lines to prefetch: two jobs of `n` lines each, from `line` on
-  logic [1:0]  pf_n0, pf_n1;
+  logic [2:0]  pf_n0, pf_n1;
   logic [26:0] pf_line, pf_line1;
   logic        pf_v;
-  assign pf_v = pf_n0 != 2'd0;
+  assign pf_v = pf_n0 != 3'd0;
   logic [3:0]  of_n;                             // output queue: beats in it
   logic [2:0]  late;                             // a beat from memory has waited this long
   logic [2:0]  wq_have;                          // complete writes
@@ -315,7 +327,7 @@ module rv64_l2 #(
   assign hit      = hit_w != '0;                 // (also a line that is still coming)
   assign coming   = ms_same != '0;
   assign free     = !in_eq && ms_clash == '0 && !(vic_dirty && (eq_a - eq_b) == 3'd4) && (op_full || !ms_full);
-  assign take     = dec && !(op_kind == READ && in_wq);
+  assign take     = dec && !op_dead && !(op_kind == READ && in_wq);
   assign go_hit   = take && hit && !coming;
   assign go_miss  = take && !hit && free;
   assign go_join  = take && op_kind == READ && (ms_same & ~ms_dem & ~ms_begun) != '0;
@@ -330,23 +342,26 @@ module rv64_l2 #(
   logic [26:0] line_q;                           // of the operation whose beats are under way (to ph 0)
 
   // What to prefetch (ph 2): from which line on, how many (up to the end of the 4 KiB)
-  logic        pa_first, pa_miss;                // the operation was a first use / a miss of a read
+  logic        pa_first, pa_miss, pa_fetch;      // the operation was a first use / a miss of a read / of a prefetch
   logic [6:0]  pa_at, pa_max;
-  logic [1:0]  pa_n;
+  logic [2:0]  pa_n;
+  logic [7:0]  pf_score;                         // +PF_GOOD for a prefetched line read, -1 for each one fetched
+  logic [2:0]  pf_ahead;                         // lines after a miss
+  assign pf_ahead = (PREFETCH > 1 && !pf_score[7]) ? 3'd1 : 3'(PREFETCH);
   always_comb begin
     pa_at  = line_q[6:0] + (pa_first ? 7'(PREFETCH) : 7'd1);
     pa_max = 7'd127 - line_q[6:0];              // lines after this one
-    pa_n   = 2'd0;
-    if (pa_first)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'd1 : 2'd0;
-    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 2'(PREFETCH) : pa_max[1:0];
-    if (PREFETCH == 0) pa_n = 2'd0;
+    pa_n   = 3'd0;
+    if (pa_first)                       pa_n = ({1'b0, pa_max} + 8'd1 > 8'(PREFETCH)) ? 3'd1 : 3'd0;
+    else if (pa_miss) pa_n = ({1'b0, pa_max} + 8'd1 > 8'(pf_ahead)) ? pf_ahead : pa_max[2:0];
+    if (PREFETCH == 0) pa_n = 3'd0;
   end
 
   logic go_read, go_write, go_fetch, retry;
   assign go_read  = go_hit && op_kind == READ;
   assign go_write = (go_hit && op_kind == WRITE) || (go_miss && op_full);
   assign go_fetch = go_miss && !op_full;
-  assign retry    = dec && !(go_read || go_write || go_join || (go_miss && op_kind == READ));
+  assign retry    = dec && !op_dead && !(go_read || go_write || go_join || (go_miss && op_kind == READ));
   assign rq_pop   = dec && op_kind == READ && !retry;
 
   // ========================================== the beats of an operation (ph 1..3, 0)
@@ -361,7 +376,7 @@ module rv64_l2 #(
   logic            b_last_q;                     // the fourth one comes while the next operation starts
   assign b_n     = b_last_q ? 2'd3 : ph - 2'd1;
   logic [1:0]      off_q, len_q;
-  logic [3:0]      id_q;
+  logic [IDW-1:0]  id_q;
   assign b_way   = dec ? use_w : way_q;
   assign b_read  = dec ? go_read  : b_read_q  && (b_v || b_last_q);
   assign b_evict = dec ? go_evict : b_evict_q && (b_v || b_last_q);
@@ -413,10 +428,10 @@ module rv64_l2 #(
 
   // ================================================================ output
   // Beats of hits that find the output register taken wait in a queue
-  logic [68:0] of_data [8];
+  logic [IDW+64:0] of_data [8];
   logic [2:0]  of_rd, of_wr;
   logic        of_push, of_pop, h_v, turn;       // turn: the memory's beat goes first
-  logic [68:0] h_beat, b_beat;                   // {last, ID, data}
+  logic [IDW+64:0] h_beat, b_beat;                   // {last, ID, data}
   assign b_beat  = {b_n == len_q, id_q, b_data};
   assign h_beat  = (of_n != 4'd0) ? of_data[of_rd] : b_beat;
   logic        b_out, h_may;                     // (h_may: before it is known whether a read hits)
@@ -492,10 +507,11 @@ module rv64_l2 #(
       b_last_q <= 1'b0;
       way_q    <= '0;
       b_read_q <= 1'b0;  b_evict_q <= 1'b0;  b_write_q <= 1'b0;
-      pa_first <= 1'b0;  pa_miss <= 1'b0;
+      pa_first <= 1'b0;  pa_miss <= 1'b0;  pa_fetch <= 1'b0;  pf_score <= 8'd255;
       t_tag    <= 1'b0;  t_lru <= 1'b0;  t_way <= '0;  t_dirty <= 1'b0;  t_pf <= 1'b0;  t_tree <= '0;
       wr_v     <= 1'b0;  wr_way <= '0;  wr_addr <= '0;  wr_be <= '0;  wr_data <= '0;
       rq_n     <= '0;  rq_v <= '0;  rq_w <= '0;
+      rq_dead  <= '0;  op_dead <= 1'b0;  new_v <= 1'b0;  new_at <= '0;
       wq_aw    <= '0;  wq_w <= '0;  wq_ap <= '0;  wq_b <= '0;  wq_beat <= '0;
       wq_wait  <= 1'b0;  w_first <= 1'b0;
       eq_a     <= '0;  eq_f <= '0;  eq_aw <= '0;  eq_w <= '0;  eq_b <= '0;  eq_beat <= '0;
@@ -520,6 +536,7 @@ module rv64_l2 #(
       // --- the operation
       if (start) begin
         op_v <= 1'b1;  ph <= 2'd1;
+        op_dead <= st_kind == READ && dead_now[rq_sel];
         op_kind <= st_kind;  op_line <= st_line;  op_off <= st_off;
         op_len  <= rq_len[rq_sel];  op_id <= rq_id[rq_sel];  op_src <= rq_sel;
         line_q  <= st_line;  off_q <= st_off;  len_q <= rq_len[rq_sel];  id_q <= rq_id[rq_sel];
@@ -530,16 +547,19 @@ module rv64_l2 #(
       end
       b_last_q <= ph == 2'd3;
       // --- what to prefetch: the job under way, and one more. A third replaces the second
-      if (pa_n != 2'd0) begin
+      if (pa_n != 3'd0) begin
         if (pf_v) begin pf_n1 <= pa_n;  pf_line1 <= {line_q[26:7], pa_at}; end
         else      begin pf_n0 <= pa_n;  pf_line  <= {line_q[26:7], pa_at}; end
       end else if (start && st_kind == FETCH) begin
-        if (pf_n0 == 2'd1) begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 2'd0; end
-        else               begin pf_n0 <= pf_n0 - 2'd1;  pf_line[6:0] <= pf_line[6:0] + 7'd1; end
+        if (pf_n0 == 3'd1) begin pf_n0 <= pf_n1;  pf_line <= pf_line1;  pf_n1 <= 3'd0; end
+        else               begin pf_n0 <= pf_n0 - 3'd1;  pf_line[6:0] <= pf_line[6:0] + 7'd1; end
       end
       if (dec) begin
         way_q <= use_w;  b_read_q <= go_read;  b_evict_q <= go_evict;  b_write_q <= go_write;
       end
+      if (pa_first) pf_score <= (pf_score > 8'd255 - 8'(PF_GOOD)) ? 8'd255 : pf_score + 8'(PF_GOOD);
+      else if (pa_fetch && pf_score != 8'd0) pf_score <= pf_score - 8'd1;
+      pa_fetch <= go_miss && op_kind == FETCH;
       pa_first <= first_use;
       pa_miss  <= go_miss && op_kind == READ;
       t_tag   <= go_miss || go_write || first_use;   // (a prefetched line isn't dirty before its first use)
@@ -571,7 +591,13 @@ module rv64_l2 #(
         rq_off[rq_at[1:0]]  <= s_araddr[4:3];
         rq_len[rq_at[1:0]]  <= s_arlen[1:0];
       end
-      rq_n <= rq_at + 3'(rq_push);
+      rq_n   <= rq_at + 3'(rq_push);
+      new_v  <= rq_push;
+      new_at <= rq_at[1:0];
+      for (int i = 0; i < RQ; i++) begin
+        if (rq_pop && 2'(i) >= op_src) rq_dead[i] <= (i < RQ - 1) && dead_now[(i + 1) % RQ];    // (free places: 0)
+        else                           rq_dead[i] <= dead_now[i];
+      end
       for (int i = 0; i < RQ; i++) begin
         rq_v[i] <= 3'(i) < rq_at + 3'(rq_push);
         if (rel) rq_w[i] <= 1'b0;

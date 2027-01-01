@@ -7,7 +7,8 @@
 // so a PPN is 20 bits (the walker never fills a translation above that).
 //
 // Lookup is combinational. A fill goes to the next entry in round-robin
-// order; flush (SFENCE.VMA, satp write) invalidates everything.
+// order; flush (SFENCE.VMA, satp write) invalidates everything, or with flush_pg
+// (SFENCE.VMA with an address) the entry of whatever page holds flush_vpn.
 
 module rv64_tlb
   import rv64_pkg::*;
@@ -17,6 +18,8 @@ module rv64_tlb
   input  logic        clk,
   input  logic        rst_n,
   input  logic        flush,
+  input  logic        flush_pg,
+  input  logic [26:0] flush_vpn,
 
   // lookup
   input  logic [26:0] vpn,
@@ -24,6 +27,10 @@ module rv64_tlb
   output logic [19:0] ppn,          // of the 4 KiB page holding the address
   output logic        r, w, x, u, d,
   output logic        nc,           // not cached (page-based memory type)
+  // the same, before the entry is chosen: which one matches, and what each would answer
+  output logic [ENTRIES-1:0]    e_hit,
+  output logic [ENTRIES*20-1:0] e_pg,
+  output logic [ENTRIES*5-1:0]  e_rwxud,        // {d, u, x, w, r}
 
   // fill (from the walker)
   input  logic        fill,
@@ -48,8 +55,12 @@ module rv64_tlb
 
   // ---- lookup: one-hot match, AND-OR result --------------------------------
   logic [ENTRIES-1:0]    match;
+  logic [ENTRIES-1:0]    over;            // shares addresses with the one to fill
+  assign e_hit   = match;
+  assign e_rwxud = e_perm;
   logic [ENTRIES*20-1:0] m_ppn;           // per entry: page PPN if matched, else 0
   logic [ENTRIES*5-1:0]  m_perm;
+  logic [ENTRIES-1:0]    drop;            // holds the page to flush
 
   for (genvar g = 0; g < ENTRIES; g++) begin : g_entry
     logic [26:0] ev;
@@ -61,9 +72,16 @@ module rv64_tlb
     assign match[g] = valid[g] && (ev[26:18] == vpn[26:18]) &&
                       (el == 2'd2 || ev[17:9] == vpn[17:9]) &&
                       (el != 2'd0 || ev[8:0]  == vpn[8:0]);
+    assign drop[g]  = (ev[26:18] == flush_vpn[26:18]) &&
+                      (el == 2'd2 || ev[17:9] == flush_vpn[17:9]) &&
+                      (el != 2'd0 || ev[8:0]  == flush_vpn[8:0]);
+    assign over[g]  = (ev[26:18] == fill_vpn[26:18]) &&
+                      (el == 2'd2 || fill_level == 2'd2 || ev[17:9] == fill_vpn[17:9]) &&
+                      (el != 2'd0 || fill_level != 2'd0 || ev[8:0]  == fill_vpn[8:0]);
     // superpages: the low VPN fields come from the address
     assign pg = (el == 2'd2) ? {ep[19:18], vpn[17:0]} :
                 (el == 2'd1) ? {ep[19:9],  vpn[8:0]}  : ep;
+    assign e_pg[g*20 +: 20]  = pg;
     assign m_ppn[g*20 +: 20] = match[g] ? pg : 20'b0;
     assign m_perm[g*5 +: 5]  = match[g] ? e_perm[g*5 +: 5] : 5'b0;
   end
@@ -90,8 +108,9 @@ module rv64_tlb
       valid <= '0;
       next  <= '0;
     end else if (flush) begin
-      valid <= '0;
+      valid <= flush_pg ? valid & ~drop : '0;
     end else if (fill) begin
+      valid       <= valid & ~over;       // (or both would match: an access gets the OR of their PPNs)
       valid[next] <= 1'b1;
       next        <= next + 1'b1;
     end

@@ -11,7 +11,7 @@ the first day is `fpga/rfsoc4x2/README.md`.
  +--------------------- rv64_board_top, one clock ------------------------------------------+
  | rv64_board_ctl        core <-> xbar -> halt -> merge <- split                             |
  |  run, console,          ^      |                 |                                        |
- |  virtio (ARM side)      |      +-> CLINT        L2 cache, 256 KiB                         |
+ |  virtio (ARM side)      |      +-> CLINT        L2 cache, 512 KiB                         |
  |        |              PLIC <-- +-> UART, virtio, |                                        |
  |        +-- shared registers ---+   PLIC, TOHOST  v                                        |
  +--------------------------------------------- AXI4, 64 bits ------------------------------+

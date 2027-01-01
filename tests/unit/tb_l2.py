@@ -281,6 +281,34 @@ async def l2_timing(dut):
 
 
 @cocotb.test()
+async def l2_prefetch_less(dut):
+    """Reads that jump around: soon a miss fetches one line ahead instead of four. Reads one after the other: four again."""
+    await reset(dut)
+    seen, model, s, done = Counter(), Model(), {"last": (0, 0)}, Counter()
+    cocotb.start_soon(l2_monitor.monitor(dut, dut.g_l2.u_l2, seen))
+    p = dict(read=0, write=0, whole=1, near=0, send=1, take=1)
+    m, other = Master(0, random.Random(1), model, [0], p), Master(1, random.Random(1), model, [0], p)
+
+    async def fetched(lines):
+        """Reads these lines, each after the one before is done. Lines prefetched per read."""
+        before = seen["prefetch starts"]
+        for x in lines:
+            m.ar = (0, 0x8000_0000 + 32 * x, 3)
+            for k in range(60):
+                await step(dut, [m, other], model, s, done)
+            assert m.idle()
+        return (seen["prefetch starts"] - before) / len(lines)
+
+    jumps = [8 * (37 * k % 1024) for k in range(1000)]             # never a line's neighbour
+    assert await fetched(jumps[:20]) == 4
+    await fetched(jumps[20:60])
+    assert await fetched(jumps[60:300]) == 1                       # (the count of read lines gets down to 0)
+    await fetched(range(16384, 16384 + 400))
+    assert await fetched(jumps[300:310]) == 4
+    assert seen["few lines get read: one ahead"] and seen["more get read again: all ahead"]
+
+
+@cocotb.test()
 async def l2_write_beside_misses(dut):
     """With every MSHR taken, a whole line can still be written: it needs none. (Memory 30 cycles away.)"""
     await reset(dut)

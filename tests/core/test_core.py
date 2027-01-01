@@ -12,6 +12,7 @@ the same SIGOUT stream and the same trap sequence.
 from __future__ import annotations
 
 import os
+import random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -94,6 +95,8 @@ no_l2 = pytest.mark.skipif(sim.L2, reason="for a slow memory right behind the fi
 # ---------------------------------------------------------------------------
 # 1. Directed programs
 # ---------------------------------------------------------------------------
+# (parcels of the block in front of the loop, instructions in front of the jump)
+_STRAYS = [(0, k) for k in range(8)] + [(6, 0), (6, 1), (5, 2), (2, 5), (5, 1), (4, 2)]
 DIRECTED = {
     # ---------------------------------------------------------------- RV32I
     "fwd_alu": """
@@ -800,6 +803,72 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # The same with the patched instruction as the first, second or third taken at once. The divide and the
+    # CSR read hold up the ones behind them until the target is in the buffer, too
+    "fence_i_selfmod_refetch_slots": "    .option push\n    .option rvc\n    li x21, -1\n    li x20, 1\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        .balign 16
+4:      divu x22, x21, x20
+        csrr x23, menvcfg
+        .rept {k}
+        c.addi x7, 1
+        .endr
+5:      c.j  6f
+        c.nop
+        c.addi x6, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        li   x10, 0x00168693    # addi x13, x13, 1
+        sh   x10, 0(x8)
+        srli x10, x10, 16
+        sh   x10, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+7:      c.nop
+""" for k in range(8)) + "    .option pop\n",
+    # A jump to address 0 whose second half is where a c.j used to be, first parcel of a block (0 is also the target kept for a
+    # block without a prediction): the fetch goes to the c.j's target, and that must be noticed in every slot.
+    # Nothing is at 0: the access fault leads back
+    "fence_i_selfmod_jump_to_0": "    .option push\n    .option rvc\n    csrr x24, mtvec\n    li x21, -1\n    li x20, 1\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        la   x10, 9f
+        csrw mtvec, x10
+        j    4f
+        .balign 32
+        .skip {32 - 8 - 2 * k - 2}
+        .option norvc
+4:      divu x22, x21, x20
+        csrr x23, menvcfg
+        .option rvc
+        .rept {k}
+        c.addi x7, 1
+        .endr
+5:      c.nop                   # last parcel of a block
+        c.j  6f                 # first of the next
+        c.addi x6, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        li   x10, 0x00000067    # jalr x0, 0(x0)
+        sh   x10, 0(x8)
+        sh   x0, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+        .balign 4
+9:      la   x10, 7f
+        csrw mepc, x10
+        mret
+7:      csrw mtvec, x24
+""" for k in range(8)) + "    .option pop\n",
     # A trained 32-bit jump is patched into c.j (same target) + c.addi: the
     # stale BTB length bit makes fetch push the c.addi as a stray parcel
     # with the jump, which must be dropped, not executed
@@ -831,6 +900,74 @@ func:   li   x8, 42
 7:      c.nop
         .option pop
     """,
+    # The same with 0 to 7 instructions in front of the jump: it is the first, second or third taken at once,
+    # and at the end of a block (here also of a cache line) the stray parcel comes later, by itself
+    "fence_i_selfmod_stray_slots": "    .option push\n    .option rvc\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        j    4f
+        .balign 32
+        .skip {16 + 2 * o}
+4:      .rept {k}
+        c.addi x7, 1
+        .endr
+5:      .option norvc
+        jal  x0, 6f
+        .option rvc
+        c.addi x12, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x10, 8f
+        lhu  x11, 0(x10)
+        sh   x11, 0(x8)
+        lhu  x11, 2(x10)
+        sh   x11, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+8:      c.j  .+6
+        c.addi x13, 1           # must never execute
+7:      c.nop
+""" for o, k in _STRAYS) + "    .option pop\n",
+    # ... and with a 32-bit jump instead, that ends where the trained one began
+    "fence_i_selfmod_stray_slots_wide": "    .option push\n    .option rvc\n" + "".join(f"""
+        li   x5, 4
+        li   x9, 0
+        j    4f
+        .balign 32
+        .skip {16 + 2 * o}
+4:      .rept {k}
+        c.addi x7, 1
+        .endr
+        c.addi x6, 1
+5:      .option norvc
+        jal  x0, 6f
+        .option rvc
+        c.addi x12, 1
+6:      c.addi x5, -1
+        bnez x5, 4b
+        bnez x9, 7f
+        la   x8, 5b
+        la   x10, 8f
+        lhu  x11, 0(x10)
+        sh   x11, -2(x8)
+        lhu  x11, 2(x10)
+        sh   x11, 0(x8)
+        lhu  x11, 4(x10)
+        sh   x11, 2(x8)
+        fence.i
+        li   x9, 1
+        li   x5, 3
+        j    4b
+8:      .option norvc
+        jal  x0, .+8
+        .option rvc
+        c.addi x13, 1           # must never execute
+7:      c.nop
+""" for o, k in _STRAYS) + "    .option pop\n",
     # Jumps to jumps: once trained, every fetch group is a single parcel. Behind
     # an instruction that holds up ID the buffer fills with 13 of them, the
     # most there can be (in-order: a divide in EX; out-of-order: a CSR read
@@ -986,8 +1123,8 @@ func:   li   x8, 42
         add  x10, x10, x7
         add  x10, x10, x8
     """ for k in range(12)),
-    # A write to mcountinhibit that leaves minstret counting, paired with an ALU
-    # instruction: both count
+    # A write to mcountinhibit that leaves minstret counting: it counts itself, and so does the ALU
+    # instruction right behind it. (They used to be able to commit in one cycle; now a CSR write is alone)
     "mcountinhibit_write_pairs": """
         .option push
         .option norvc
@@ -1230,7 +1367,7 @@ PAGED_DIRECTED = {
         sfence.vma                  # ... and flush
         ld   x8, 0(x28)             # load page fault
         sd   x7, 0(x6)              # valid again
-        sfence.vma x28              # (address-specific: flushes all here)
+        sfence.vma x28              # (only this page)
         ld   x9, 8(x28)
         andi x10, x7, -5            # read-only now
         sd   x10, 0(x6)
@@ -1240,6 +1377,59 @@ PAGED_DIRECTED = {
         sd   x7, 0(x6)
         sfence.vma
     """ % (programs.alias_va("rw") - 0x8000_0000), {"mode": "S", "pages": "4k"}),
+    # 14 pages of data, more than the first-level TLB holds. One of them moves to another frame and back, each time
+    # with an SFENCE.VMA for its address only, in the first level just before (odd rounds) or only in the second
+    "sfence_one_page": ("""
+        li   x20, 0x80100000        # (memory that nothing else uses)
+        li   x21, 4096
+        li   x5, 14                 # page k holds 1000 + k
+        mv   x6, x20
+1:      addi x7, x5, 1000
+        sd   x7, 16(x6)
+        add  x6, x6, x21
+        addi x5, x5, -1
+        bnez x5, 1b
+        li   x9, 0x80000000
+        sub  x9, x20, x9
+        srli x9, x9, 12
+        slli x9, x9, 3
+        la   x7, pt_l0
+        add  x9, x9, x7             # the first page's PTE
+        li   x15, 13                # the page that moves
+2:      slli x10, x15, 3
+        add  x10, x10, x9
+        ld   x11, 0(x10)
+        ld   x12, -8(x10)           # the frame of the page before
+        slli x13, x15, 12
+        add  x13, x13, x20          # its address
+        andi x14, x15, 1
+        beqz x14, 3f
+        ld   x5, 16(x13)
+3:      sd   x12, 0(x10)
+        sfence.vma x13
+        ld   x5, 16(x13)            # the other page's number
+        slli x24, x24, 1
+        add  x24, x24, x5
+        sd   x11, 0(x10)
+        addi x14, x13, 1234         # (any address in the page)
+        sd   x14, 24(x20)
+        li   x14, 0
+        ld   x14, 24(x20)           # (the address is only just there)
+        sfence.vma x14
+        ld   x5, 16(x13)            # its own again
+        slli x24, x24, 1
+        add  x24, x24, x5
+        li   x5, 14                 # and all the others
+        mv   x6, x20
+4:      ld   x7, 16(x6)
+        xor  x25, x25, x7
+        add  x25, x25, x7
+        add  x6, x6, x21
+        addi x5, x5, -1
+        bnez x5, 4b
+        addi x15, x15, -1
+        bnez x15, 2b
+    """, {"mode": "S", "pages": "4k"}),
     # Virtual page P is mapped onto the next physical page, Q. Turning
     # translation off and on again moves execution between the two, so the
     # instruction after each satp write must be fetched anew
@@ -1355,11 +1545,11 @@ PAGED_DIRECTED = {
     """ + """
         sfence.vma
         ld   x10, 0(x5)
-        csrr x10, sscratch          # (waits for it)
+        csrr x10, senvcfg           # (waits for it)
         li   x10, 3
         ld   x11, 0(x5)             # hits
         ld   x12, 0(x11)
-        csrr x15, sscratch
+        csrr x15, senvcfg
         ld   x13, 8(x5)
         sd   x10, 8(x13)
         ld   x14, 8(x13)
@@ -1386,6 +1576,44 @@ PAGED_DIRECTED = {
         sd   x5, 8(x5)
         ld   x11, 8(x5)
     """ * 4, {"mode": "S", "pages": "4k"}),
+    # The same for fetch: the PTE of a page with code changes, but the store is still waiting in the store queue behind
+    # others that miss when the walk begins. The walk must find it there
+    "pte_store_then_fetch_walk": ("""
+        li   x5, 4096
+        add  x5, x19, x5
+        add  x9, x5, 0
+        li   x6, 4096
+        add  x9, x9, x6
+        li   x6, 0x00100513         # li x10, 1 (2 in the next page) / ret
+        sw   x6, 0(x5)
+        li   x6, 0x00200513
+        sw   x6, 0(x9)
+        li   x6, 0x00008067
+        sw   x6, 4(x5)
+        sw   x6, 4(x9)
+        fence.i
+        li   x6, 0x80000000
+        sub  x6, x5, x6
+        srli x6, x6, 12
+        slli x6, x6, 3
+        la   x7, pt_l0
+        add  x6, x6, x7             # PTE of x5's page
+        ld   x7, 0(x6)
+        ld   x8, 8(x6)
+        li   x13, 16384
+        add  x13, x13, x19
+        li   x16, 0
+    """ + "".join(f"""
+        sfence.vma
+        ld   x12, 0(x6)
+""" + "".join(f"        sd   x16, {160 * j}(x13)\n" for j in range(6)) + f"""
+        sd   {('x8', 'x7')[k % 2]}, 0(x6)
+        addi x13, x13, 960
+        sfence.vma
+        jalr x1, 0(x5)
+        slli x16, x16, 1
+        add  x16, x16, x10
+""" for k in range(8)), {"mode": "S", "pages": "4k"}),
     # A load beside a stale prediction (as in fence_i_selfmod_lane1_load) that also
     # misses in the TLB: it has to be fetched again, whatever the prediction. The
     # first such load (at 4:) hits, the second one (at 41:) misses
@@ -1550,6 +1778,173 @@ PAGED_DIRECTED = {
 def test_paged(name):
     body, cfg = PAGED_DIRECTED[name]
     check_vs_iss(f"paged_{name}", programs.wrap(body, paged=cfg), min_traps=1)
+
+
+def _into_a_page_without_x() -> str:
+    """Straight-line code that runs out of its page into one that may not be executed, entered at different distances
+    from the end and behind a divide: the parcel buffer is full then, and the fault stands in every place behind
+    other instructions. Once with 32-bit instructions, once with 16-bit ones."""
+    body = """
+        li   x6, 8191
+        add  x20, x19, x6
+        srli x20, x20, 12
+        slli x20, x20, 12                # the beginning of a page: not executable. In front of it, code
+        li   x7, 0x80000000
+        sub  x7, x20, x7
+        srli x7, x7, 12
+        slli x7, x7, 3
+        la   x8, pt_l0
+        add  x7, x7, x8
+        ld   x8, 0(x7)
+        andi x8, x8, -9
+        sd   x8, 0(x7)
+        li   x13, -1
+        li   x14, 1
+"""
+    for word, step in ((0x0010_0513, 4), (0x4505_4505, 2)):          # li x10, 1 / c.li, twice
+        body += f"""
+        li   x6, {word:#x}
+        addi x7, x20, -512
+1:      sw   x6, 0(x7)
+        addi x7, x7, 4
+        bne  x7, x20, 1b
+        fence.i
+        sfence.vma
+"""
+        for n in (*range(40, 52), *range(72, 84)):
+            body += f"        divu x12, x13, x14\n        jalr x1, {-step * n}(x20)\n"
+    return programs.wrap(body, paged={"mode": "S", "pages": "4k"})
+
+
+def test_fetch_fault_behind_other_instructions():
+    res = check_vs_iss("fetch_fault_behind", _into_a_page_without_x(), min_traps=48, bp_check=True)
+    assert [t[0] for t in res["traps"]].count(12) == 48, res["traps"]
+    if sim.OOO and sim.WIDTH == 3:
+        assert res["ooo_seen"]["fetch marker behind two instructions"] >= 4, res["ooo_seen"]
+
+
+def test_fetch_permission_after_privilege_change():
+    """The I-TLB has the page and the I$ the line, both just used, but now the privilege is another one, without an
+    SFENCE.VMA: S may not execute a U page, nor U an S page. Each has to fault, and nothing of it to run."""
+    to_s = """
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, 0x800
+        csrs mstatus, x12
+        la   x12, {0}f
+        csrw mepc, x12
+        mret
+{0}:
+"""
+    body = """
+        li   x6, 4096
+        add  x5, x19, x6                 # its page will be for U
+        li   x7, 0x00100513              # li x10, 1 / ecall (goes on in M) / ret
+        sw   x7, 0(x5)
+        li   x7, 0x00000073
+        sw   x7, 4(x5)
+        sw   x7, 16(x5)                  # ecall / jr x22
+        li   x7, 0x00008067
+        sw   x7, 8(x5)
+        li   x7, 0x000B0067
+        sw   x7, 20(x5)
+        fence.i
+        li   x6, 0x80000000
+        sub  x6, x5, x6
+        srli x6, x6, 12
+        slli x6, x6, 3
+        la   x7, pt_l0
+        add  x6, x6, x7
+        ld   x7, 0(x6)
+        ori  x7, x7, 0x10
+        sd   x7, 0(x6)
+        sfence.vma
+        li   x13, 0x100                  # SPP
+""" + ("""
+        la   x1, 1f
+        csrw sepc, x5
+        csrc sstatus, x13
+        sret                             # U runs its page
+1:""" + to_s.format(2) + """
+        jalr x1, 0(x5)                   # S must not
+        la   x22, 4f
+        addi x1, x5, 16
+        la   x12, 3f
+        csrw sepc, x12
+        csrc sstatus, x13
+        sret                             # and U not this one
+        .balign 4
+3:      addi x16, x16, 1
+        addi x16, x16, 1
+4:""" + to_s.format(5)) * 4
+    res = check_vs_iss("fetch_permission", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), min_traps=16)
+    assert [t[0] for t in res["traps"]].count(12) == 8, res["traps"]
+
+
+ITLB2_EVENTS = [
+    "I-TLB: found in the second level", "I-TLB: not there either", "I-TLB: another page in its place",
+    "I-TLB: redirect during the lookup", "I-TLB: superpage in the second level",
+]
+
+
+def test_itlb_second_level():
+    """Functions in more pages than the I-TLB holds, called in turn: 4 KiB pages, megapages, and
+    pages that share a place in the second level. Then some are mapped elsewhere."""
+    leaf = programs.PTE_V | programs.PTE_R | programs.PTE_W | programs.PTE_X | programs.PTE_A | programs.PTE_D
+    n = 12
+    alias = lambda k, page: f"8f + {page} * 4096 + {programs.ALIAS_VA + (k << 21) - 0x8000_0000:#x}"  # noqa: E731
+    calls = [f"8f + {k} * 4096" for k in range(n)] + [alias(20 + k, n + k) for k in range(n)]
+    calls += [alias(40, 0), alias(41, 1)]                 # the place of pages 0 and 1
+    body = """
+        la   x5, pt_alias
+        li   x6, 0x80000000
+        srli x6, x6, 2
+        ori  x6, x6, %d
+""" % leaf + "".join(f"        sd   x6, {8 * k}(x5)\n" for k in [*range(20, 20 + n), 40, 41]) + f"""
+        la   x7, 8f                 # x7: PTE of page 0
+        li   x6, 0x80000000
+        sub  x7, x7, x6
+        srli x7, x7, 12
+        slli x7, x7, 3
+        la   x6, pt_l0
+        add  x7, x7, x6
+        sfence.vma
+        li   x9, 16                 # rounds: 8, then 8 with other pages
+1:      la   x20, 7f
+        li   x8, {len(calls)}
+2:      ld   x5, 0(x20)
+        addi x20, x20, 8
+        jalr x1, 0(x5)
+        addi x8, x8, -1
+        bnez x8, 2b
+        addi x9, x9, -1
+        li   x6, 8
+        bne  x9, x6, 3f
+        ld   x5, 32(x7)             # page 3 becomes page 4
+        sd   x5, 24(x7)
+        sfence.vma
+3:      li   x6, 4
+        bne  x9, x6, 4f
+        ld   x5, 48(x7)             # page 5 becomes page 6: only that one is flushed
+        sd   x5, 40(x7)
+        la   x5, 8f + 5 * 4096 + 72
+        sfence.vma x5
+4:      bnez x9, 1b
+        j    9f
+        .balign 8
+7:      .dword {", ".join(calls)}
+        .option push
+        .option norvc
+        .balign 4096
+8:
+""" + "".join(f"        addi x11, x11, {k + 1}\n        slli x12, x11, {k % 7}\n        xor  x13, x13, x12\n"
+              f"        beqz x0, 6f\n5:      jalr x0, 0(x1)\n        .space 4096 - 20 - {4 * k + 4}\n"
+              # (a branch near the end of the page: until it is known, fetch runs into the next one)
+              f"6:      beqz x0, 5b\n        .balign 4096\n" for k in range(2 * n)) + "9:      .option pop\n"
+    res = check_vs_iss("itlb2", programs.wrap(body, paged={"mode": "S", "pages": "4k"}), mem_check=True)
+    seen = res["mem_seen"]
+    assert all(seen[what] >= 1 for what in ITLB2_EVENTS), {what: seen[what] for what in ITLB2_EVENTS}
+    assert seen["I-TLB: found in the second level"] > 16 * (2 * n) * 3 // 4, seen
 
 
 # --------------------------------------------------------- fetch from RAM only
@@ -1734,6 +2129,8 @@ _SQUASHED_WALKS = {
     # P moves to the next page while its old entry is being read, then back
     "remap": ("x5",
               "sd   x8, 0(x6)\n    sfence.vma\n    ld   x13, 0(x5)\n    sd   x7, 0(x6)"),
+    # the flush comes at once: also during a walk that a second-level cache makes short
+    "flush": ("x5", "sfence.vma\n    ld   x13, 0(x5)"),
 }
 
 
@@ -1777,6 +2174,8 @@ def squashed_walk(kind: str) -> str:
     lines = ["x20", "x21", "x22", "x10", "x18"]
     evict = "".join(f"ld   x9, 0({a})\n        and  x9, x9, x0\n        add  {b}, {b}, x9\n        "
                     for a, b in zip(lines, lines[1:] + lines[:1]))
+    # P's PTE also leaves the second-level cache (after the walks above: they, or a prefetch, may bring it back)
+    far = programs.out_of_caches("x6", tmp="x9") + "        and  x9, x9, x0\n        add  x20, x20, x9" if sim.L2 else ""
     for k in range(64):
         slow = "divu x14, x14, x11" if k >= 32 else ""
         body += f"""
@@ -1789,6 +2188,7 @@ def squashed_walk(kind: str) -> str:
         ld   x9, 0(x22)
         ld   x9, 0(x10)
         ld   x9, 0(x18)
+        {far}
         {evict}
         ld   x13, 16(x23)            # but the upper levels are in the D$
         ld   x13, 0(x24)
@@ -1909,6 +2309,171 @@ def test_irq_software_and_masking():
     res = check_vs_iss("irq_software", programs.wrap(body, irq={"software": True}),
                        min_irqs=2)
     assert all(t[0] == IRQ_BIT | 3 for t in res["traps"])
+
+
+# What allows interrupts changes, with one pending or just arriving. Allowed again: it must be taken before the next
+# instruction. Forbidden: it may come before that, but not any more afterwards. Each way to say it, at every distance
+# from the write that raises it. x10: an interrupt's bit in mie (software), x12: MPIE
+_IRQ_SWITCH = {
+    "mie_bit": ("csrsi mstatus, 8", "csrci mstatus, 8"),
+    "mie": ("csrw  mie, x10", "csrw  mie, x0"),
+    "mideleg": ("csrw  mideleg, x0", "csrw  mideleg, x11"),       # (a delegated one doesn't interrupt M)
+    "mret": ("la x21, 7f\n csrw mepc, x21\n csrs mstatus, x20\n csrs mstatus, x12\n mret\n7:",
+             "la x21, 7f\n csrw mepc, x21\n csrs mstatus, x20\n csrc mstatus, x12\n {raise}\n mret\n7:"),
+}
+
+
+@pytest.mark.parametrize("kind", list(_IRQ_SWITCH))
+def test_irq_and_what_allows_it(kind):
+    on, off = _IRQ_SWITCH[kind]
+    sup = kind == "mideleg"                              # supervisor software interrupt: only that can be delegated
+    raise_ = "csrs  mip, x11" if sup else "sw    x13, 0(x14)"
+    body = f"""
+        la   x9, 8f
+        csrw mtvec, x9
+        li   x10, 8
+        li   x11, 2
+        li   x12, 0x80
+        li   x20, 0x1800                 # (MPP: MRET stays in M)
+        li   x13, 1
+        li   x14, 0x2000000
+        li   x25, 0
+        csrs mstatus, x12
+        csrw mie, {"x11" if sup else "x10"}
+        csrsi mstatus, 8
+        j    1f
+
+        .balign 4
+8:      csrr x29, mcause
+        bgez x29, 9f
+        addi x25, x25, 1
+        sw   x0, 0(x14)
+        lw   x29, 0(x14)
+        csrc mip, x11
+        csrr x28, mepc
+        csrw mepc, x21                   # as before the interrupt
+        csrc mstatus, x12
+        csrsi mstatus, 8
+        jr   x28
+9:      j    trap_handler
+1:
+"""
+    for n in range(24):
+        wait = "        addi x15, x15, 1\n" * n
+        forbid = off.replace("{raise}", raise_ + "\n" + wait) if "{raise}" in off else f"{raise_}\n{wait}        {off}"
+        body += f"""
+        {forbid}
+        mv   x5, x25                     # (taken by now, or not until it is allowed)
+        addi x16, x16, 1
+        mul  x17, x16, x16
+        ld   x18, 0(x31)
+        addi x16, x16, 1
+        divu x17, x16, x13
+        mv   x6, x25
+        beq  x5, x6, 2f
+        ebreak                           # taken although forbidden
+2:      {raise_}
+        fence
+        {"csrr x7, mip" if sup else "lw   x7, 0(x14)"}
+        mv   x5, x25
+        {on}
+        mv   x6, x25
+        addi x5, x5, 1
+        beq  x5, x6, 3f
+        ebreak                           # not taken at once
+3:
+"""
+    body += "        csrw mie, x0\n        csrci mstatus, 8\n"
+    res = check_vs_iss(f"irq_switch_{kind}", programs.wrap(body), min_irqs=24, mem_maxlat=0)
+    assert {t[0] for t in res["traps"]} == {IRQ_BIT | (1 if sup else 3)}, res["traps"]
+    assert len(res["traps"]) > 24, "never taken before it was forbidden"
+
+
+# All interrupts but the external one to M are pending when a mode is entered that allows them: they must come in the
+# order of the specification, those for M first: MSI, MTI, SEI, SSI, STI. In S and U, both with the supervisor's
+# delegated and not
+@pytest.mark.parametrize("deleg", [0, 0x222], ids=["kept", "delegated"])
+@pytest.mark.parametrize("mode", ["M", "S", "U"])
+def test_irq_priority(mode, deleg):
+    if mode == "M" and deleg:
+        pytest.skip("delegated ones don't interrupt M (test_irq_and_what_allows_it)")
+    mpp = {"M": 0x1880, "S": 0x880, "U": 0x80}[mode]
+    body = f"""
+        csrci mstatus, 8
+        la   x9, 8f
+        csrw mtvec, x9
+        la   x9, 9f
+        csrw stvec, x9
+        li   x14, 0x2000000
+        li   x15, 0x2004000
+        li   x25, 0
+        li   x11, 0x222
+        csrs mip, x11
+        li   x13, 1
+        sw   x13, 0(x14)
+        sd   x0, 0(x15)
+        ld   x13, 0(x15)
+        fence
+        li   x11, {deleg}
+        csrw mideleg, x11
+        li   x11, 0x2AA
+        csrw mie, x11
+        li   x12, 0x1800
+        csrc mstatus, x12
+        li   x12, {mpp}
+        csrs mstatus, x12
+        csrsi sstatus, 2
+        la   x21, 1f
+        csrw mepc, x21
+        li   x5, 5
+        mret
+1:      bne  x25, x5, 1b
+        ecall
+
+        .balign 4
+8:      csrr x29, mcause
+        bgez x29, 5f
+        addi x25, x25, 1
+        andi x29, x29, 31
+        addi x28, x29, -3
+        beqz x28, 2f
+        addi x28, x29, -7
+        beqz x28, 3f
+        li   x28, 1
+        sll  x28, x28, x29
+        csrc mip, x28
+        mret
+2:      sw   x0, 0(x14)
+        lw   x28, 0(x14)
+        mret
+3:      li   x28, -1
+        sd   x28, 0(x15)
+        ld   x28, 0(x15)
+        mret
+
+        .balign 4
+9:      csrr x29, scause                 # (its sources can't all be cleared in S: not enabled any more)
+        addi x25, x25, 1
+        andi x29, x29, 31
+        li   x28, 1
+        sll  x28, x28, x29
+        csrc sie, x28
+        sret
+
+5:      csrw mie, x0
+        csrw mip, x0
+        csrw mideleg, x0
+        la   x28, trap_handler
+        csrw mtvec, x28
+        li   x28, 0x1800
+        csrs mstatus, x28
+        la   x28, 6f
+        csrw mepc, x28
+        mret
+6:
+"""
+    res = check_vs_iss(f"irq_priority_{mode}_{deleg}", programs.wrap(body), min_irqs=5, mem_maxlat=0)
+    assert [t[0] ^ IRQ_BIT for t in res["traps"] if t[0] & IRQ_BIT] == [3, 7, 9, 1, 5], res["traps"]
 
 
 def test_irq_external_during_long_ops():
@@ -2048,11 +2613,12 @@ def slope(name: str, unit: str) -> float:
 
 
 def test_timing_dual_issue_ipc():
-    # Independent ALU ops pair up: 2 per cycle. A dependent chain can't.
-    assert slope("ipc_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == 1.0
+    # Independent ALU ops pair up: 2 per cycle (out of order 3: `per`). A dependent chain can't.
+    per = lambda n: pytest.approx(n / sim.WIDTH, abs=0.05)  # noqa: E731
+    assert slope("ipc_indep", "    add x1, x11, x12\n    add x2, x13, x14\n") == per(2)
     assert slope("ipc_dep", "    add x1, x1, x2\n    add x1, x1, x2\n") == 2.0
     # LUI/AUIPC/OP-IMM are lane-1 capable too
-    assert slope("ipc_mix", "    addi x1, x11, 1\n    lui x2, 5\n    auipc x3, 0\n    xori x4, x12, 3\n") == 2.0
+    assert slope("ipc_mix", "    addi x1, x11, 1\n    lui x2, 5\n    auipc x3, 0\n    xori x4, x12, 3\n") == per(4)
     # Only lane 0 does loads and multiplies: they pair with an ALU op, not each other
     assert slope("ipc_ld_alu", "    lw x1, 0(x31)\n    add x2, x3, x3\n") == 1.0
     assert slope("ipc_ld_ld", "    lw x1, 0(x31)\n    lw x2, 4(x31)\n") == 2.0
@@ -2062,8 +2628,8 @@ def test_timing_dual_issue_ipc():
 @in_order_only
 def test_timing_load_use_and_forwarding():
     # lw; add-using-it: the add can't pair with its producer and waits one
-    # cycle (load-use) -> 3 cycles per pair, vs 1 cycle when independent
-    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 3.0
+    # cycle (load-use) -> 2 cycles per pair (the next lw goes beside the add), vs 1 cycle when independent
+    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 2.0
     # ALU -> ALU dependence across cycles is forwarded with no stall
     assert slope("fwd_alu", "    add x1, x1, x2\n") == 1.0
 
@@ -2091,14 +2657,14 @@ def test_timing_cold_branches():
 
 
 def test_timing_rvc_fetch():
-    # The parcel buffer keeps two instructions per cycle flowing for 16-bit
+    # The parcel buffer keeps two instructions per cycle (out of order three) flowing for 16-bit
     # and mixed 16/32-bit code, including 32-bit instructions that straddle
     # 8-byte fetch blocks
     rvc = ".option rvc\n"
     assert slope("rvc16", rvc + "    c.addi x1, 1\n    c.addi x2, 1\n") == 1.0
     assert slope("rvc_mix", rvc + "    addi x1, x1, 1\n    c.addi x2, 1\n") == 1.0
     assert slope("rvc_mix2", rvc + "    c.addi x1, 1\n    addi x2, x2, 1\n"
-                 "    addi x3, x3, 1\n    c.addi x4, 1\n") == 2.0
+                 "    addi x3, x3, 1\n    c.addi x4, 1\n") == pytest.approx(4 / sim.WIDTH, abs=0.05)
 
 
 @in_order_only
@@ -2238,6 +2804,7 @@ def test_timing_predictor_history_recovery():
         nop
 3:      nop
         nop
+""" + "        nop\n" * (4 * sim.OOO) + f"""       # (the first block after a redirect isn't looked up by history: 16 bytes out of order)
         {second}
         addi x3, x3, 1
         nop
@@ -2414,6 +2981,10 @@ def test_predictor_checkpoints(kind):
         .align 3
 3:      addi x17, x5, -20
         seqz x17, x17
+        divu x16, x19, x18      # (long enough for fetch to get there)
+        nop
+        nop
+        nop
 4:      divu x14, x5, x18
         bnez x14, 5f            # always taken
         addi x6, x6, 1
@@ -2673,10 +3244,12 @@ def test_memory_corner_cases():
 
 @in_order_only
 def test_timing_fetch_walk():
-    """An instruction TLB miss costs one page walk, and then the page is there."""
-    def prog(pages, rounds):
+    """An instruction TLB miss costs a look into fetch's own second level, one into the walker's if another page took
+    the place there, or a page walk after a flush. Then the page is there."""
+    def prog(pages, rounds, flush, gap):
         # a chain of jumps through that many pages, each in a cache set of its own
         chain = "".join(f"""
+        .space {4096 * gap if k == pages // 2 else 0}
         .balign 4096
         .space {64 * k + 128}
 {40 + k}:     j    {41 + k}f""" for k in range(pages))
@@ -2687,36 +3260,41 @@ def test_timing_fetch_walk():
 1:      j    40f
         {chain}
         .balign 64
-{40 + pages}:     addi x5, x5, -1
+{40 + pages}:     {"sfence.vma" if flush else ""}
+        addi x5, x5, -1
         bnez x5, 1b
         """
     cfg = {"mode": "S", "pages": "4k"}
-    def cost(pages, rounds=60):
+    def cost(pages, rounds=60, flush=False, gap=0):
         """Cycles per round, the first ones left out."""
-        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}", programs.wrap(prog(pages, r), paged=cfg),
+        a, b = (check_vs_iss(f"timing_fetch_walk_{pages}_{r}_{flush}", programs.wrap(prog(pages, r, flush, gap), paged=cfg),
                              mem_maxlat=0)["cycles"] for r in (rounds, 2 * rounds))
         return (b - a) / rounds
     # 5 pages and the loop's own fit into the 8 entries; 14 don't (round robin:
-    # every jump misses)
-    fits, misses = cost(5), cost(14, 30) / 15
-    print("cycles per round that fits, per missed page:", fits, misses)
-    assert fits < 12 and 15 < misses < 25, (fits, misses)
+    # every jump misses). Twice 8 pages, the second 128 pages further on, throw each other out of fetch's second level
+    fits, second, shared, walks = cost(5), cost(14, 30) / 15, cost(16, 30, gap=128 - 8) / 17, cost(14, 30, True) / 15
+    print("cycles per round that fits, per page from fetch's second level, from the walker's, walked to:", fits, second, shared, walks)
+    assert fits < 12 and 3 < second < 6 and second + 6 < shared < 14.3 < walks < 25, (fits, second, shared, walks)
 
 
 @in_order_only
 @no_l2
 def test_timing_hit_under_miss():
-    # A load that misses every time (a new line each iteration), then work
+    # A load that misses every time (a new line each iteration, in an order without equal steps), then work
     # that doesn't need it: the work must go on during the miss
     def prog(dependent):
         src = "x7" if dependent else "x9"
         return f"""
         mv   x5, x19
         li   x6, 64
+        li   x11, 0
 1:      lw   x7, 0(x5)
         addi x8, {src}, 1
         """ + "    addi x8, x8, 1\n" * 30 + """
-        addi x5, x5, 32
+        add  x11, x11, x6
+        andi x11, x11, 63
+        slli x5, x11, 5
+        add  x5, x5, x19
         addi x6, x6, -1
         bnez x6, 1b
         """
@@ -2767,6 +3345,60 @@ def test_timing_store_misses_overlap():
     assert per_line < 20, per_line               # about 38 one by one
 
 
+with_dpf = pytest.mark.skipif(sim.OOO or not sim.CACHES["DPF"], reason="needs the data prefetcher and the in-order core's monitor")
+
+
+@with_dpf
+@no_l2
+@pytest.mark.parametrize("step", [8, 32, -32, 96, 200])
+def test_timing_loads_in_steps(step):
+    """Loads that walk through memory in equal steps, 30 cycles away: their lines are fetched ahead. One by
+    one a line would cost about 40 cycles."""
+    n = min(4096 // abs(step), 256)
+    body = f"        li   x9, {4096 if step < 0 else 0}\n        add  x5, x19, x9\n        li   x6, {n}\n" + f"""
+1:      ld   x7, 0(x5)
+        add  x8, x8, x7
+        addi x5, x5, {step}
+        addi x6, x6, -1
+        bnez x6, 1b
+"""
+    res = check_vs_iss(f"steps_{step}", programs.wrap(timed(body, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0,
+                       mem_minlat=30, mem_check=True)
+    lines = n * min(abs(step), 32) // 32
+    print(f"step {step}: {res['signature'][SIG_X24] / lines:.1f} cycles per line, {res['mem_seen']['prefetch starts']} prefetches")
+    assert res["signature"][SIG_X24] < 26 * lines
+    assert res["mem_seen"]["prefetch starts"] > lines // 2
+
+
+PREFETCH_EVENTS = ["prefetch starts", "prefetch: line already there", "prefetch can't start", "prefetch waits for MSHRs",
+                   "prefetch goes before a store", "prefetch forgotten: cache control, atomic, device", "prefetch forgotten: queue full"]
+
+
+@with_dpf
+def test_prefetch_corner_cases():
+    """Walks of every kind through 12 KiB, up to four at a time, with stores, atomics and cache control between
+    them: what is loaded stays right, and every corner case is reached."""
+    seen = Counter()
+    for k, (lat, extra) in enumerate([(None, 0), (0, 30), (0, 0), (3, 15), (2, 30), (8, 0), (0, 60), (4, 45), (6, 20)]):
+        rng = random.Random(k)
+        body = ""
+        for r in range(14):
+            steps = [rng.choice([8, 8, 16, 32, 40, 64, 72, 128, 264, -8, -32, -64]) for _ in range(rng.randint(1, 4))]
+            body += f"        li   x15, {rng.randint(12, 24)}\n" + "".join(
+                f"        li   x9, {8 * rng.randrange(64) + (0 if s > 0 else 8192)}\n        add  x{10 + j}, x19, x9\n" for j, s in enumerate(steps))
+            body += f"{100 + r}:\n"
+            for j, s in enumerate(steps):
+                body += f"        ld   x{5 + j}, 0(x{10 + j})\n        add  x20, x20, x{5 + j}\n        addi x{10 + j}, x{10 + j}, {s}\n"
+                if rng.random() < .5:
+                    body += f"        sd   x20, {8 * rng.randrange(4)}(x{10 + j})\n"
+            extra_op = rng.choice(["", "", "        amoadd.d x9, x20, (x19)\n", f"        {programs.cbo(2, 'x10')}\n", "        sd x20, 8(x19)\n        sd x20, 48(x19)\n        sd x20, 88(x19)\n"])
+            body += extra_op + f"        addi x15, x15, -1\n        bnez x15, {100 + r}b\n"
+        res = check_vs_iss(f"prefetch_corners_{k}", programs.wrap(body), mem_check=True, mem_maxlat=lat, mem_minlat=extra)
+        seen.update(res["mem_seen"])
+    for what in PREFETCH_EVENTS:
+        assert seen[what] >= 3, (what, {k: v for k, v in seen.items() if "prefetch" in k})
+
+
 # ----------------------------------------------------------------- caches
 default_caches = pytest.mark.skipif(sim.CACHES_TAG != "", reason="for the default cache sizes")
 
@@ -2775,13 +3407,18 @@ default_caches = pytest.mark.skipif(sim.CACHES_TAG != "", reason="for the defaul
 def test_cache_dcache_capacity():
     # Read a 16 KiB array (exactly the D$ size) twice: the second pass hits.
     # Then a 32 KiB array: twice the capacity, every line misses again.
+    # (The lines in an order without equal steps, which the data prefetcher would follow)
     def sweep(nbytes):
         return f"""
-        mv   x5, x19
+        li   x9, {nbytes // LINE - 1}
         li   x6, {nbytes // LINE}
-1:      lw   x7, 0(x5)
+        li   x5, 0
+1:      add  x5, x5, x6
+        and  x5, x5, x9
+        slli x7, x5, 5
+        add  x7, x7, x19
+        lw   x7, 0(x7)
         add  x8, x8, x7
-        addi x5, x5, {LINE}
         addi x6, x6, -1
         bnez x6, 1b
         """
@@ -2824,14 +3461,15 @@ def test_cache_dcache_conflicts():
 
 @default_caches
 def test_cache_icache_lru():
-    # The same with functions a way apart: A, B, A, C, A, D, A, E
+    # The same with functions a way apart: A, B, A, C, A, D, A, E (8 ways: up to I)
+    n, cold = sim.IC_WAYS, 3 if sim.IC_WAYS == 4 else 5
     funcs = "".join(f"""
         .balign {WAY}
         .space {WAY // 2}              # move the functions off the main loop's set
 {20 + k}:     addi x{7 + k}, x{7 + k}, 1
         ret
-""" for k in range(5))
-    body = "        li   x6, 40\n1:\n" + "".join(f"        call 20f\n        call {21 + k}f\n" for k in range(4)) + f"""
+""" for k in range(n + 1))
+    body = "        li   x6, 40\n1:\n" + "".join(f"        call 20f\n        call {21 + k}f\n" for k in range(n)) + f"""
         addi x6, x6, -1
         bnez x6, 1b
         j    29f
@@ -2839,23 +3477,25 @@ def test_cache_icache_lru():
 29:     nop
     """
     res = cycles_of("ic_lru", body)
-    # C, D and E miss every call. (An unpredicted ret may fetch a cold line of the
-    # wrong path once.) If A were replaced, that would be 4 x 40 more
+    # C, D and E miss every call (8 ways: five of the eight). (An unpredicted ret may fetch a cold line of the
+    # wrong path once.) If A were replaced, that would be 4 x 40 more (8 x 40). The jump prefetcher
+    # may be in time for a few.
     # Out of order the wrong path behind one ret in each round lasts long enough to do so every time
-    assert 3 * 40 <= res["imiss"] <= (4 if sim.OOO else 3) * 40 + 4, res
+    assert cold * 40 - 8 <= res["imiss"] <= (cold + sim.OOO) * 40 + 4, res
 
 
 @default_caches
 def test_cache_icache_warm():
-    # 12 KiB of code stay in the 16 KiB I$. Cold, only the first line of each
+    # 12 KiB of code stay in the 16 KiB I$ (28 in 32). Cold, only the first line of each
     # page is a miss: the others have been asked for when fetch gets there
-    n = 12 * 1024 // 4
+    kb = sim.CACHES["IC_KB"] - 4
+    n = kb * 1024 // 4
     loop = "    .option push\n    .option norvc\n" + \
         "".join(f"    addi x{1 + i % 8}, x{1 + i % 8}, 1\n" for i in range(n)) + "    .option pop\n"
     res = cycles_of("ic_warm", loop)
     assert res["imiss"] == 0, res
     cold = cycles_of("ic_cold", loop, warm=False)
-    assert 3 <= cold["imiss"] <= 5, cold
+    assert kb // 4 <= cold["imiss"] <= kb // 4 + 2, cold
 
 
 def test_cache_icache_prefetch():
@@ -2871,11 +3511,56 @@ def test_cache_icache_prefetch():
     assert per_line < limit, per_line
 
 
+@pytest.mark.skipif(0 < sim.CACHES["L2_KB"] < 64, reason="its own prefetches throw the pieces out of such a small second-level cache")
+def test_cache_icache_jumps():
+    # 120 pieces of code, 512 bytes apart (they share 8 sets, so none is still there when it comes round
+    # again), visited in a fixed order that no next-line prefetch knows. From the second round
+    # on, each is asked for when the one 4 jumps earlier is fetched
+    n = 120
+    piece = lambda k: f"{100 + k}:    addi x7, x7, {k}\n    j    {100 + (k + 49) % n}f\n    .balign 512\n"  # noqa: E731
+    # (numeric labels go one way only: names instead)
+    code = "".join(piece(k).replace(f"{100 + k}:", f"piece{k}:").replace(f"{100 + (k + 49) % n}f", f"piece{(k + 49) % n}")
+                   if k != 71 else "piece71:    addi x7, x7, 71\n    addi x6, x6, -1\n    bnez x6, piece0\n    j    29f\n    .balign 512\n"
+                   for k in range(n))
+    body = f"    li   x6, 10\n    j    piece0\n    .balign 512\n    .option push\n    .option norvc\n{code}    .option pop\n29:  nop\n"
+    res = check_vs_iss("ic_jumps", programs.wrap(timed(body, warm=False)), ignore_words=UNMODELLED, mem_maxlat=0, mem_minlat=30)
+    per_jump = res["signature"][SIG_X24] / (10 * n)
+    print("cycles per jump:", per_jump)
+    assert per_jump < 32, per_jump                  # (without jump prefetch: 35)
+
+
+@default_caches
+def test_cache_icache_jumps_far_apart():
+    """A line that has a jump target in the table is left after one cycle, for one 64 KB away (another
+    tag). The target is asked for all the same."""
+    # near -> far -> c -> d -> one more line of a set than it has ways, which throw each other out;
+    # the first of them is stored under `near`
+    n = sim.IC_WAYS + 1
+    order = ["near", "far", "c", "d"] + [f"m{k}" for k in range(n)]
+    place = {"near": 0, "c": 0x40, "d": 0x80, **{f"m{k}": 0x1100 + 0x1000 * k for k in range(n)}, "far": 0x11020}
+    code, at = "", 0
+    for name in sorted(place, key=place.get):
+        code += f"    .space {place[name] - at}\n{name}:"
+        if name == f"m{n - 1}":
+            code += "    addi x6, x6, -1\n    bnez x6, near\n    j    29f\n"
+            at = place[name] + 12
+        else:
+            code += f"    j    {order[order.index(name) + 1]}\n"
+            at = place[name] + 4
+    body = f"    li   x6, 60\n    j    near\n    .balign 4096\n    .option push\n    .option norvc\n{code}    .option pop\n29:  nop\n"
+    res = check_vs_iss("ic_jumps_far", programs.wrap(body), mem_check=True, mem_maxlat=0, mem_minlat=10)
+    assert res["mem_seen"]["jump target of a line left at once for a far one"] >= 20, res["mem_seen"]
+
+
+FETCH_PAGES = 11 if sim.IC_WAYS == 8 else 6      # more lines per set than the I$ has ways
+
 ICACHE_EVENTS = [
     "miss", "prefetch starts", "fetch from a line being refilled", "fetch waits for a line on its way",
     "miss waits: no free MSHR", "miss waits: set being refilled", "miss waits: prefetch goes first",
     "prefetch waits: set being refilled", "next line already there", "last line of a page",
     "invalidation waits for a refill", "hit in the victim's way before it is overwritten",
+    "jump prefetch starts", "jump target already there", "jump target waits for a candidate",
+    "jump target waits for a new line", "jump target in another page",
 ]
 
 
@@ -2884,7 +3569,7 @@ def test_random_fetch(seed):
     """Code that keeps evicting itself from the I$ and gets patched, on fast, random and
     slow memories."""
     paged = {"mode": "US"[seed % 2], "pages": "4k"} if seed % 3 == 2 else None
-    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged),
+    check_vs_iss(f"random_fetch_{seed}", programs.random_fetch(seed, paged=paged, pages=FETCH_PAGES),
                  mem_minlat=(0, 0, 25, 0)[seed % 4], mem_maxlat=(None, 0, 3, 8)[seed % 4])
 
 
@@ -2914,7 +3599,7 @@ def test_icache_corner_cases():
     seen = Counter()
     # (300 cycles: a refill that takes longer than the D$ flush of a FENCE.I)
     for k, (lat, extra, jumps) in enumerate([(None, 0, 500), (0, 25, 500), (3, 10, 500), (0, 300, 100)]):
-        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps),
+        res = check_vs_iss(f"icache_corners_{k}", programs.random_fetch(1000 + k, jumps=jumps, pages=FETCH_PAGES),
                            mem_check=True, mem_maxlat=lat, mem_minlat=extra)
         seen.update(res["mem_seen"])
     missing = {what: seen[what] for what in ICACHE_EVENTS if seen[what] < 3}
@@ -2968,3 +3653,76 @@ def test_timing_ras_restored_after_wrong_path_returns():
     # do: the wrong path is long enough to pop two entries and
     # reach the next call, whose push damages an entry that isn't repaired
     assert a["mispredicts"] <= b["mispredicts"] + (64 if sim.OOO else 16), (a, b)
+
+
+def test_directed_pte_changed_without_sfence():
+    """A PTE that gets another page and more rights, no SFENCE.VMA: old or new page, both are right, but nothing
+    between the two. A second entry in the walker's TLB beside the old one gave the OR of both addresses."""
+    pte = lambda ppn, bits: f"{ppn << 10 | bits:#x}"  # noqa: E731
+    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 24      # (the in-order D-TLB has 16 entries)
+    body = f"""
+        la   x9, pt_l0 + {8 * 0x130}      # the PTE of page 0x80130000
+        li   x8, 0x80130000
+        li   x21, 0x80140000              # other pages
+        lui  x12, 1
+        li   x5, 0x80110000               # what the pages hold: old, new, and the OR of the two
+        li   x6, 0x0AAA
+        sd   x6, 0(x5)
+        li   x5, 0x80108000
+        li   x6, 0x0BBB
+        sd   x6, 0(x5)
+        li   x5, 0x80118000
+        li   x6, 0x0CCC
+        sd   x6, 0(x5)
+        li   x6, {pte(0x80110, 0x43)}     # old: read only
+        sd   x6, 0(x9)
+        sfence.vma
+        ld   x10, 0(x8)
+        li   x6, {pte(0x80108, 0xC7)}     # new: may be written
+        sd   x6, 0(x9)
+{evict}
+        li   x11, 0x0BBB
+        csrr x5, senvcfg                  # (in this order, also out of order)
+        sd   x11, 0(x8)                   # not allowed by the old one: the walker has to read the PTE
+        csrr x5, senvcfg                  # (in this order, also out of order)
+{evict}
+        csrr x5, senvcfg                  # (in this order, also out of order)
+        ld   x13, 0(x8)
+        xor  x14, x13, x11
+"""
+    check_vs_iss("pte_changed_without_sfence", programs.wrap(body, paged={"mode": "S", "pages": "4k"}))
+
+
+def test_directed_page_to_superpage_without_sfence():
+    """A table of 4 KiB pages replaced by a 2 MiB page, no SFENCE.VMA: old or new page, both are right, but nothing
+    between the two. Two matching entries in a TLB gave the OR of both addresses."""
+    va = programs.alias_va("rw") + 0x13_0000
+    csrr = "        csrr x5, senvcfg                  # (in this order, also out of order)\n"
+    body = f"""
+        la   x9, pt_alias + {8 * programs.ALIAS["rw"]}     # the PTE of the whole window: first a table
+        ld   x22, 0(x9)                   # (a 2 MiB page at 0x80000000)
+        li   x20, 0x80190980              # the table: page 0x130 -> 0x80148000
+        li   x5, {0x80148 << 10 | 0xC7:#x}
+        sd   x5, 0(x20)
+        li   x5, 0x80148000               # what the pages hold: old, new, and the OR of the two
+        li   x6, 0x0AAA
+        sd   x6, 0(x5)
+        li   x5, 0x80130000
+        li   x6, 0x0BBB
+        sd   x6, 0(x5)
+        li   x5, 0x80178000
+        li   x6, 0x0CCC
+        sd   x6, 0(x5)
+        li   x5, {0x80190 << 10 | 1:#x}
+        sd   x5, 0(x9)
+        sfence.vma
+        li   x8, {va:#x}
+        ld   x10, 0(x8)
+        sd   x22, 0(x9)                   # now one page
+{csrr}        lui  x12, 1
+        add  x24, x8, x12
+        sfence.vma x24                    # (only what is known of this address: the walker's way to the table goes, too)
+        ld   x11, 0(x24)                  # brings in the 2 MiB page
+{csrr}        ld   x13, 0(x8)
+"""
+    check_vs_iss("page_to_superpage_without_sfence", programs.wrap(body, paged={"mode": "S", "pages": "4k"}))

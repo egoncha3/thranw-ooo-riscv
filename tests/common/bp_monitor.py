@@ -34,6 +34,7 @@ class Groups:
         self.f, self.b = fetch, fetch.u_bpu
         self.depth = 1 << len(self.b.top)                # return stack entries
         self.groups: dict[int, tuple] = {}
+        self.shift = (len(fetch.ic_blk.value) // 8).bit_length() - 1       # log2 of the bytes per block: 8 or 16
 
     def state(self) -> tuple:
         b = self.b
@@ -42,7 +43,7 @@ class Groups:
     def check(self, pc: int, ck: int, who: str) -> None:
         """The instruction at pc carries the checkpoint of its group."""
         block = self.groups[ck][0]
-        assert block == pc >> 3, f"{who} pc={pc:#x}: checkpoint {ck} is of block {block << 3:#x}"
+        assert block == pc >> self.shift, f"{who} pc={pc:#x}: checkpoint {ck} is of block {block << self.shift:#x}"
 
     def recovered(self, ck: int, pc: int, jump=None, seen: Counter | None = None) -> tuple:
         """Predictor state after a redirect by the instruction at pc, of group ck; jump
@@ -73,7 +74,7 @@ class Groups:
             return None
         phr, top, cnt, lk = state = self.state()
         fault, pc = i(f.f_fault) != 0, i(f.pc)
-        self.groups[i(f.ck_id)] = (pc >> 3, state)
+        self.groups[i(f.ck_id)] = (pc >> self.shift, state)
         if seen is not None:
             seen["straddle"] += i(f.pend)
             seen["straddler's target looked up"] += i(f.pend) and i(b.lk_v)
@@ -85,7 +86,7 @@ class Groups:
                 if seen is not None:
                     seen["history overrules bimodal counter"] += kind == 0 and not i(b.bc) >> (2 * i(b.pred_off) + 1) & 1
                     seen["indirect target by history"] += kind in (1, 3) and i(b.itt_hit) and \
-                        i(b.tsel) != i(b.w_tgt) >> (38 * i(b.sel)) & ((1 << 38) - 1)
+                        i(b.tsel) != i(b.w_tgt) >> (38 * (i(b.sel).bit_length() - 1)) & ((1 << 38) - 1)
                 phr = (phr << 2 | path_bits(i(b.pred_off) << 1, i(b.pred_target))) & PHR
                 if kind == 2 and cnt:
                     top, cnt = (top - 1) % self.depth, cnt - 1
@@ -124,18 +125,21 @@ async def monitor(dut, seen: Counter) -> None:
             # EX empty: the end of a walk, or a trap found earlier. Otherwise lane 0
             # unless only lane 1 redirects
             x = not i(core.ex0_valid)
-            one = not x and not i(core.lane0_redirect) and not i(core.x_fail)
+            one = not x and not i(core.lane0_redirect) and not i(core.x_fail0)
             pc, ck = (core.x_pc, core.x_ck) if x else (core.ex1_pc, core.ex1_ck) if one else \
                 (core.ex0_pc, core.ex0_ck)
             ck = i(ck)
+            if x:
+                g.check(i(pc), ck, "trap or walk")
             seen["redirect lane 1" if one else "redirect lane 0"] += 1
             if one and g.groups[ck][1][:3] != g.groups[i(core.ex0_ck)][1][:3]:   # (another state to go back to)
                 seen["lane 1 in another group"] += 1
             jump = None
-            if not one and i(core.mispredict0):
-                kind = "branch" if i(core.ex0_branch) else "jalr" if i(core.ex0_jalr) else \
-                    "jal" if i(core.ex0_jal) else None
-                jump = kind and (kind, i(core.jump_taken), i(core.ex0_rd), i(core.ex0_rs1), i(core.jump_target))
+            if (one and i(core.ex_c1)) or (not one and i(core.mispredict0)):
+                kind = "branch" if i(core.cc_branch) else "jalr" if i(core.cc_jalr) else \
+                    "jal" if i(core.cc_jal) else None
+                jump = kind and (kind, i(core.jump_taken), i(core.cc_rd), i(core.cc_rs1f), i(core.jump_target))
+                seen["lane 1's own branch or jump"] += one
             recovery = (g.recovered(ck, i(pc), jump, seen),
                         f"recovery at pc={i(pc):#x}")
         pushed = g.push(seen)

@@ -53,13 +53,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BUILD = HERE / "build"
 
-SHARED = ["rv64_pkg", "rv64_alu", "rv64_imm_gen", "rv64_decoder", "rv64_branch_unit", "rv64_lsu",
+SHARED = ["rv64_pkg", "rv64_alu", "rv64_imm_gen", "rv64_decoder", "rv64_branch_unit", "rv64_lsu", "rv64_ldfmt",
           "rv64_mul", "rv64_div", "rv64_csr", "rv64_bpu", "rv64_rvc_expand", "rv64_plru", "rv64_icache",
-          "rv64_dcache", "rv64_tlb", "rv64_pte_perm", "rv64_ptw", "rv64_fetch", "rv64_biu",
-          "rv64_clint", "rv64_axi_regs", "rv64_axi_xbar", "rv64_l2", "rv64_uart", "rv64_plic"]
+          "rv64_dcache", "rv64_dpf", "rv64_tlb", "rv64_itlb2", "rv64_pte_perm", "rv64_ptw", "rv64_fetch", "rv64_biu",
+          "rv64_clint", "rv64_axi_regs", "rv64_axi_xbar", "rv64_l2", "rv64_hub", "rv64_hub_port", "rv64_uart", "rv64_plic"]
 IN_ORDER = ["rv64_regfile", "rv64_forward_unit", "rv64_dmem", "rv64_fpu_pkg", "rv64_fpu_unpack",
             "rv64_fpu_round", "rv64_fpu", "rv64_fdivsqrt", "rv64_fpipe", "rv64_core"]
-OUT_OF_ORDER = ["rv64_ooo_rename", "rv64_ooo_prf", "rv64_ooo_iq", "rv64_ooo_lsu", "rv64_ooo_core"]
+OUT_OF_ORDER = ["rv64_ooo_table", "rv64_ooo_rename", "rv64_ooo_prf", "rv64_ooo_iq", "rv64_ooo_lsu", "rv64_ooo_core"]
 BOARD = ["rv64_axi_merge", "rv64_axi_split", "rv64_axi_halt", "rv64_virtio_regs", "rv64_board_ctl", "rv64_board_top"]
 FPGA_FILES = ["rv64_axi_bram.sv", "rv64_fpga_top.sv"]
 TOP = "rv64_fpga_top"
@@ -221,6 +221,7 @@ def main() -> int:
     ap.add_argument("--no-pnr", action="store_true", help="skip nextpnr-ecp5")
     ap.add_argument("--check", action="store_true", help="only elaborate")
     ap.add_argument("--top", help="only this module, by itself")
+    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="with --top: a parameter of it")
     args = ap.parse_args()
     kinds = ["check", "check_board"] if args.check else args.jobs.split(",")
     if bad := set(kinds) - set(TITLES):
@@ -229,7 +230,8 @@ def main() -> int:
     run = Run(prepare_sources(), args.rob, not args.no_pnr, args.fpu, args.l2)
     if args.top:
         netlist, out = BUILD / f"ecp5_{args.top}_netlist.json", BUILD / f"ecp5_{args.top}.json"
-        yosys(f"{run.read}synth_ecp5 -top {args.top} -json {netlist.relative_to(ROOT)}; "
+        params = "".join(f"chparam -set {p.replace('=', ' ')} {args.top}; " for p in args.set)
+        yosys(f"{run.read}{params}synth_ecp5 -top {args.top} -json {netlist.relative_to(ROOT)}; "
               f"tee -q -o {out.relative_to(ROOT)} stat -json", BUILD / f"ecp5_{args.top}.log")
         print("\n".join(table(summarize_ecp5(by_type(json.loads(out.read_text())["design"])))))
         return 0

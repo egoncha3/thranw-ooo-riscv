@@ -222,7 +222,7 @@ async def registers(dut):
     arm = Arm(dut)
     await arm.start()
     assert await arm.rd(ID) == 0x5256_3634
-    assert await arm.rd(CFG) == int(os.environ["L2_KB"]) << 16 | 4 << 8 | 2 | int(os.environ["OOO"])
+    assert await arm.rd(CFG) == int(os.environ["BOARD_L2_KB"]) << 16 | 4 << 8 | 2 | int(os.environ["OOO"])
     assert await arm.rd(HZ) == 100_000_000
     for v in (0xDEAD_BEEF, 0x1234_5678):
         await arm.wr(SCRATCH, v)
@@ -302,7 +302,8 @@ async def hello(dut):
         await arm.stop()
         await ClockCycles(dut.clk, 4)
         await FallingEdge(dut.clk)
-        assert retired[3] > 100 and await arm.rd(INSTS) == retired[1] + retired[2] + 2 * retired[3], retired
+        several = {n: sum(c for m, c in retired.items() if m.bit_count() == n) for n in (1, 2, 3)}   # instructions per cycle
+        assert several[2] + several[3] > 100 and await arm.rd(INSTS) == sum(n * c for n, c in several.items()), retired
     ctl.pc.value = 0xFFFF_FFFF_8000_1234         # (kernel addresses: no program here gets there)
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
