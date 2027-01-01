@@ -140,7 +140,7 @@ MUTATIONS = {
         "(sq_hit == '0);"),
     "ooo_result_from_refill_beat_lost": (
         "rv64_dcache.sv",
-        "if (ld_req && ld_byp && !ld_fwm[b]) ",
+        'if (ldq && ld_byp && !ld_fwm[b]) ',
         "if (1'b0 && ld_byp && !ld_fwm[b]) "),
     "ooo_fmt_sign_of_half": (
         'rv64_ldfmt.sv',
@@ -597,17 +597,17 @@ MUTATIONS = {
         'valid[go_idx] <= go_new;',
         "valid[go_idx] <= 1'b0;"),
     "ooo_dcache_new_line_needs_mshr": (
-        'rv64_dcache.sv',
-        'assign p1_ok = (free_v || p1_new) &&',
+        "rv64_dcache.sv",
+        'assign p1_ok = (free_v || (p1_new && COH == 0)) &&',
         'assign p1_ok = free_v &&'),
     "ooo_dcache_new_line_fetched_too": (
         'rv64_dcache.sv',
         'if (go && !go_new) begin',
         'if (go) begin'),
     "ooo_dcache_new_line_for_a_load": (
-        'rv64_dcache.sv',
-        'assign go_new   = p1_new && !go0;',
-        'assign go_new   = p1_new;'),
+        "rv64_dcache.sv",
+        'assign go_new   = COH == 0 && p1_new && !go0;',
+        'assign go_new   = COH == 0 && p1_new;'),
     "ooo_dcache_new_line_for_a_prefetch": (
         "rv64_dcache.sv",
         "assign p1_new = st_full && idle && !pf_turn;",
@@ -1085,8 +1085,8 @@ MUTATIONS = {
         'assign ld_byp   = p0_mm && fill_valid && (fill_mshr == p0_mid) &&',
         'assign ld_byp   = p0_mm && fill_valid &&'),
     "dc_store_hits_evicted_line": (
-        'rv64_dcache.sv',
-        "(ld_req && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);",
+        "rv64_dcache.sv",
+        "(ldq && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);",
         "1'b0;"),
     "dc_store_loses_bank": (
         'rv64_dcache.sv',
@@ -1094,8 +1094,8 @@ MUTATIONS = {
         "assign st_clash = 1'b0 ||"),
     "dc_reads_line_being_written_back": (
         "rv64_dcache.sv",
-        "assign rd_req = m_v & ~m_sent & ~m_wb;",
-        "assign rd_req = m_v & ~m_sent;"),
+        'assign rd_req = m_v & ~m_sent & ~m_wb & ~m_hold;',
+        'assign rd_req = m_v & ~m_sent & ~m_hold;'),
     # (No bug: a store's miss, or a whole line, that starts while the line's old copy is still in the write-back queue. The
     # read waits for that anyway (dc_reads_line_being_written_back), and writes go to memory in the order of the queue.
     # checks.sv has both halves as invariants, test_ooo_whole_lines[again] brings the case about)
@@ -1104,12 +1104,12 @@ MUTATIONS = {
         "(p0_vw & p0_pw) == '0 && (!p0_vd || !wb_full);",
         "(p0_vw & p0_pw) == '0;"),
     "dc_evicts_way_being_refilled": (
-        'rv64_dcache.sv',
-        "free_v && !p0_mm && (p0_vw & p0_pw) == '0 &&",
-        "1'b1 &&"),
+        "rv64_dcache.sv",
+        "assign p0_ok = free_v && !p0_mm && (p0_vw & p0_prot) == '0 && (p0_vw & p0_pw) == '0 &&",
+        "assign p0_ok = 1'b1 &&"),
     "dc_store_miss_steals_read_port": (
-        'rv64_dcache.sv',
-        '&& !go0 && (!p1_vd || !ld_req);',
+        "rv64_dcache.sv",
+        '&& !go0 && (!p1_vd || !ldq);',
         '&& !go0;'),
     "dc_second_miss_same_line": (
         'rv64_dcache.sv',
@@ -3011,16 +3011,18 @@ MUTATIONS = {
         "{go0 ? p0_vt : p1_vt, go_idx};", "{p0_vt, go_idx};"),
     "dcache_no_writeback": (
         "rv64_dcache.sv",
-        "assign wb_push  = (go && go_dirty) || fl_wb || cbo_wb;", "assign wb_push  = fl_wb || cbo_wb;"),
+        'assign wb_push  = (go && go_dirty) || fl_wb || cbo_wb || pb_push;',
+        'assign wb_push  = fl_wb || cbo_wb || pb_push;'),
     "fencei_overwrites_writeback_queue": (
         "rv64_dcache.sv",
         "p1_d != '0 && !wb_full;", "p1_d != '0;"),
     "fencei_done_before_the_writes": (
         "rv64_dcache.sv",
         "S_DRAIN: if (wb_v == '0) state <= S_DONE;", "S_DRAIN: state <= S_DONE;"),
-    "dcache_writeback_forgotten_when_sent": (     # but not confirmed: only the AXI rules show it
+    "dcache_writeback_forgotten_when_sent": (
         "rv64_dcache.sv",
-        "if (wb_v[wb_head] && wr_ack) begin", "if (wb_v[wb_head] && wr_sent) begin"),
+        'if (wb_v[wb_head] && wr_ack && ',
+        'if (wb_v[wb_head] && wr_sent && '),
     "dcache_sends_oldest_line_again": (
         "rv64_dcache.sv",
         "assign snd_data[g] = dat[wb_snd];", "assign snd_data[g] = dat[wb_head];"),
@@ -3048,7 +3050,7 @@ MUTATIONS = {
         "assign p0_vw = WAYS'(1);"),
     "dcache_lru_not_updated": (
         "rv64_dcache.sv",
-        ".t_en  ({go, st_ack || look_hit, ld_req && ld_way != '0}),",
+        ".t_en  ({go, st_ack || look_hit, ldq && ld_way != '0}),",
         ".t_en  ({go, st_ack || look_hit, 1'b0}),"),
     "plru_points_to_used_half": (
         "rv64_plru.sv",
@@ -3301,13 +3303,13 @@ MUTATIONS = {
         "cbo_inval_flush, ex0_inst[21:20] != 2'd1};",
         "cbo_inval_flush, 1'b1};"),
     "cbo_no_writeback": (
-        'rv64_dcache.sv',
-        "assign cbo_wb   = (state == S_CBO) && sp_cbo[1] && (p1_h & p1_d) != '0;",
+        "rv64_dcache.sv",
+        "assign cbo_wb   = cbo_go && sp_cbo[1] && (p1_h & p1_d) != '0;",
         "assign cbo_wb   = 1'b0;"),
     "cbo_inval_writes_back": (
-        'rv64_dcache.sv',
-        'assign cbo_wb   = (state == S_CBO) && sp_cbo[1] &&',
-        'assign cbo_wb   = (state == S_CBO) &&'),
+        "rv64_dcache.sv",
+        'assign cbo_wb   = cbo_go && sp_cbo[1] &&',
+        'assign cbo_wb   = cbo_go &&'),
     "cbo_writes_clean_lines": (
         'rv64_dcache.sv',
         "sp_cbo[1] && (p1_h & p1_d) != '0;",
@@ -3796,9 +3798,9 @@ MUTATIONS = {
         'alt_line <= hp_go ? hp_line : pf_addr[31:5];',
         'alt_line <= pf_addr[31:5];'),
     "dpf_overtakes_cache_control": (
-        'rv64_dcache.sv',
-        'assign hp_go = hp_req && !pf_hw && !sp_req &&',
-        'assign hp_go = hp_req && !pf_hw &&'),
+        "rv64_dcache.sv",
+        'assign hp_go = hp_req && !pb_go && !pf_hw && !sp_req &&',
+        'assign hp_go = hp_req && !pb_go && !pf_hw &&'),
     # ---------------------------------------- second-level TLB, pointers, SFENCE.VMA with an address
     "tlb2_not_flushed": (
         'rv64_ptw.sv',

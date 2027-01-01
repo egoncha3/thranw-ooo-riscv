@@ -600,11 +600,14 @@ module rv64_dcache #(
   assign hp_go = hp_req && !pb_go && !pf_hw && !sp_req && idle && !pf_turn && two_free && (!st_req || hp_late == 3'd7) && !(st_req && pf_req && p1_mm);
 
   // ======================================================= another core
+  // (Not inside g_coh: Yosys)
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [MSHRS-1:0][1:0]    m_kind;
+  logic [MSHRS-1:0][WW-1:0] m_awi;
+  /* verilator lint_on UNUSEDSIGNAL */
   if (COH != 0) begin : g_coh
     // ---- what the misses are for, and when they may be sent
-    logic [MSHRS-1:0][1:0]    m_kind;
-    logic [MSHRS-1:0]         m_aw;               // waits for the address of write-back m_awi
-    logic [MSHRS-1:0][WW-1:0] m_awi;
+    logic [MSHRS-1:0]         m_aw;               // the miss waits for the address of write-back m_awi
     logic [WBS-1:0]           wb_open, wb_still;  // address not accepted yet; the line may still be here (cleaned, shared)
     logic [WW-1:0]            wb_aw;
     assign rd_kind = m_kind;
@@ -643,7 +646,10 @@ module rv64_dcache #(
     logic [26:0]     own_line, o_line;            // the one that is being written; the one granted now
     logic [3:0]      own_left;                    // doublewords still to come
     logic [WAYS-1:0] own_w;
-    logic            own_ask, amo_wait;           // asked for; an atomic waits for it
+    logic            own_ask;                     // asked for
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic            amo_wait;                    // (for the test) an atomic waits for it
+    /* verilator lint_on UNUSEDSIGNAL */
     assign amo_wait = idle && own_busy && (sp_soon || sp_req);
     always_comb begin
       o_line = '0;
@@ -748,6 +754,7 @@ module rv64_dcache #(
     assign {pb_ready, an_valid, an_id, an_kept, lost_valid, lost_line} = '0;
     assign ldq    = ld_req;
     assign cbo_go = state == S_CBO;
+    assign {m_kind, m_awi} = '0;
   end
 
   // ================================================================= state

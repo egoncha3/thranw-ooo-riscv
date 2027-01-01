@@ -328,6 +328,7 @@ async def dcache2_random(dut):
     copies = [[dut.u_hub.g_copy[c].g_way[y].mem for y in range(WAYS)] for c in (0, 1)]
     coh = [d.g_coh for d in dc]
     fresh, held, was_head = [None, None], [0, 0], [None, None]
+    victim, w_push, w_aw = [{}, {}], [0, 0], [0, 0]       # (write-backs so far, by their order)
     lost, where = [{}, {}], [{}, {}, None]
     base = 0x8000_0000 >> 5
     nc, ro = base + 0x8000, base + 0x4000
@@ -443,6 +444,17 @@ async def dcache2_random(dut):
             if e["pb_push"] or f["cbo_go"]:
                 assert not e["wb_full"], f"core {c}: writes back into a full queue"
             assert e["state"] not in (8, 12) or not i(coh[c].own_left), f"core {c}: an atomic or CBO starts beside a line that is half written"
+            assert not (e["pb_turn"] and i(dc[c].pf_turn)), f"core {c}: port 1 is given to a probe and a refill at once"
+            # a miss is sent after the address of its victim's write-back
+            sent = i(dc[c].rd_sent)
+            for k in range(4):
+                assert not (sent >> k & 1 and victim[c].get(k, -1) >= w_aw[c]), f"core {c}: a miss is sent before its victim's write-back"
+                if sent >> k & 1:
+                    victim[c].pop(k, None)
+            if f["go"] and i(dc[c].go_dirty):
+                victim[c][i(dc[c].free_id)] = w_push[c]
+            w_push[c] += i(dc[c].wb_push)
+            w_aw[c] += i(dc[c].wr_aw)
             seen["LR or CBO lets a probe go first"] += e["lr_wait"] and e["state"] in (8, 12)
             seen["atomic waits for a line that is written whole"] += d["amo_wait"]
             seen["miss waits for its victim's address"] += bool(e["m_hold"])
