@@ -434,6 +434,16 @@ of Vivado's slowest paths). More than 4 misses would also need other read IDs: 4
 | L2 hits two cycles sooner | *2.6%* | | 0 | |
 | two branches per cycle; branches commit a cycle sooner | *0.2% each* | | 0 | |
 
+The same on the merged version 7c77bbf, which has an I$ of 32 KiB (8 ways of 4 KiB):
+
+| | Ubuntu, user part | kernel start | CoreMark |
+|---|---:|---:|---:|
+| L2 512 KiB, ROB 32 (default) | 34.59 | 25.18 | 11.861 |
+| L2 1 MiB in block RAM | 33.21 (-4.0%) | | |
+| L2 2 MiB in UltraRAM | 32.56 (-5.9%) | | |
+| `ROB=64` (store queue 32) | 33.77 (-2.4%) | 24.76 (-1.7%) | 11.834 (-0.2%) |
+| L2 2 MiB in UltraRAM and `ROB=64` | 31.81 (-8.0%) | | |
+
 ## Next steps, not in this version
 
 1. A second load, with the D$ in two banks: about 1.5% more on Ubuntu, 3% on CoreMark by the model.
