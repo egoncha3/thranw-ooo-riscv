@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(not sim.OOO or sim.SIM != "verilator" or not sim
 WORK = sim.BUILD / "coherent" / sim.SIM_TAG
 SEEN = ["load run again: an older one comes after the line was lost", "FENCE waits for the stores before it", "probe takes a load's cycle", "line taken",
         "whole line on its way"]
-ORDER = ["load", "store", "amo", "lr", "sc", "sc fails", "value changed between two accesses", "reads the other core's value"]
+ORDER = ["device write", "load", "store", "amo", "lr", "sc", "sc fails", "value changed between two accesses", "reads the other core's value"]
 
 
 def run(name: str, asm: str, mode: dict, **more) -> tuple[dict, Counter]:

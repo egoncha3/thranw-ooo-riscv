@@ -4892,6 +4892,10 @@ MUTATIONS = {
         ' || (cbo_go && sp_cbo[0]);',
         ';'),
     # ---- the out-of-order core beside another one (COH = 1)
+    "ooo_coh_device_write_done_before_its_answer": (
+        "rv64_dcache.sv",
+        "if (ur_valid || (sp_we && wr_ack)) state <= S_DONE;",
+        "if (ur_valid || (sp_we && wr_sent)) state <= S_DONE;"),
     "ooo_coh_load_queue_hears_of_nothing": (
         "rv64_ooo_lsu.sv",
         "if (lost_v && lt_addr[i][12:2] == lost_line[10:0]) lt_lost[i] <= 1'b1;",

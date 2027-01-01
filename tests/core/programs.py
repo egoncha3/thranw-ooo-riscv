@@ -1068,7 +1068,7 @@ def random_shared(seed: int, length: int = 500, lines: int = 3, fences: float = 
     for _ in range(length):
         if rng.random() < .05:
             hot = rng.randrange(4 * lines)
-        kind = rng.choices(["late", "loads", "store", "atomic", "lrsc", "fence", "evict", "line", "use", "fence_i"], [22, 30, 14, 4, 2, 100 * fences, 8, 2, 8, .3])[0]
+        kind = rng.choices(["late", "loads", "store", "atomic", "lrsc", "fence", "evict", "line", "use", "device", "fence_i"], [22, 30, 14, 4, 2, 100 * fences, 8, 2, 8, 3, .3])[0]
         base = rng.choice(["x20", "x20", "x23", "x24"])
         if kind == "late":                                # an older access gets its address after younger ones
             b = rng.choice(["x23", "x24"])
@@ -1097,6 +1097,8 @@ def random_shared(seed: int, length: int = 500, lines: int = 3, fences: float = 
         elif kind == "line":                              # a whole line
             s = 32 * rng.randrange(lines)
             out.append(new + "".join(f"    sd   x{29 + k % 2}, {s + 8 * k}(x20)\n" if 0 else f"{new}    sd   x25, {s + 8 * k}(x20)\n" for k in range(4)))
+        elif kind == "device":                            # as Linux unlocks: what the device was told comes before the lock is free
+            out.append(f"{new}    li   x28, 0x2000000\n    ld   {r()}, {at(8)}(x20)\n    sw   x0, 0(x28)\n    {rng.choice(['fence orw,w', 'fence o,w', 'fence iorw,iorw'])}\n    sd   x25, {at(8)}(x20)\n" + load("x20"))
         elif kind == "use":
             out.append(f"    {rng.choice(['add', 'xor', 'mul'])} {r()}, {r()}, {r()}\n    bltu {r()}, {r()}, 1f\n" + load("x20") + "1:\n")
         else:

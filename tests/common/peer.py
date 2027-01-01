@@ -20,11 +20,12 @@ class Peer:
     def __init__(self, dut, mode: str, seed: int, rate: float = .05, lo: int = 0, hi: int = 0):
         self.dut, self.mode, self.rng, self.rate, self.lo, self.hi = dut, mode, random.Random(seed), rate, lo, hi
         self.hist: dict[int, list] = {}                   # word address -> [time, value, core]
+        self.device: list = []                            # when the CLINT was written
         self.loads: list = []                             # the peer's own: [time, address, value]
         self.seen: Counter = Counter()
 
     def result(self) -> dict:
-        return {"hist": {str(a): h for a, h in self.hist.items()}, "loads": self.loads, "seen": dict(self.seen)}
+        return {"hist": {str(a): h for a, h in self.hist.items()}, "loads": self.loads, "device": self.device, "seen": dict(self.seen)}
 
     def dump(self) -> str:
         """What everybody waits for, after a hang."""
@@ -91,6 +92,8 @@ class Peer:
                         self.write(now, c, v(dc.st_addr), v(dc.st_be), v(dc.st_data))
                     elif not v(dc.amo_clash):
                         self.write(now, c, v(dc.sp_addr), v(dc.sp_be), v(dc.amo_new))
+            if v(dut.c_we):
+                self.device.append(now)
             # ---- lines the program uses: the loads that look up, and its stores
             if v(lsu.m1_v):
                 a = v(lsu.m1_addr)
@@ -146,12 +149,19 @@ def check_order(log: list[tuple], peer: dict) -> Counter:
     last: dict[int, int] = {}                             # word -> place of the last access
     reads = writes = 0                                    # latest time at which something read was written, and an own store
     bound = 0                                             # ... put in front of later accesses by a FENCE
+    device, told, store_bound = iter(peer["device"]), 0, 0    # the same for writes to the CLINT, before later stores
     for step, (what, *x) in enumerate(log):
         if what == "fence":
             pred, succ = x[0] >> 4 & 15, x[0] & 15
             tso = x[0] >> 8 == 8
+            if pred & 4 and succ & 1:
+                store_bound = told
             if succ & 2:
                 bound = max([bound] + [reads] * bool(pred & 2) + [writes] * bool(pred & 1 and not tso))
+            continue
+        if what == "device write":
+            told = next(device) if x[0] >> 16 == 0x200 else told
+            seen[what] += 1
             continue
         pa, size, value = x[:3]
         for k in range(size // 4):
@@ -186,5 +196,6 @@ def check_order(log: list[tuple], peer: dict) -> Counter:
             else:
                 assert p > before, tell
                 last[a], writes = p, max(writes, h[p][0])
+                assert h[p][0] > store_bound, f"#{step} store to {a:#x} is visible at {h[p][0]}, but a device write before the FENCE reached the device at {store_bound}"
         seen[what] += 1
     return seen

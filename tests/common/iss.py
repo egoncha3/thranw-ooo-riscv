@@ -737,6 +737,8 @@ class RV64:
         self._st = (self.translate(vaddr, "w"), size, value)
         if any(lo <= self._st[0] < hi for lo, hi in self.shared):
             self.shared_log.append(("store", *self._st))
+        elif self.shared and not self._is_cacheable(self._st[0]):
+            self.shared_log.append(("device write", self._st[0]))
         self.pstore(self._st[0], size, value)
 
     def fetch16(self, vaddr: int) -> int:
