@@ -253,7 +253,7 @@
  "ooo_squashed_access_faults": "tests/core/test_core.py::test_squashed_walk[fault]",
  "ooo_late_load_no_wakeup": "tests/core/test_ooo.py::test_ooo_wrong_path[stores]",
  "dc_passed_beat_waited_for": "tests/core/test_core.py::test_random_memory[0]",
- "dc_bypass_any_beat": "tests/core/test_core.py::test_random_memory[6]",
+ "dc_bypass_any_beat": "tests/core/test_core.py::test_random_memory[0]",
  "dc_bypass_any_mshr": "tests/core/test_core.py::test_memory_corner_cases",
  "dc_store_hits_evicted_line": "tests/core/test_core.py::test_random_memory[1]",
  "dc_store_loses_bank": "tests/core/test_core.py::test_random_memory[0]",

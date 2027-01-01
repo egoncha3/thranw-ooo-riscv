@@ -1,7 +1,7 @@
 # Two cores: a design study
 
 Built so far, in no SoC: a model of the protocol (`scripts/cohmodel/`, section 1), the hub (`rtl/rv64_hub.sv`, section 5), and CLINT, PLIC
-and hart ID for two harts. The D$ can do its part, by parameter (section 6); the cores are untouched. *(m)* = measured in this project, *(e)* = estimate.
+and hart ID for two harts. D$ and out-of-order core can do their part, by parameter (section 6). *(m)* = measured in this project, *(e)* = estimate.
 **The design:** two out-of-order cores; the D$s stay write-back and become coherent (MESI) through a small **hub in front of the L2**
 that keeps a copy of their tags. Built in steps that each pay off, or at least cost nothing, with one core.
 
@@ -148,12 +148,12 @@ Work *(e)*: hours of one session including simulations. For comparison: data pre
 | | Step | Hours | With one core |
 |---|---|---:|---|
 | 1 | Protocol model; the rules above settled: **done** | 3 | nothing changes |
-| 2 | `mhartid`, CLINT, PLIC for N harts: **done** (parameters `HARTID`, `HARTS`). IDs at the L2: **done**. Left: FENCE complete | 4 | merge early; measure the FENCE |
+| 2 | `mhartid`, CLINT, PLIC for N harts: **done** (parameters `HARTID`, `HARTS`). IDs at the L2: **done**. FENCE in the OOO core: **done** (`COH`). Left: in the in-order core | 4 | merge early; measure the FENCE |
 | 3 | Hub and the cores' ports to it: **done**, by themselves. D$ with probes: **done**, by itself. Left: **devices coherent** | 14 | merge early: Ubuntu's disk and network then test every probe. Must cost at most 1% |
 | 4 | I$ misses through the hub, FENCE.I without flush | 4 | merge early: faster |
 | 5 | Checker with golden memory, invariants, litmus tests | 10 | the checker can run with one |
 | 6 | Two in-order cores in simulation, stress, Linux SMP | 12 | `HARTS=1` stays the default |
-| 7 | Load order in the OOO core, two OOO cores, Ubuntu | 14 | the new check never fires |
+| 7 | Load order in the OOO core: **done**, by itself. Left: two OOO cores, Ubuntu | 14 | the new check never fires |
 | 8 | Board: resets, device tree, Vivado | 6 | |
 
 About 65 to 70 hours, half of it before a second core exists. The riskiest are 3 and 7. Steps 2 to 4 are worth having alone. In Vivado the
