@@ -158,6 +158,9 @@ module rv64_coh_tb #(
   logic [7:0]            m_arlen, m_awlen, m_wstrb;
   logic [4:0]            m_arid;
   logic [63:0]           m_wdata;
+  logic [3:0][1:0] kind0;
+  logic [3:0][3:0] ways0;
+
   // 2-flop synchronizer for the asynchronous external interrupt pin
   logic [1:0]  ext_irq_sync;
   always_ff @(posedge clk or negedge rst_n) begin
@@ -211,13 +214,15 @@ module rv64_coh_tb #(
     assign {retire_fp, retire_fid, fp_wb_valid, fp_wb_id, fp_wb_data, fp_wb_fflags} = '0;
   end
 
+  logic own_ask;                                 // (is granted beside AXI, without an answer)
+  assign own_ask = arid[3:2] == 2'd0 && kind0[arid[1:0]] == 2'd2;
   rv64_axi_check u_axi_check (
     .clk (clk), .rst_n (rst_n),
     .awaddr (awaddr), .awlen (awlen), .awsize (awsize), .awvalid (awvalid), .awready (awready),
     .wdata (wdata), .wstrb (wstrb), .wlast (wlast), .wvalid (wvalid), .wready (wready),
     .bvalid (bvalid), .bready (bready),
     .arid (arid), .araddr (araddr), .arlen (arlen), .arsize (arsize),
-    .arvalid (arvalid), .arready (arready),
+    .arvalid (arvalid && !own_ask), .arready (arready),
     .rid (rid), .rlast (rlast), .rvalid (rvalid), .rready (rready)
   );
 
@@ -248,8 +253,6 @@ module rv64_coh_tb #(
 
 
   // The core's memory port: one side of the hub
-  logic [3:0][1:0] kind0;
-  logic [3:0][3:0] ways0;
   rv64_hub_port u_port0 (.d_kind (kind0), .d_way (ways0), .arid (z_arid[0]), .arlen_i (z_arlen[0]), .arlen (s_arlen[0]),
                          .arkind (s_arkind[0]), .arway (s_arway[0]));
   assign {s_arvalid[0], s_araddr[0], s_arid[0], s_rready[0]} = {z_arvalid[0], z_araddr[0], z_arid[0], z_rready[0]};

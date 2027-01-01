@@ -26,13 +26,24 @@ class Peer:
     def result(self) -> dict:
         return {"hist": {str(a): h for a, h in self.hist.items()}, "loads": self.loads, "seen": dict(self.seen)}
 
+    def dump(self) -> str:
+        """What everybody waits for, after a hang."""
+        lsu, v = self.dut.g_ooo.u_core.u_lsu, lambda h: hex(int(h.value))
+        out = [" ".join(f"{n}={v(getattr(lsu, n))}" for n in "a_v a_amo a_fence a_rl a_old am_pass drained sp_busy m1_v m1_addr sq_head sq_cmt sq_tail st_full st_soon st_line pt_busy".split())]
+        for c, dc in enumerate((lsu.u_dcache, next(iter(self.dut.g_peer)).u_dc)):
+            out.append(f"D$ {c}: " + " ".join(f"{n}={v(getattr(dc, n))}" for n in "state sp_req sp_soon sp_addr sp_amo_op st_req st_addr pf_req m_v m_sent m_line m_kind m_hold wb_v p1_h p1_hw p1_prot p1_ok p1_mm pr_line own_busy lr_wait resv_valid".split())
+                       + " " + " ".join(f"{n}={v(getattr(dc.g_coh, n))}" for n in "pr_v stays need own_ask own_left own_line keep_v lr_n".split()))
+        return "\n".join([*out, f"the peer's operation: {self.op}"])
+
     def write(self, now, core, addr, be, data):
         if self.lo <= addr < self.hi:
             for k in (0, 1):
                 part = be >> 4 * k & 15
                 if part:
                     assert part == 15, "only whole words in shared memory"
-                    self.hist.setdefault((addr & ~7) + 4 * k, []).append([now, data >> 32 * k & 0xFFFF_FFFF, core])
+                    h, word = self.hist.setdefault((addr & ~7) + 4 * k, []), data >> 32 * k & 0xFFFF_FFFF
+                    if word != (h[-1][1] if h else NOP):  # ("take" writes what was there)
+                        h.append([now, word, core])
 
     async def run(self):
         dut, rng, seen = self.dut, self.rng, self.seen
@@ -44,6 +55,7 @@ class Peer:
             getattr(dut, "q_" + n).value = 0
         hot: deque = deque(maxlen=12)
         op, mshr, now, burst = None, None, 0, 0
+        self.op = None
         while True:
             await FallingEdge(dut.clk)
             now += 1
@@ -60,7 +72,7 @@ class Peer:
                 op = {"kind": kind, "addr": addr, "data": rng.getrandbits(64), "be": rng.choice([0xFF, 0x0F, 0xF0]) if kind == "store" else 0xFF}
                 mshr = None
                 seen["peer: " + kind] += 1
-            k = op["kind"] if op else None
+            self.op, k = op, op["kind"] if op else None
             dut.q_ld_req.value = k == "load" and mshr is None
             dut.q_ld_miss_ok.value = 1
             dut.q_st_req.value = k == "store"
@@ -164,7 +176,8 @@ def check_order(log: list[tuple], peer: dict) -> Counter:
                 seen["value changed between two accesses"] += p > before and h[p][2] == 1
                 seen["reads the other core's value"] += h[p][2] == 1
                 last[a] = linked[a] = p
-                reads = max(reads, h[p][0])
+                if h[p][2] == 1:                          # (an own store may be read before it is written)
+                    reads = max(reads, h[p][0])
                 if what == "amo":
                     new = x[3] >> 32 * k & 0xFFFF_FFFF
                     assert p + 1 < len(h) and h[p + 1][1:] == (new, 0), f"#{step} amo of {a:#x}: something came between its read and its write"

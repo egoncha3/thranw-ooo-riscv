@@ -1073,7 +1073,7 @@ def random_shared(seed: int, length: int = 500, lines: int = 3, fences: float = 
         if kind == "late":                                # an older access gets its address after younger ones
             b = rng.choice(["x23", "x24"])
             out.append(rng.choice([f"    div  {b}, x20, x21\n", f"    mul  {b}, x20, x21\n", f"    div  {b}, x20, x21\n    div  {b}, {b}, x21\n",
-                                   f"    ld   x28, {WAY * rng.randint(1, 7) + 32 * rng.randrange(lines)}(x20)\n    and  x28, x28, x0\n    add  {b}, x20, x28\n"]))
+                                   f"    li   x28, {WAY * rng.randint(1, 7) + 32 * rng.randrange(lines)}\n    add  x28, x28, x20\n    ld   x28, 0(x28)\n    and  x28, x28, x0\n    add  {b}, x20, x28\n"]))
             out.append(rng.choice([load, load, load, store])(b) + "".join(load("x20") for _ in range(rng.randint(1, 4))))
         elif kind == "loads":
             out.append("".join(load(base) for _ in range(rng.randint(1, 3))))
@@ -1085,8 +1085,10 @@ def random_shared(seed: int, length: int = 500, lines: int = 3, fences: float = 
         elif kind == "lrsc":
             n = rng.choice([8, 4])
             s = "wd"[n == 8]
-            out.append(f"{new}    addi x28, x20, {at(n)}\n1:  lr.{s} x27, (x28)\n{rng.choice(['', '    div  x27, x27, x21' + chr(10)])}    sc.{s} x27, x25, (x28)\n"
-                       + rng.choice(["    bnez x27, 1b\n", ""]))
+            long = rng.random() < .4                      # longer than the line is protected for SC
+            gap = "    div  x27, x26, x21\n" + "    div  x27, x27, x21\n" * 14 if long else rng.choice(["", "    div  x27, x27, x21\n"])
+            out.append(f"{new}    addi x28, x20, {at(n)}\n1:  lr.{s} x27, (x28)\n{gap}    sc.{s} x27, x25, (x28)\n"
+                       + ("" if long else rng.choice(["    bnez x27, 1b\n", ""])))
         elif kind == "fence":
             out.append(rng.choice([store, load, store])(base) + f"    {rng.choice(['fence rw,rw', 'fence r,r', 'fence w,r', 'fence r,rw', 'fence.tso', 'fence w,w', 'fence w,r'])}\n" + load("x20"))
         elif kind == "evict":                             # other lines of the same sets

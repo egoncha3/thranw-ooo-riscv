@@ -19,7 +19,7 @@ from tb_hub import Memory, pack
 L2 = os.environ.get("HUB_L2", "") == "1"
 OLD = 0x0000_0013_0000_0013 if L2 else 0
 SETS, WAYS, M64 = 128, 4, (1 << 64) - 1
-CYCLES = int(os.environ.get("CYCLES", "50000"))
+CYCLES = int(os.environ.get("CYCLES", "52000"))
 PATIENCE = int(os.environ.get("PATIENCE", "4000"))
 TRACE = int(os.environ.get("TRACE", "0"), 0)
 AMO = {"add": 0, "swap": 1, "lr": 2, "sc": 3, "xor": 4, "or": 8, "and": 12, "min": 16, "max": 20, "minu": 24, "maxu": 28}
@@ -39,7 +39,7 @@ MODES = {
     "slow writes": (6000, 20, 4, ((.1, .8, 0, 1), []), ((.1, .8, 0, 1), [])),
     "uncached": (2500, 3, 1, ((.1, .4, 0, 1), ["nc write", "nc read"]), ((.1, .4, 0, 1), ["nc write"])),
     "slow cbo": (5000, 24, 3, ((.1, .3, 0, 1), ["flush", "clean"]), ((.1, .5, 0, 1), ["flush"])),
-    "duel": (3000, 1, 1, ((0, .3, 0, 1), ["loop", "add", "swap"]), ((0, .3, 0, 1), ["loop", "add", "swap"])),
+    "duel": (4000, 4, 1, ((1, .5, 0, 1), ["add", "swap"]), ((1, .5, 0, 1), ["add", "swap"])),
     "code": (1000, 5, 2, ((.2, .4, .1, 1), ["fence.i", "code"]), ((.2, .4, .1, 1), ["code"])),
 }
 
@@ -86,7 +86,8 @@ class Lsu:
         self.loads, self.code = [], {}
         self.sp, self.soon, self.next = None, False, None
         self.hp = None
-        self.ld = None
+        self.ld = self.again = None
+        self.stubborn = world.rng.choice([.5, 1, 1])
         self.resv = None                                  # [line, word, nobody else wrote since]
 
     # ---- what it does in this cycle
@@ -123,6 +124,9 @@ class Lsu:
         if free and (not busy or asleep) and not (self.next and self.next["ready"]) and rng.random() < .8:
             self.ld = rng.choice(free)
             self.miss_ok = rng.random() < .9
+        if self.again in free and (not busy or asleep):   # often as in the cores: the same one in each cycle, until it gets something
+            self.ld, self.miss_ok = self.again, True
+        self.again = self.ld if rng.random() < self.stubborn else None
         # a special access starts
         n = self.next
         if n and not busy:
@@ -329,6 +333,7 @@ async def dcache2_random(dut):
     coh = [d.g_coh for d in dc]
     fresh, held, was_head = [None, None], [0, 0], [None, None]
     victim, w_push, w_aw = [{}, {}], [0, 0], [0, 0]       # (write-backs so far, by their order)
+    half = [0, 0]
     lost, where = [{}, {}], [{}, {}, None]
     base = 0x8000_0000 >> 5
     nc, ro = base + 0x8000, base + 0x4000
@@ -444,6 +449,8 @@ async def dcache2_random(dut):
             if e["pb_push"] or f["cbo_go"]:
                 assert not e["wb_full"], f"core {c}: writes back into a full queue"
             assert e["state"] not in (8, 12) or not i(coh[c].own_left), f"core {c}: an atomic or CBO starts beside a line that is half written"
+            half[c] = half[c] + 1 if i(coh[c].own_left) else 0
+            assert half[c] < 60, f"core {c}: a line stays half written"
             assert not (e["pb_turn"] and i(dc[c].pf_turn)), f"core {c}: port 1 is given to a probe and a refill at once"
             # a miss is sent after the address of its victim's write-back
             sent = i(dc[c].rd_sent)

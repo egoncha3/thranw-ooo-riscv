@@ -1086,7 +1086,7 @@ MUTATIONS = {
         'assign ld_byp   = p0_mm && fill_valid &&'),
     "dc_store_hits_evicted_line": (
         "rv64_dcache.sv",
-        "(ldq && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h) != '0);",
+        "(ldq && p0_h == '0 && !p0_mm && p0_idx == p1_idx && (p0_vw & p1_h & ~p0_prot) != '0);",
         "1'b0;"),
     "dc_store_loses_bank": (
         'rv64_dcache.sv',
@@ -4683,6 +4683,10 @@ MUTATIONS = {
         "hp[i] <= hp[i] + BW'(ppop);",
         "hp[i] <= hp[i] + BW'(i == 4 && ppop == 4'd5 ? 4'd4 : ppop);"),
     # ---- D$s kept coherent (COH = 1)
+    "coh_store_waits_for_a_load_that_waits_for_it": (
+        "rv64_dcache.sv",
+        "(p0_vw & p1_h & ~p0_prot) != '0);",
+        "(p0_vw & p1_h) != '0);"),
     "coh_probe_answers_before_write_back": (
         "rv64_dcache.sv",
         'an_valid <= pb_turn && !need && !p1_wbh;',
@@ -4887,6 +4891,63 @@ MUTATIONS = {
         "rv64_dcache.sv",
         ' || (cbo_go && sp_cbo[0]);',
         ';'),
+    # ---- the out-of-order core beside another one (COH = 1)
+    "ooo_coh_load_queue_hears_of_nothing": (
+        "rv64_ooo_lsu.sv",
+        "if (lost_v && lt_addr[i][12:2] == lost_line[10:0]) lt_lost[i] <= 1'b1;",
+        ''),
+    "ooo_coh_load_queue_wrong_line": (
+        "rv64_ooo_lsu.sv",
+        'lt_addr[i][12:2] == lost_line[10:0])',
+        "lt_addr[i][12:2] == (lost_line[10:0] ^ 11'd1))"),
+    "ooo_coh_load_queue_older_ones_too": (
+        "rv64_ooo_lsu.sv",
+        '(vl_v && lt_lost[g] && (age > vl_age) &&',
+        '(vl_v && lt_lost[g] && (age != vl_age) &&'),
+    "ooo_coh_load_queue_any_bytes": (
+        "rv64_ooo_lsu.sv",
+        "&& (lt_be[g] & vl_be) != 8'b0));",
+        '));'),
+    "ooo_coh_load_queue_only_same_bytes": (
+        "rv64_ooo_lsu.sv",
+        "&& (lt_be[g] & vl_be) != 8'b0));",
+        '&& lt_be[g] == vl_be));'),
+    "ooo_coh_load_queue_any_address": (
+        "rv64_ooo_lsu.sv",
+        '&& lt_addr[g][8:0] == vl_addr &&',
+        '&&'),
+    "ooo_coh_load_queue_checks_all": (
+        "rv64_ooo_lsu.sv",
+        '(vl_v && lt_lost[g] && (age',
+        '(vl_v && (age'),
+    "ooo_coh_load_queue_lost_never_forgotten": (
+        "rv64_ooo_lsu.sv",
+        "if (iq_lk_done && m1_rob == RW'(i))                lt_lost[i] <= 1'b0;",
+        ''),
+    "ooo_coh_load_queue_missed_loads_dont_look": (
+        "rv64_ooo_lsu.sv",
+        'vl_v    <= iq_lk_done;',
+        'vl_v    <= iq_lk_done && lk_hit;'),
+    "ooo_coh_load_queue_forwarded_loads_dont_look": (
+        "rv64_ooo_lsu.sv",
+        'vl_v    <= iq_lk_done;',
+        'vl_v    <= iq_lk_done && !covered;'),
+    "ooo_coh_fence_doesnt_wait_for_stores": (
+        "rv64_ooo_lsu.sv",
+        '&& !(COH != 0 && a_rl && !drained);',
+        ';'),
+    "ooo_coh_fence_waits_only_as_tso": (
+        "rv64_ooo_core.sv",
+        'q_inst[g][24] && q_inst[g][21] && !q_inst[g][31])',
+        'q_inst[g][24] && q_inst[g][21] && q_inst[g][31])'),
+    "ooo_coh_fence_wr_only_with_reads_before": (
+        "rv64_ooo_core.sv",
+        '&& d_fence[g] && q_inst[g][24] &&',
+        '&& d_fence[g] && q_inst[g][25] && q_inst[g][24] &&'),
+    "ooo_coh_uncached_store_counts_as_write_back": (
+        "rv64_ooo_core.sv",
+        'm_axi_awvalid && m_axi_awready && dw_burst',
+        'm_axi_awvalid && m_axi_awready'),
 }
 
 
@@ -4953,6 +5014,8 @@ def tests_for(name: str) -> list[str]:
         return [t for f in first for t in TESTS if f in t] + [t for t in TESTS if "test_device" in t or "test_random_memory" in t]
     if name == "illegal_cbo_walks_too":
         return sorted((t for t in TESTS if "tests/core/" in t), key=lambda t: "not_allowed" not in t)
+    if name.startswith("ooo_coh_"):
+        return [t for t in TESTS if "test_coherent" in t]
     if name.startswith("coh_"):
         return [t for t in TESTS if "two_dcaches" in t]
     if name.startswith("hubport_"):

@@ -114,6 +114,8 @@ async def monitor(dut, seen: Counter) -> None:
     idle = 0                           # cycles that an atomic waits without a reason
     fenced = 0                         # committed stores in the queue from before the last FENCE
     early: set = set()                 # loads that the stores of the last cycle prove wrong
+    coh = "g_coh" in {h._name for h in lsu.u_dcache}
+    looked, lost1, lost2 = None, {}, {}  # with another core: the load that looked up in the last cycle, loads whose line has left
     off_ram = False                    # fetch has stopped at an address that isn't RAM
     irq_bit = 1 << 63
     cycle = 0
@@ -194,7 +196,26 @@ async def monitor(dut, seen: Counter) -> None:
             assert i(c.i_rob) >> 2 * rb & (n_rob - 1) == i(c.old_rob), "an atomic passes a memory instruction that isn't done"
         seen["memory-order violation"] += bool(i(c.viol) & sum(1 << e[0] for e in rob))
         # (the store's look at the load table comes in the cycle after it got its address)
-        assert {e[0] for e in rob if i(c.viol) >> e[0] & 1} == {r for r in early if r in idx}, "loads that read too early, and no others"
+        found, early = {e[0] for e in rob if i(c.viol) >> e[0] & 1}, {r for r in early if r in idx}
+        if coh:
+            # A load that looked up in the last cycle finds the younger ones that read the same bytes and have lost their line since. The
+            # core compares parts of the addresses only, so it may run a few more again (`lost2`)
+            must, may = ({k for k in idx if looked and i(lsu.lt_v) >> k & 1 and idx[k] > idx.get(looked[0], 999) and k in gone and gone[k][2] & looked[2]
+                          and (gone[k][1] ^ looked[1]) & mask == 0} for gone, mask in ((lost1, -1), (lost2, 0x1FF)))
+            assert early | must <= found <= early | may, f"loads to run again: {found}, but {early} for stores, {must} to {may} for lost lines"
+            looked = (i(lsu.m1_rob), i(lsu.m1_addr) >> 3, i(lsu.m1_be)) if i(lsu.iq_lk_done) else None
+            if i(lsu.u_dcache.lost_valid):
+                line = i(lsu.u_dcache.lost_line)
+                for k, (a, m) in enumerate(zip(fields(i(lsu.lt_addr), 29, n_rob), fields(i(lsu.lt_be), 8, n_rob))):
+                    if i(lsu.lt_v) >> k & 1 and (a >> 2 ^ line) & 0x7FF == 0:
+                        lost2[k] = (k, a, m)
+                        if a >> 2 == line:
+                            lost1[k] = (k, a, m)
+            if looked:
+                lost1.pop(looked[0], None)
+                lost2.pop(looked[0], None)
+        else:
+            assert found == early, "loads that read too early, and no others"
         early = set()                  # loads that read before the stores that get their addresses now
         # Stores still take the first AGU after the second one gave them back. Rarely, so it is counted
         if i(lsu.a_go_st):

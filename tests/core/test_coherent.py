@@ -56,4 +56,5 @@ def test_corner_cases():
     for k in range(4):
         res, order = run(f"corners_{k}", programs.random_shared(100 + k, length=900), {"mode": "write", "seed": k, "rate": (.05, .2)[k % 2], "lo": lo, "hi": hi})
         seen += Counter(res["peer"]["seen"]) + order
-    assert not [e for e in SEEN + ORDER if not seen[e]], dict(seen)
+    missing = [e for e in SEEN + ORDER if not seen[e]]
+    assert not missing, (missing, dict(seen))

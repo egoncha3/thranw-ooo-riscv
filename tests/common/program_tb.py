@@ -191,6 +191,8 @@ async def run_program(dut):
         elif cycles - last_commit > HANG_CYCLES:
             stop_reason = "hang"
             if ooo:
+                if other:
+                    dut._log.error("no commit: %s", other.dump())
                 dut._log.error("no commit for %d cycles\n%s", HANG_CYCLES, ooo_debug.dump(dut))
             break
         log_commits()
