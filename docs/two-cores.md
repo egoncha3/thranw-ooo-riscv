@@ -51,6 +51,8 @@ sees the latest value; the tag copies miss nothing; SC never succeeds wrongly; n
 | | A CBO doesn't clean a line that a probe waits for: both need the write-back queue | waits for ever |
 | | The hub serves the cores in turn, per line; a D$ serves its probes one after the other | waits for ever |
 | | A line that arrives is used once before a probe or a miss takes it, **but only by the instruction that missed**: if that was squashed, nobody is waited for | two cores take it from each other; deadlock |
+| | A probe that has found the write-back queue full gets the next place; no miss with a dirty victim goes before it | waits for ever (with one place) |
+| | **A line that is written whole may be owned ahead of time, without its data.** Nobody waits for it: the D$ gives it up at once for a probe, or for a miss that wants its way | two writers; waits for ever |
 | | In the store queue only the head counts as that instruction, even if a later store had asked for the line. **A line fetched ahead for a later store is never protected** | deadlock: core 0 holds X and wants Y, core 1 the other way round |
 | **LR/SC** | Probe, replacement and fetching again to write end the reservation | SC succeeds wrongly |
 | | Between LR and SC probes wait and the line isn't replaced, for a limited time | loops starve each other |
@@ -77,7 +79,8 @@ and the rare clean victim with an open write-back, which the trial doesn't hold 
 
 **Searched completely, no fault:** 3.0 million states (smallest machine), 5.9 (two write-backs), 18.3 (two memory instructions in core 0), 0.9 (2 ways, 3 lines, core 1 idle).
 Only without the check for waiting for ever: 49.7 (2 words per line), 81.8 (3 lines). **Not completely:** 2 ways, 3 lines and both cores busy, 100 million states without a fault.
-With a store queue in each core (2 ways): 0.3 million states with 2 lines, 42.3 with 3. The default run takes 20 seconds, `--full` 15 minutes.
+With a store queue in each core (2 ways): 0.3 million states with 2 lines, 42.3 with 3; with one write-back place and 3 lines 19.9 (that one showed a probe waiting for ever for a place, hence the rule).
+With whole lines owned ahead: 0.6 with 2 lines; 3 lines not searched completely. The default run takes 20 seconds, `--full` 15 minutes.
 
 **Not covered:** devices, uncached accesses, I$ misses, page-table walks, CBO.INVAL and FLUSH, fences, prefetchers, more than 2 ways or 2 misses at a time, more than one memory instruction
 in the second core, the inside of the L2 and its memory side. Time is not modelled: the LR/SC window counts as "long enough", and every event that stays possible happens some time.
@@ -255,17 +258,25 @@ longer than 4,000 cycles. All 52 injected bugs (`coh_*`) are caught. Not in it: 
 **Size and path** (`rv64_dcache` alone, 2 miss registers, `fpga/paths.py`): 19.6 ns with `COH = 1`, 17.0 to 18.0 without; 31,300 LUTs against 26,400 to 28,000 (two netlists with the same function: the mapper's noise), 2,560 flip-flops
 against 1,880. So rather 3,000 to 5,000 LUTs than the 700 estimated. The longest path goes from `pb_turn` through the tags of port 1 and the miss logic. Not worked on yet; the cores' paths are at 23 to 28 ns.
 
-**What one busy core loses beside an idle one** *(m)* (`CORE=ooo L2_KB=512 COH_IDLE=1`, `tests/bench`, memory 30 cycles away; against the same core alone): `bench.c` 0, `branchbench` between -0.5 and +1.0%.
-`membench.c`, with FENCE.I flushing the D$ as before (trial RTL, see below):
+**What one busy core loses beside an idle one** *(m)*: out of order, L2 512 KiB, against the same core alone.
 
-| | triad | copy | stride | chase | update | histogram | scatter |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| as built | -1.8% | **+18.5%** | 0 | 0 | +2.6% | 0 | -0.1% |
-| without waiting for the victim's write address (not safe, to measure) | -4.4% | +11.2% | 0 | 0 | 0 | 0 | 0 |
+| | Ubuntu's user part | `copy` | `triad` | `update` | the other 8 kernels of this test |
+|---|---:|---:|---:|---:|---:|
+| first version | +2.2% | +18.5% | -1.8% | +2.6% | 0 to -0.1% |
+| **now: whole lines owned ahead** | **+0.36%** (34.56 -> 34.68 million cycles) | **+8.4%** | -3.9% | +2.6% | 0 to -0.1% |
+| ... without waiting for the victim's write address (not safe, to measure) | -0.5% | | | | |
+| ... FENCE doesn't wait for the stores (not safe) | +0.34% | | | | |
+| ... FENCE.I flushes the D$ as before | +1.3% | | | | |
 
-- `copy` writes whole lines, 8 cycles each: asking the hub costs 1 cycle per line (+11%), the wait for the address 0.6 (+7%). Ideas: write addresses ahead of the data in `rv64_biu`; ask for the next whole line while the stores of this one are written. The line
-  then must not be protected before its stores are at the head (section 1).
-- **The plain numbers mislead** (stride +12%, copy +24%): each kernel of `membench.c` begins with a FENCE.I, so as not to pay for its predecessor's dirty lines. With `COH = 1` FENCE.I doesn't flush any more.
-- Not measured: Ubuntu. The trial in section 1 (waiting only) lost 0.2 to 0.3% there.
+- **Whole lines owned ahead:** while the stores of one line are written, the D$ asks for the next one (`pf_full`, `ah`). The hub grants it once the other D$ has written its copy back, so the data is in the L2 and the line can be given up
+  at any time without loss. Only when its first store is at the head the line enters the cache.
+- Left over is the wait for the victim's write address, 0.9% on Ubuntu. To get it back: `rv64_biu` sends write addresses ahead of their data, or the hub notes dirty victims by itself (it knows their tags) and holds back requests for them.
+- The kernels: `scripts/measure_ubuntu.sh` with `TOP=rv64_coh_tb`, and `CORE=ooo L2_KB=512 COH_IDLE=1` with `tests/bench`. **The plain numbers of `membench.c` mislead** (stride +12%): each kernel begins with a FENCE.I, so as not to pay for its
+  predecessor's dirty lines, and with `COH = 1` FENCE.I doesn't flush any more. The table is with a flush there (trial RTL).
 
-**Order of work from here:** (1) whole lines without the detour, write addresses ahead; (2) FENCE in `rv64_dmem`; (3) two cores, litmus tests.
+**Device writes:** a store to a device is finished, and commits, only with the device's answer. So all later stores become visible after it, with any FENCE or none (Linux unlocks with `fence orw,w`).
+
+**Cheapest cuts for size and clock of the D$ with `COH = 1`** *(e)*, when Vivado has seen it: (1) `own`, `ah`, `keep`, LR and probe each have their own 27-bit line and comparators; `own` and `keep` are never needed at once, and could share;
+(2) `p0_prot` and `p0_ah` stand in the victim's choice for loads: register them by set, a cycle ahead; (3) decide with set and way instead of whole lines where the line is known to be in the cache.
+
+**Order of work from here:** (1) write addresses ahead, if 0.4% is too much; (2) FENCE in `rv64_dmem`; (3) two cores, litmus tests.
