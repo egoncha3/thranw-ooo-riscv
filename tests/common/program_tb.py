@@ -129,8 +129,7 @@ async def run_program(dut):
     def log_commits() -> None:
         """Commit trace, oldest first: [pc, inst, rd (-1: none), wdata,
         store dword address (-1: none), byte enables, data] and, with F and
-        D, the flags raised. The in-order core's lane 1 holds ALU instructions
-        only (inst 0: not traced); only the out-of-order core has a lane 2."""
+        D, the flags raised. Only the out-of-order core has a lane 2."""
         if not want_log:
             return
         first = len(commits)
@@ -143,6 +142,8 @@ async def run_program(dut):
                             int(dut.retire_st_be.value), int(dut.retire_st_data.value)])
             if int(dut.retire_late.value):     # a missed load: its data comes later
                 late[int(dut.retire_lid.value)] = len(commits) - 1
+        # (a load or store that came second takes lane 0, and the older instruction lane 1)
+        swap = int(dut.retire_swap.value) and len(commits) > first and int(dut.retire_valid1.value)
         for n in (1, 2):
             if not int(lane(n, "valid").value):
                 break
@@ -152,6 +153,10 @@ async def run_program(dut):
                             int(lane(n, "wdata").value),
                             int(lane(n, "st_addr").value) if st else -1,
                             int(lane(n, "st_be").value), int(lane(n, "st_data").value)])
+        if swap:
+            commits[first], commits[first + 1] = commits[first + 1], commits[first]
+            for lid, at in late.items():
+                late[lid] = first + 1 if at == first else at
         if log_fp:
             lanes = [dut.retire_fflags] * int(dut.retire_valid.value) + \
                 [dut.retire_fflags1] * int(dut.retire_valid1.value) + \

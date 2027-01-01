@@ -51,6 +51,15 @@ Results (Vivado 2025.1, ZU7EV, with F and D, `effort=fast`; full reports on the 
 | Out-of-order, December 24th, morning | 111.2 MHz | 110 | 82,876 | 24,077 | load in lookup hits -> wakeup -> select -> register read -> AGU operand, 19 levels |
 | before its two long paths were cut | 38.5 MHz | 60 | 82,216 | 23,987 | issue queue: oldest memory instruction -> LSU operand, 122 levels |
 
+**The second lane** (in-order core: loads, stores, branches and jumps in lane 1, whole lines, 16 entries in the D-TLB) hasn't been through
+Vivado. Yosys and `paths.py`, whole SoC with F and D: 84,591 -> 89,245 LUT4 (+5.5%), 14,256 -> 14,899 flip-flops, longest path 29.0 -> 30.1 ns.
+Builds with nearly the same logic were up to 2.5 ns apart on one path, so this says little about the clock. By endpoint:
+- fetch queue -> decode -> may two issue -> fetch queue: 28.9 -> 29.4. It was 30.8 when the pairing rules used the decoder's outputs; now they
+  look at the opcodes. If Vivado names this path, look there first.
+- load data -> address -> D-TLB -> commit -> CSRs: 27.6 -> 30.1 (27.4 in the build before). The D-TLB of 16 entries is on it.
+- load data -> forwarding -> operand registers: 29.0 -> 29.0.
+What lane 1 lends out (branch unit, memory address) is chosen by a register, together with the late operand, so that nothing is added in front of them.
+
 **Second-level cache** (`rv64_l2` alone, Yosys, 4 ways). Not in the table above, and not yet through Vivado: `-tclargs l2=256`
 builds with it.
 

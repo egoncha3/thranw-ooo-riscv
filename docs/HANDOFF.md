@@ -79,6 +79,11 @@ Verilator comes first on `PATH`.
   7285c09), for 0.5% more cycles on Ubuntu. After that report more was cut and both lines of work were merged (35.63 million
   cycles with 512 KiB). A second set (commit 1c99e32) went through the rest of the report, without a lost cycle by the kernels and
   CoreMark. Neither has been through Vivado yet.
+- Fewer cycles in the in-order core: loads, stores, branches and jumps in lane 1 as well, whole lines not read, two neighbouring SD
+  at once, a D-TLB of 16 entries. Ubuntu's user part with 512 KiB L2: 54.53 -> 46.36 million cycles (-15%). `CORE=inorder
+  scripts/profile/run.sh` shows what each lost issue slot waited for. CoreMark 3.75 -> 4.14 per MHz. Slower: membench's scatter (4.5%) and copy (2.5%).
+  Not through Vivado yet (`fpga/README.md`, "The second lane").
+  Tried and not kept: 8 entries in the load-miss queue (0.1%), atomics that start before the store buffer is empty (0.5%).
 - The complete Ubuntu 24.04 with systemd works in the board simulation (out of order, commit 89e2430, before the second
   memory port): login prompt after 1.87 billion clocks (19 s at 100 MHz; 3.20 before the kernel lost its 256 old terminals),
   no failed unit, disk contents read back right, ping. Not run on our core: ssh, apt, gcc, python3, reboot, swap; the in-order core.
@@ -111,7 +116,7 @@ Verilator comes first on `PATH`.
    | 64 KiB, 8-way | 6 | 2 | 13 |
 
    (All of this is the start of the kernel. On programs the D$ misses 28.6 times per 1000 instructions; 32 KiB with 8 ways would
-   remove 14% of that.) Translation is done for now: bigger 8-entry TLBs (16 + 16) would give another 0.5%, ASIDs nothing, as Linux hardly
+   remove 14% of that.) Translation is done for now: bigger 8-entry TLBs (16 + 16) would give another 0.5% out of order (in order the D-TLB has 16: 2.1%), ASIDs nothing, as Linux hardly
    writes `satp` there (45 times in 45 million instructions).
    I$ misses still leave nothing to decode for about 9% of the out-of-order core's cycles there.
 5. Size, if it matters again: a register file of their own for f registers (`rv64_ooo_prf` has 13 read and 5 write ports now).

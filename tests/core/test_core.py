@@ -2628,8 +2628,8 @@ def test_timing_dual_issue_ipc():
 @in_order_only
 def test_timing_load_use_and_forwarding():
     # lw; add-using-it: the add can't pair with its producer and waits one
-    # cycle (load-use) -> 3 cycles per pair, vs 1 cycle when independent
-    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 3.0
+    # cycle (load-use) -> 2 cycles per pair (the next lw goes beside the add), vs 1 cycle when independent
+    assert slope("lu_use", "    lw x1, 0(x31)\n    add x2, x1, x1\n") == 2.0
     # ALU -> ALU dependence across cycles is forwarded with no stall
     assert slope("fwd_alu", "    add x1, x1, x2\n") == 1.0
 
@@ -2981,6 +2981,10 @@ def test_predictor_checkpoints(kind):
         .align 3
 3:      addi x17, x5, -20
         seqz x17, x17
+        divu x16, x19, x18      # (long enough for fetch to get there)
+        nop
+        nop
+        nop
 4:      divu x14, x5, x18
         bnez x14, 5f            # always taken
         addi x6, x6, 1
@@ -3650,7 +3654,7 @@ def test_directed_pte_changed_without_sfence():
     """A PTE that gets another page and more rights, no SFENCE.VMA: old or new page, both are right, but nothing
     between the two. A second entry in the walker's TLB beside the old one gave the OR of both addresses."""
     pte = lambda ppn, bits: f"{ppn << 10 | bits:#x}"  # noqa: E731
-    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 12
+    evict = "        mv   x24, x21\n" + "        ld   x5, 0(x24)\n        add  x24, x24, x12\n" * 24      # (the in-order D-TLB has 16 entries)
     body = f"""
         la   x9, pt_l0 + {8 * 0x130}      # the PTE of page 0x80130000
         li   x8, 0x80130000
