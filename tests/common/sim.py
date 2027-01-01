@@ -8,6 +8,7 @@ ahead (default 2, 0: none). 4 KiB caches evict and refill much more often.
 DPF= the data prefetcher: how many steps ahead (default 4, 0: off).
 L2_KB= (default 0: none) puts a second-level cache in front of the RAM, L2_WAYS=4 or 8, L2_PF= the lines
 it prefetches ahead (default 4). L2_KB=4 is smaller than the first-level caches: it evicts all the time.
+COH_IDLE=1 (with CORE=ooo L2_KB=512, say): on rv64_coh_tb, behind rv64_hub, beside a second D$ that does nothing.
 CORE=inorder (default) or ooo selects the core; ROB=32 (default) sets the
 out-of-order core's reorder buffer (16, 32, 64, ...).
 BP_CKPTS=16 (default; 32 for the out-of-order core), or a smaller power of two >= 4, sets the number of
@@ -210,6 +211,8 @@ def run_program(name: str, hex_file: Path, work: Path, *,
     mem_minlat adds a fixed delay to every read and write (a slow DRAM).
     peer: on rv64_coh_tb instead, where tests/common/peer.py drives a second D$."""
     work.mkdir(parents=True, exist_ok=True)
+    if os.environ.get("COH_IDLE") == "1":             # what does it cost to have another core that does nothing?
+        peer, l2_kb = {"mode": "take", "seed": 1, "rate": 0}, CACHES["L2_KB"]
     result_json = work / "result.json"
     case = {"name": name, "max_cycles": max_cycles, "expect_tohost": expect_tohost,
             "expect_sig": expect_sig, "result_json": str(result_json),

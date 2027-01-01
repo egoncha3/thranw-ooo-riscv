@@ -255,4 +255,17 @@ longer than 4,000 cycles. All 52 injected bugs (`coh_*`) are caught. Not in it: 
 **Size and path** (`rv64_dcache` alone, 2 miss registers, `fpga/paths.py`): 19.6 ns with `COH = 1`, 17.0 to 18.0 without; 31,300 LUTs against 26,400 to 28,000 (two netlists with the same function: the mapper's noise), 2,560 flip-flops
 against 1,880. So rather 3,000 to 5,000 LUTs than the 700 estimated. The longest path goes from `pb_turn` through the tags of port 1 and the miss logic. Not worked on yet; the cores' paths are at 23 to 28 ns.
 
-**Order of work from here:** (1) cycles of one core with `COH = 1` behind the hub; (2) FENCE in `rv64_dmem`; (3) two cores, litmus tests.
+**What one busy core loses beside an idle one** *(m)* (`CORE=ooo L2_KB=512 COH_IDLE=1`, `tests/bench`, memory 30 cycles away; against the same core alone): `bench.c` 0, `branchbench` between -0.5 and +1.0%.
+`membench.c`, with FENCE.I flushing the D$ as before (trial RTL, see below):
+
+| | triad | copy | stride | chase | update | histogram | scatter |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| as built | -1.8% | **+18.5%** | 0 | 0 | +2.6% | 0 | -0.1% |
+| without waiting for the victim's write address (not safe, to measure) | -4.4% | +11.2% | 0 | 0 | 0 | 0 | 0 |
+
+- `copy` writes whole lines, 8 cycles each: asking the hub costs 1 cycle per line (+11%), the wait for the address 0.6 (+7%). Ideas: write addresses ahead of the data in `rv64_biu`; ask for the next whole line while the stores of this one are written. The line
+  then must not be protected before its stores are at the head (section 1).
+- **The plain numbers mislead** (stride +12%, copy +24%): each kernel of `membench.c` begins with a FENCE.I, so as not to pay for its predecessor's dirty lines. With `COH = 1` FENCE.I doesn't flush any more.
+- Not measured: Ubuntu. The trial in section 1 (waiting only) lost 0.2 to 0.3% there.
+
+**Order of work from here:** (1) whole lines without the detour, write addresses ahead; (2) FENCE in `rv64_dmem`; (3) two cores, litmus tests.
