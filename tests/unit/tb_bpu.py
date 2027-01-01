@@ -436,6 +436,9 @@ async def checkpoints_vs_model(dut):
         await RisingEdge(dut.clk)
         await ReadOnly()
         ras = int(dut.ras.value)
+        if int(dut.rw_v.value):                     # (a call's return address is written one cycle later)
+            at = 38 * int(dut.top.value)
+            ras = ras & ~(M38 << at) | int(dut.rw_d.value) << at
         got = (int(dut.phr.value), int(dut.top.value), int(dut.cnt.value),
                [ras >> (38 * i) & M38 for i in range(m.depth)],
                int(dut.ck_head.value), int(dut.ck_tail.value))

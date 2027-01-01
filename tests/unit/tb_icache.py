@@ -41,7 +41,7 @@ async def icache_random(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     rng, seen = random.Random(1), Counter()
     ways, sets, fb, pages, mshrs = (int(getattr(dut, p).value) for p in ("WAYS", "SETS", "FB", "PAGES", "MSHRS"))
-    for s in "rst_n vidx paddr pg_sel pg_cand fetch_req invalidate bus_sent bus_rvalid bus_rid bus_rbeat bus_rdata".split():
+    for s in "rst_n vidx didx paddr pg_sel pg_cand fetch_req invalidate bus_sent bus_rvalid bus_rid bus_rbeat bus_rdata".split():
         getattr(dut, s).value = 0
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
@@ -63,6 +63,7 @@ async def icache_random(dut):
         invalidate = rng.random() < (0.002 if cycle % 3000 < 1500 else 0)
         ask = not busy and not invalidate and rng.random() < 0.9
         dut.vidx.value, dut.paddr.value = place << 5 | off, ppn << 12 | place << 5 | off
+        dut.didx.value = sum(((place << 5 | off) >> 4) << 8 * w for w in range(ways))
         k = rng.randrange(pages)                    # the other candidates: other pages, or the same one
         cand = [ppn if e == k else rng.choice(ppns) for e in range(pages)]
         dut.pg_cand.value = sum(p << 20 * e for e, p in enumerate(cand))
@@ -97,6 +98,8 @@ async def icache_random(dut):
             if hit:
                 blk = sum(dword(line, off // 8 + i, version) << 64 * i for i in range(fb // 8))
                 assert int(dut.blk.value) == blk, f"cycle {cycle}: line {line:#x}: wrong data"
+                short = sum(((blk >> 16 * i) & 3 != 3) << i for i in range(fb // 2))
+                assert int(dut.blk_c.value) == short, f"cycle {cycle}: line {line:#x}: wrong lengths"
                 used = here if here is not None else fl[1]
                 seen["hit"] += 1
                 seen["hit in a refill"] += here is None

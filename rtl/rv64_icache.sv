@@ -50,6 +50,7 @@ module rv64_icache #(
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [11:0]  vidx,                   // untranslated address bits
   input  logic [31:0]  paddr,                  // physical address (tag, refill)
+  input  logic [WAYS*8-1:0] didx,              // vidx[11:4] once more for the data of each way: registers of their own
   /* verilator lint_on UNUSEDSIGNAL */
   // The page once more, for the tag compare: PAGES candidates, and which of them it is (one-hot; none: no hit).
   // Compared before that is known, so the I-TLB's match and the compare take place at the same time
@@ -58,6 +59,7 @@ module rv64_icache #(
   input  logic         fetch_req,
   output logic         hit,
   output logic [8*FB-1:0] blk,                 // the aligned block that holds paddr
+  output logic [FB/2-1:0] blk_c,               // its parcels with bits [1:0] != 3: 16-bit instructions
 
   input  logic         invalidate,
   output logic         inv_busy,
@@ -121,6 +123,10 @@ module rv64_icache #(
     logic [PAGES-1:0] ceq;
     logic [TW-1:0]   tag [SETS];
     logic [SETS-1:0] valid;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [7:0]      di;                         // (fewer sets: not every bit)
+    /* verilator lint_on UNUSEDSIGNAL */
+    assign di       = didx[8*w +: 8];
     initial for (int i = 0; i < SETS; i++) tag[i] = '0;
     assign v[w]     = valid[idx];
     for (genvar e = 0; e < PAGES; e++) begin : g_c
@@ -145,14 +151,14 @@ module rv64_icache #(
       logic [63:0] dat [4*SETS];
       initial for (int i = 0; i < 4 * SETS; i++) dat[i] = '0;
       always_ff @(posedge clk) if (bus_rvalid && f_way[w]) dat[{f_idx, bus_rbeat}] <= bus_rdata;
-      assign d[64*w +: 64] = dat[{idx, vidx[4:3]}];
+      assign d[64*w +: 64] = dat[{di[1 +: IW], di[0], vidx[3]}];
     end else begin : g_two
       for (genvar b = 0; b < 2; b++) begin : g_bank
         logic [63:0] dat [2*SETS];
         initial for (int i = 0; i < 2 * SETS; i++) dat[i] = '0;
         always_ff @(posedge clk)
           if (bus_rvalid && f_way[w] && bus_rbeat[0] == 1'(b)) dat[{f_idx, bus_rbeat[1]}] <= bus_rdata;
-        assign d[64*(2*w+b) +: 64] = dat[{idx, vidx[4]}];
+        assign d[64*(2*w+b) +: 64] = dat[di[IW:0]];
       end
     end
   end
@@ -163,10 +169,10 @@ module rv64_icache #(
     logic [3:0] got;
     logic [PAGES-1:0] ceq;
     for (genvar e = 0; e < PAGES; e++) begin : g_c
-      assign ceq[e] = (m_line[g] == c_line[e]);
+      assign ceq[e] = (m_line[g][26:7] == c_line[e][26:7]);
     end
     assign got         = m_got[g];
-    assign m_hit[g]    = m_v[g] && (ceq & pg_sel) != '0;
+    assign m_hit[g]    = m_v[g] && m_line[g][6:0] == vidx[11:5] && (ceq & pg_sel) != '0;
     // (beats come in order: with the odd doubleword of 16 bytes the even one is there, too)
     assign m_early[g]  = m_hit[g] && got[(FB == 8) ? vidx[4:3] : {vidx[4], 1'b1}];
     assign m_same[g]   = m_v[g] && (m_line[g][IW-1:0] == idx);
@@ -182,6 +188,14 @@ module rv64_icache #(
     for (int k = 0; k < MSHRS; k++) if (m_hit[k]) sel = sel | m_way[k];
     blk = '0;
     for (int w = 0; w < WAYS; w++) if (sel[w]) blk = blk | d[8*FB*w +: 8*FB];
+  end
+  // (at the same time as the choice, not behind it)
+  for (genvar i = 0; i < FB / 2; i++) begin : g_len
+    logic [WAYS-1:0] l;
+    for (genvar w = 0; w < WAYS; w++) begin : g_w
+      assign l[w] = sel[w] && d[8*FB*w+16*i] && d[8*FB*w+16*i+1];
+    end
+    assign blk_c[i] = (l == '0);
   end
   assign inv_busy = inv_pending || invalidate;
   assign hit      = (h != '0 || m_early != '0);

@@ -459,9 +459,12 @@ module rv64_bpu #(
   // (loops over the entries here and below: an index into 38-bit elements would
   // become a multiplication)
   logic [37:0] tos;
+  logic        rw_v;                                 // a predicted call's return address, still to be written: it is the top
+  logic [37:0] rw_d;
   always_comb begin
     tos = 38'b0;
     for (int i = 0; i < RAS_DEPTH; i++) tos = tos | (ras[i] & {38{top == RAS_PW'(i)}});
+    if (rw_v) tos = rw_d;
   end
   // Each entry's target is ready before one is chosen, and so is what it adds to the history
   logic [NE-1:0][37:0] t_tgt;
@@ -496,18 +499,22 @@ module rv64_bpu #(
   assign rec_push = rec_apply && is_call;
   assign rec_pop  = rec_apply && is_ret && (r_cnt != '0);
 
-  // RAS contents
+  // RAS contents. A predicted call writes one cycle later, from registers: whether there is one is known late
   logic [RAS_PW-1:0] r_top1, top1;
   assign r_top1 = r_top + 1'b1;
   assign top1   = top + 1'b1;
+  always_ff @(posedge clk) rw_d <= spec_link[38:1];
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) rw_v <= 1'b0;
+    else        rw_v <= spec_push && !rec_valid;
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) ras <= '0;
     else for (int i = 0; i < RAS_DEPTH; i++) begin
+      if (rw_v && top == RAS_PW'(i))          ras[i] <= rw_d;
       if (rec_valid) begin
         if (r_top == RAS_PW'(i))              ras[i] <= r_tos;
         if (rec_push && r_top1 == RAS_PW'(i)) ras[i] <= upd_link[38:1];
-      end else if (spec_push && top1 == RAS_PW'(i)) begin
-        ras[i] <= spec_link[38:1];
       end
     end
   end
@@ -577,9 +584,10 @@ module rv64_bpu #(
   assign rd_now = {lk_v, itt_hit, ic, t_m, t_lo, t_u, t_c, bc, older, w_m, w_lo};
 
   // Contents need no reset (guarded by the pointers): LUT-RAM friendly
-  // (with a redirect in the same cycle the entry written is a free one)
+  // (with a redirect in the same cycle the entry written is a free one; `alloc` is late, and a free one may be
+  // written any time)
   always_ff @(posedge clk) begin
-    if (alloc) begin
+    if (!ck_full) begin
       ck_phr[ck_id] <= phr;
       ck_top[ck_id] <= top;
       ck_cnt[ck_id] <= cnt;
